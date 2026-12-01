@@ -11,6 +11,7 @@
 @import "@steamfield/ui/react/install-tabs/styles.css";
 @import "@steamfield/ui/reveal/styles.css";
 @import "@steamfield/ui/consent/styles.css";
+@import "@steamfield/ui/github-star/styles.css";
 
 :root {
   --sf-bg: var(--color-canvas);
@@ -40,6 +41,15 @@
   --sf-consent-font: var(--font-sans);
   /* Above the sticky header (40), below the focused skip link (50). */
   --sf-consent-z-index: 45;
+
+  /* The GitHub star button (BaseLayout.astro: header and footer). */
+  --sf-github-star-fg: var(--color-ink-2);
+  --sf-github-star-bg: transparent;
+  --sf-github-star-border: var(--color-line-strong);
+  --sf-github-star-hover-bg: var(--color-panel);
+  --sf-github-star-count-bg: var(--color-panel);
+  --sf-github-star-radius: var(--radius-control);
+  --sf-github-star-font-size: 0.8125rem;
 }
 
 /* InstallTabs (src/components/landing/InstallTabs.tsx), sized as the site's utilities were. */

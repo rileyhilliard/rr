@@ -1,7 +1,9 @@
 ---
+import { GitHubStarButton } from "@steamfield/ui/react/github-star";
 import Logo from "../components/Logo.astro";
 import Wordmark from "../components/Wordmark.astro";
 import { site } from "../config";
+import { starCount } from "../lib/stars";
 import "../styles/global.css";
 
 interface Props {
@@ -57,6 +59,8 @@ const homeGraph = [
   },
 ];
 const structuredData = onHome ? homeGraph : jsonLd;
+const repo = new URL(site.repo).pathname.slice(1);
+const stars = await starCount(repo);
 ---
 
 <!doctype html>
@@ -101,6 +105,10 @@ const structuredData = onHome ? homeGraph : jsonLd;
         set:html={JSON.stringify(data).replaceAll("<", "\\u003c")}
       />
     ))}
+    <script>
+      import { enhanceStarButtons } from "@steamfield/ui/github-star";
+      enhanceStarButtons(document);
+    </script>
     <script>
       import { createConsentStore, mountConsentBanner } from "@steamfield/ui/consent";
       import { initAnalytics } from "../lib/analytics";
@@ -165,11 +173,7 @@ const structuredData = onHome ? homeGraph : jsonLd;
           >
             Blog
           </a>
-          {site.social.map((link) => (
-            <a href={link.href} class="text-ink-2 hover:text-ink">
-              {link.label}
-            </a>
-          ))}
+          <GitHubStarButton variant="compact" repo={repo} stars={stars} />
           <a
             href={onHome ? "#install" : "/#install"}
             class="lift bg-accent text-canvas rounded-control px-3 py-1.5 font-medium no-underline hover:no-underline"
@@ -214,9 +218,7 @@ const structuredData = onHome ? homeGraph : jsonLd;
         </nav>
         <nav aria-label="Community links" class="flex flex-col gap-2">
           <span class="text-ink font-medium">Community</span>
-          {site.social.map((link) => (
-            <a href={link.href}>{link.label}</a>
-          ))}
+          <GitHubStarButton variant="split" repo={repo} stars={stars} className="self-start" />
           <a href={`${site.repo}/issues`}>Issues</a>
         </nav>
       </div>
