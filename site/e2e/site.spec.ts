@@ -57,6 +57,11 @@ for (const path of ["/", DOC, "/blog/", ...(BLOG_POST ? [BLOG_POST] : [])]) {
       page,
     }) => {
       const errors = collectErrors(page);
+      // The star buttons refresh their count from api.github.com; answer it here so
+      // the run doesn't depend on GitHub's rate limit.
+      await page.route("https://api.github.com/**", (route) =>
+        route.fulfill({ json: { stargazers_count: 212 } }),
+      );
       await page.emulateMedia({ colorScheme: "dark", reducedMotion });
       await page.goto(path);
       await settle(page);

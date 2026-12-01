@@ -154,7 +154,6 @@ tasks:
     "Your project's toolchain on the hosts (require: and rr provision check it)",
     "macOS or Linux; Windows under WSL",
   ],
-  social: [{ label: "GitHub", href: repo }] as Link[],
   releasesUrl: `${repo}/releases`,
   license: "MIT",
   /** Components that hydrate on the landing page. The build test fails on any other island. */

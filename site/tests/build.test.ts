@@ -135,6 +135,21 @@ describe("docs pages", () => {
 });
 
 describe("the whole site", () => {
+  it("shows the GitHub star button in every header and footer", () => {
+    for (const file of htmlFiles("dist")) {
+      const doc = page("dist", file);
+      for (const [place, variant] of [
+        ["header", "compact"],
+        ["footer", "split"],
+      ]) {
+        const star = doc.querySelector(`${place} a[data-part="github-star"]`);
+        expect(star?.getAttribute("data-repo"), `${file} ${place}`).toBe("rileyhilliard/rr");
+        expect(star?.getAttribute("href"), `${file} ${place}`).toBe(site.repo);
+        expect(star?.getAttribute("data-variant"), `${file} ${place}`).toBe(variant);
+      }
+    }
+  });
+
   it("credits Steamfield with a linked logo after Made by in every footer", () => {
     for (const file of htmlFiles("dist")) {
       const footer = page("dist", file).querySelector("footer");
