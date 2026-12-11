@@ -10,6 +10,8 @@ export const Events = {
   sectionViewed: "section_viewed",
   /** A command tab was opened in the Commands section; `name` is the command. */
   commandTabOpened: "command_tab_opened",
+  /** A link to the rr repository was activated. */
+  outboundClicked: "outbound_clicked",
 } as const;
 
 export type EventName = (typeof Events)[keyof typeof Events];

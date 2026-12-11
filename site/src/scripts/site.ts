@@ -2,7 +2,7 @@ import { copyText, enhanceCopyButtons } from "@steamfield/ui/copy";
 import { spyToc } from "@steamfield/ui/docs";
 import { initReveal } from "@steamfield/ui/reveal";
 import { track } from "../lib/analytics";
-import { type EventName, Events } from "../lib/events";
+import { Events } from "../lib/events";
 
 // The one module script every page loads. It isn't an island: docs pages ship no
 // hydrated component, so copy buttons, section tracking and the TOC highlight
@@ -41,22 +41,21 @@ function setupTocHighlight() {
 }
 
 /**
- * Copy buttons beside command lines (CopyLine.astro) and in code frames (emitted at build
- * time by @steamfield/ui/markdown's codeBlocks): hidden until JavaScript runs. A CopyLine's data-track names the event from the catalog, sent after
- * every attempt; data-track-method is its method.
+ * Copy buttons in CopyLine and code frames stay hidden until JavaScript runs.
+ * A tracked CopyLine sends its copy event and optional method after a successful copy.
  */
 function setupCopyButtons() {
-  const tracked = new Set<string>(Object.values(Events));
   enhanceCopyButtons(document, {
     copiedMs: COPIED_MS,
-    onCopy: ({ id }) => {
+    onCopy: ({ id, ok }) => {
+      if (!ok) return;
       const button = document.querySelector<HTMLElement>(
         `[data-copy-command][aria-controls="${id}"]`,
       );
-      const name = button?.dataset.track;
-      if (name && tracked.has(name)) {
-        const method = button.dataset.trackMethod;
-        track(name as EventName, method ? { method } : undefined);
+      if (!button) return;
+      const { track: name, trackMethod: method } = button.dataset;
+      if (name === Events.installCopied || name === Events.pluginCopied) {
+        track(name, method ? { method } : undefined);
       }
     },
   });

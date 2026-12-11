@@ -111,7 +111,9 @@ const stars = await starCount(repo);
     </script>
     <script>
       import { createConsentStore, mountConsentBanner } from "@steamfield/ui/consent";
-      import { initAnalytics } from "../lib/analytics";
+      import { initAnalytics, track } from "../lib/analytics";
+      import { Events } from "../lib/events";
+      import { watchOutboundClicks } from "../lib/outbound";
       import "../scripts/site";
 
       // A build without a key ships no analytics or consent code: this branch is
@@ -125,6 +127,7 @@ const stars = await starCount(repo);
           site: "rr",
           consent,
         });
+        watchOutboundClicks(document, (props) => track(Events.outboundClicked, props));
         mountConsentBanner(consent, {
           message:
             "The rr site counts visits and clicks with PostHog. Accept lets it set cookies so repeat visits count once, and turns on session recordings and heatmaps.",

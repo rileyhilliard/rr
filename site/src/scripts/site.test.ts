@@ -77,12 +77,13 @@ describe("copy lines (CopyLine.astro)", () => {
     expect(button).not.toHaveTextContent("Copied");
   });
 
-  it("tracks catalogued events with their method, and ignores unknown ones", async () => {
+  it("tracks only copy events with their method after a successful copy", async () => {
     const user = userEvent.setup();
     await load(
       copyLine("brew install rr", 'data-track="install_copied" data-track-method="Homebrew"') +
         copyLine("/plugin install rr@rr", 'data-track="plugin_copied"') +
-        copyLine("rr doctor", 'data-track="not_an_event"'),
+        copyLine("rr doctor", 'data-track="not_an_event"') +
+        copyLine("rr --help", 'data-track="outbound_clicked"'),
     );
     const buttons = [...document.querySelectorAll("button")];
     for (const button of buttons) await user.click(button);
@@ -90,6 +91,27 @@ describe("copy lines (CopyLine.astro)", () => {
       ["install_copied", { method: "Homebrew" }],
       ["plugin_copied", undefined],
     ]);
+  });
+
+  it("does not track failed install or plugin copies", async ({ onTestFinished }) => {
+    const user = userEvent.setup();
+    const writeText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValue(new DOMException("Clipboard access denied", "NotAllowedError"));
+    onTestFinished(() => writeText.mockRestore());
+    await load(
+      copyLine("brew install rr", 'data-track="install_copied" data-track-method="Homebrew"') +
+        copyLine("/plugin install rr@rr", 'data-track="plugin_copied"'),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Copy brew install rr" }));
+    await user.click(screen.getByRole("button", { name: "Copy /plugin install rr@rr" }));
+
+    expect(screen.getAllByRole("status").map((status) => status.dataset.state)).toEqual([
+      "failed",
+      "failed",
+    ]);
+    expect(track.mock.calls).toEqual([]);
   });
 });
 

@@ -86,10 +86,11 @@ Each section answers one visitor question.
 - Works without JS. Respects reduced motion. Demos are keyboard-operable. axe passes at desktop and mobile widths.
 - `llms.txt`, `llms-full.txt`, a `.md` export per docs page, social cards, sitemap, canonical URLs (all included in the stack).
 - PostHog with these events:
-  - `install_copied {method}`
-  - `plugin_copied`
+  - `install_copied {method}` after an install command is copied
+  - `plugin_copied` after a plugin command is copied
   - `section_viewed {id}`, fired by IntersectionObserver on `#install`, `#queue`, `#commands` and `#agent`
-  - `command_tab {name}`, for which commands people look at
+  - `command_tab_opened {name}`, for which commands people look at
+  - `outbound_clicked {destination, target_repo, product, surface, link_kind}` for links to the rr repository, excluding release asset downloads
 
 **Should**
 - A second capture where one host drops offline mid-run, so the stage shows the real offline card ("Offline · retry in Ns") and the task finishing elsewhere.
