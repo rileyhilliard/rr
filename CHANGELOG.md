@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--tag` picked the alphabetically first host with the tag and ignored the order of the project's `hosts:` list. It now takes the first tagged host in that order, as a run without `--tag` does.
 
+### Changed
+
+- Release binaries are built with Go 1.26.12, and building from source needs it. It fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`, which `rr update` reaches.
+
 ## [0.30.0] - 2026-11-14
 
 ### Added
