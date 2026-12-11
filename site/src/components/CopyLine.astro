@@ -2,13 +2,13 @@
 // A command on one line with a copy button. The button stays hidden until
 // src/scripts/site.ts wires it (enhanceCopyButtons from @steamfield/ui/copy); without
 // JavaScript the command is plain selectable text.
-import type { EventName } from "../lib/events";
+import type { Events } from "../lib/events";
 
 interface Props {
   command: string;
   /** Prompt glyph shown before the command; empty for slash commands. */
   prompt?: string;
-  track?: EventName;
+  track?: typeof Events.installCopied | typeof Events.pluginCopied;
   trackMethod?: string;
 }
 const { command, prompt = "$", track, trackMethod } = Astro.props;

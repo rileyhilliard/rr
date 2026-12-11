@@ -35,7 +35,7 @@ const [brew] = site.install;
 <BaseLayout title={site.home.title} description={site.home.description} path="/">
   <ReleaseBanner slot="banner" announcement={site.announcement} />
 
-  <section aria-labelledby="hero-title" class="relative overflow-hidden">
+  <section aria-labelledby="hero-title" class="relative overflow-hidden" data-track-surface="hero">
     <div aria-hidden="true" class="dot-field pointer-events-none absolute inset-0"></div>
     <div class="relative mx-auto flex max-w-[1200px] flex-col gap-12 px-4 pt-16 pb-20 sm:px-8 sm:pt-24 sm:pb-28">
       <div class="grid items-end gap-10 lg:grid-cols-[minmax(0,1fr)_27rem] lg:gap-16">
