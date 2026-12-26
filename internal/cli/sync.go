@@ -345,7 +345,9 @@ func acquireSyncLock(conn *host.Connection, cfg config.LockConfig) (*lock.Lock, 
 	interrupted := ctx.Err() // read first, because stopNotify also ends ctx
 	stopNotify()
 	if err == nil && interrupted != nil {
-		_ = lck.Release()
+		if err := lck.Release(); err != nil {
+			lockWarn(conn.Name)(fmt.Sprintf("Couldn't release the lock on %s: %v", conn.Name, err))
+		}
 		return nil, lock.InterruptedError(conn.Name, interrupted)
 	}
 	return lck, err

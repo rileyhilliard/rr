@@ -162,3 +162,36 @@ func TestExecStreamContext_DeadlineLeavesOutputAlone(t *testing.T) {
 	assert.Equal(t, "out\n", stdout.String())
 	assert.Equal(t, "one\ntwo", stderr.String())
 }
+
+// A deadline ends the command even while whoever reads its stderr is stuck.
+func TestExecStreamContext_DeadlineWithBlockedStderr(t *testing.T) {
+	old := interruptGrace
+	interruptGrace = 500 * time.Millisecond
+	t.Cleanup(func() { interruptGrace = old })
+
+	client := startExecServer(t)
+	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stop()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	blocked := writerFunc(func(p []byte) (int, error) {
+		<-release
+		return len(p), nil
+	})
+
+	var stdout sharedBuffer
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.ExecStreamContext(ctx, "echo $$; echo stuck >&2; sleep 60", &stdout, blocked)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the deadline didn't end the command")
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(stdout.String()))
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 20*time.Millisecond)
+}

@@ -1,8 +1,7 @@
 // Section 3: several agents hitting the same hosts. Starts with every host locked
 // and a fourth run waiting (the state that answers the question without
 // JavaScript); hydrated, you can start runs and finish them to see the handoff.
-// Waiters retry on their own 2s clocks from when they started waiting, so the
-// one that gets a freed host depends on when you click, as with rr.
+// A freed host goes to the run that has waited longest, as with rr.
 import { useState } from "react";
 import { POLL_MS } from "../../lib/flow";
 import {
@@ -33,7 +32,7 @@ const makeAgent = (id: number): Agent => ({
 
 function initial(hosts: string[]): { state: QueueState; next: number } {
   let state = emptyQueue(hosts);
-  for (let id = 1; id <= hosts.length + 1; id++) state = arrive(state, makeAgent(id), Date.now());
+  for (let id = 1; id <= hosts.length + 1; id++) state = arrive(state, makeAgent(id));
   return { state, next: hosts.length + 2 };
 }
 
@@ -44,12 +43,12 @@ export function QueueBoard({ hosts }: { hosts: string[] }) {
 
   const start = () =>
     setQueue(({ state, next }) => ({
-      state: arrive(state, makeAgent(next), Date.now()),
+      state: arrive(state, makeAgent(next)),
       next: next + 1,
     }));
   const [changed, setChanged] = useState<string | null>(null);
   const done = (host: string) => {
-    setQueue(({ state, next }) => ({ state: finish(state, host, Date.now()), next }));
+    setQueue(({ state, next }) => ({ state: finish(state, host), next }));
     setChanged(host);
   };
 
@@ -135,8 +134,8 @@ export function QueueBoard({ hosts }: { hosts: string[] }) {
               <span className="text-ink">
                 agent {state.waiting.map((agent) => agent.id).join(", agent ")}
               </span>{" "}
-              waiting, retrying every {POLL_MS / 1000}s. A freed host goes to whichever run retries
-              first, which may not be the one that arrived first. With <code>--pretty</code>:
+              waiting, retrying every {POLL_MS / 1000}s. A freed host goes to the run that has
+              waited longest. With <code>--pretty</code>:
             </p>
             <pre className="text-waiting mt-1 overflow-x-auto text-[12px] whitespace-pre-wrap">
               ⣾ {waitMessage(firstHolder)}

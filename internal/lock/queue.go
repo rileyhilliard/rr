@@ -61,8 +61,10 @@ func (t *Ticket) Leave() {
 		return
 	}
 	// A failure only delays the next run until ticketTTL.
-	if _, _, _, err := t.conn.Client.Exec(fmt.Sprintf("rm -f %q", filepath.Join(t.dir, t.name))); err != nil {
-		debugf("couldn't leave the queue on %s: %v", t.conn.Name, err)
+	_, stderr, exitCode, err := t.conn.Client.Exec(fmt.Sprintf("rm -f %q", filepath.Join(t.dir, t.name)))
+	if err != nil || exitCode != 0 {
+		debugf("couldn't leave the queue on %s: exitCode=%d, stderr=%q, err=%v",
+			t.conn.Name, exitCode, string(stderr), err)
 	}
 	t.name = ""
 }

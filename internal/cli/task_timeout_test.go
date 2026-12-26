@@ -98,21 +98,31 @@ func TestRunTask_TimeoutWithOtherTasks(t *testing.T) {
 			code: 124,
 		},
 		{
+			name: "a dependency's own, when the whole run's passes while it stops",
+			tasks: `  build: {run: 'trap "" INT; sleep 30', timeout: 300ms}
+  hang: {depends: [build], run: echo done, timeout: 1s}`,
+			want: "Task 'build' was stopped after its 300ms timeout",
+			code: 124,
+		},
+		{
 			name: "a parallel subtask's own",
 			tasks: `  slow: {run: sleep 30, timeout: 300ms}
   hang: {parallel: [slow]}`,
+			want: `"exit_code":124`,
 			code: 1,
 		},
 		{
 			name: "a parallel subtask's own, shorter than the parallel task's",
 			tasks: `  slow: {run: sleep 30, timeout: 300ms}
   hang: {parallel: [slow], timeout: 1m}`,
+			want: `"exit_code":124`,
 			code: 1,
 		},
 		{
 			name: "the parallel task's, shorter than its subtask's own",
 			tasks: `  slow: {run: sleep 30, timeout: 1m}
   hang: {parallel: [slow], timeout: 300ms}`,
+			want: `"exit_code":124`,
 			code: 1,
 		},
 	}
@@ -142,6 +152,28 @@ func TestRunTask_TimeoutWithOtherTasks(t *testing.T) {
 			assert.False(t, lock.IsLocked(host.NewLocalHostConnection("dev", config.Host{Local: true}), lockCfg))
 		})
 	}
+}
+
+// A depends run whose timeout passes before anything starts isn't reported as
+// completed.
+func TestRunTask_TimeoutBeforeFirstDependency(t *testing.T) {
+	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+	writeTasks(t, projectDir, lockCfg, `  build: {run: echo built}
+  hang: {depends: [build], run: echo done, timeout: 1ns}`)
+	t.Chdir(projectDir)
+	prettyMode = true
+	t.Cleanup(func() { prettyMode = false })
+
+	var code int
+	var err error
+	var stderr string
+	stdout := captureStdout(t, func() {
+		stderr = captureStderr(t, func() { code, err = RunTask(TaskOptions{TaskName: "hang"}) })
+	})
+	require.NoError(t, err, stderr)
+	assert.Equal(t, 124, code)
+	assert.Contains(t, stdout, "Task 'hang' failed on dev")
+	assert.NotContains(t, stdout, "completed on")
 }
 
 // Each --repeat run gets the timeout, so one that hangs every time ends.

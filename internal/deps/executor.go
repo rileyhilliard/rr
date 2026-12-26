@@ -81,11 +81,15 @@ func (r *ExecutionResult) ExitCode() int {
 	return 0
 }
 
-// TimedOutTask names the first task a timeout stopped, "" if none was.
+// errOwnTimeout is the cancel cause when a task's own timeout stops it, not
+// the whole run's.
+var errOwnTimeout = stderrors.New("the task's own timeout passed")
+
+// TimedOutTask names the first task its own timeout stopped, "" if none was.
 func (r *ExecutionResult) TimedOutTask() string {
 	for _, sr := range r.StageResults {
 		for _, name := range sr.Stage.Tasks {
-			if tr := sr.TaskResults[name]; tr != nil && stderrors.Is(tr.Error, context.DeadlineExceeded) {
+			if tr := sr.TaskResults[name]; tr != nil && tr.ownTimeout {
 				return name
 			}
 		}
@@ -119,6 +123,8 @@ type TaskExecutionResult struct {
 	ExitCode int
 	Duration time.Duration
 	Error    error
+
+	ownTimeout bool // stopped by its own timeout, not the whole run's
 }
 
 // NewExecutor creates an executor for running dependency plans.
@@ -331,7 +337,7 @@ func (e *Executor) executeTask(ctx context.Context, taskName string) *TaskExecut
 		fmt.Fprintf(e.opts.Stderr, "Warning: task '%s': %v\n", taskName, err)
 	} else if limit > 0 {
 		var stop context.CancelFunc
-		ctx, stop = context.WithTimeout(ctx, limit)
+		ctx, stop = context.WithTimeoutCause(ctx, limit, errOwnTimeout)
 		defer stop()
 	}
 
@@ -342,6 +348,7 @@ func (e *Executor) executeTask(ctx context.Context, taskName string) *TaskExecut
 	case stderrors.Is(err, context.DeadlineExceeded):
 		result.Error = err
 		result.ExitCode = config.TimeoutExitCode
+		result.ownTimeout = stderrors.Is(context.Cause(ctx), errOwnTimeout)
 	case err != nil && taskResult != nil && taskResult.ExitCode != 0:
 		// exec reported an exit code along with the error (-1 for a dropped
 		// connection or a command that couldn't run, 130 on cancel): keep it

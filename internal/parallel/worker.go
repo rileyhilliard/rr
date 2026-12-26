@@ -136,6 +136,9 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, &outputBuf, &stderrBuf)
 
 	result.ExitCode = exitCode
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		result.ExitCode = config.TimeoutExitCode
+	}
 	result.Error = err
 	result.Output = append(outputBuf.Bytes(), stderrBuf.Bytes()...)
 	result.EndTime = time.Now()
@@ -448,9 +451,11 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	result.ExitCode = exitCode
 	if err != nil {
-		// Couldn't run, or cancelled or timed out (exit code from the stop).
+		// Couldn't run, timed out, or cancelled (exit code from the stop).
 		result.Error = err
-		if result.ExitCode <= 0 {
+		if stderrors.Is(err, context.DeadlineExceeded) {
+			result.ExitCode = config.TimeoutExitCode
+		} else if result.ExitCode <= 0 {
 			result.ExitCode = 1
 		}
 	}

@@ -3,6 +3,7 @@ package parallel
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
@@ -538,4 +539,17 @@ func TestHostWorker_SyncOptions(t *testing.T) {
 			assert.Equal(t, tt.wantHost, gotHost)
 		})
 	}
+}
+
+// A subtask stopped by its timeout exits 124, as a single task does.
+func TestLocalWorker_TimeoutExitCode(t *testing.T) {
+	resolved := &config.ResolvedConfig{Project: &config.Config{}, Global: &config.GlobalConfig{}}
+	worker := &localWorker{orchestrator: NewOrchestrator(nil, map[string]config.Host{}, nil, resolved, Config{})}
+
+	result := worker.executeTask(context.Background(), TaskInfo{
+		Name: "t", Command: "exec sleep 30", Timeout: 200 * time.Millisecond,
+	})
+
+	require.ErrorIs(t, result.Error, context.DeadlineExceeded)
+	assert.Equal(t, config.TimeoutExitCode, result.ExitCode)
 }

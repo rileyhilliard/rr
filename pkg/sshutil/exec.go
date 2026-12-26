@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -140,12 +141,12 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 // the command's own shell says its process ID.
 type pidReporter struct {
 	marker string
+	pid    atomic.Int64 // outside mu, which a Write that blocks holds
 
 	mu      sync.Mutex
 	out     io.Writer
 	pending []byte // held back until the marker has been seen
 	seen    bool
-	pid     int
 }
 
 func newPIDReporter(out io.Writer) *pidReporter {
@@ -177,7 +178,8 @@ func (r *pidReporter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	r.seen = true
-	r.pid, _ = strconv.Atoi(string(pid)) // 0 means unknown
+	n, _ := strconv.Atoi(string(pid)) // 0 means unknown
+	r.pid.Store(int64(n))
 	r.pending = slices.Concat(before, rest)
 	return len(p), r.release()
 }
@@ -200,9 +202,7 @@ func (r *pidReporter) release() error {
 }
 
 func (r *pidReporter) shell() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.pid
+	return int(r.pid.Load())
 }
 
 // processGroups returns the process groups of shell and of everything running

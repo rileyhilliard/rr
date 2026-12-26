@@ -392,9 +392,8 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode = config.TimeoutExitCode
 		name, timeout := opts.TaskName, task.Timeout
-		if ctx.Err() == nil { // a dependency's own timeout, not the whole run's
-			name = result.TimedOutTask()
-			timeout = wf.Resolved.Project.Tasks[name].Timeout
+		if dep := result.TimedOutTask(); dep != "" { // its own timeout, not the whole run's
+			name, timeout = dep, wf.Resolved.Project.Tasks[dep].Timeout
 		}
 		wf.reportTaskTimeout(name, timeout)
 	} else if err != nil {
@@ -413,7 +412,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 
 	if PrettyMode() {
 		wf.PhaseDisplay.ThinDivider()
-		renderDependencySummary(result, opts.TaskName, time.Since(wf.StartTime), execDuration, wf.Conn.Name)
+		renderDependencySummary(result, exitCode, opts.TaskName, time.Since(wf.StartTime), execDuration, wf.Conn.Name)
 		repeatFallbackWarning(wf.ResultDetails)
 		// No warnNoTests here: deps.TaskExecutionResult carries only a name,
 		// exit code, and duration - no command or output for a formatter to
@@ -447,11 +446,11 @@ func renderExecutionPlan(plan *deps.ExecutionPlan, task *config.TaskConfig, quie
 }
 
 // renderDependencySummary displays the result of dependency execution.
-func renderDependencySummary(result *deps.ExecutionResult, taskName string, totalTime, execTime time.Duration, host string) {
+func renderDependencySummary(result *deps.ExecutionResult, exitCode int, taskName string, totalTime, execTime time.Duration, host string) {
 	var symbol string
 	var symbolColor lipgloss.Color
 
-	if result.Success() {
+	if exitCode == 0 {
 		symbol = ui.SymbolSuccess
 		symbolColor = ui.ColorSuccess
 	} else {
@@ -475,7 +474,7 @@ func renderDependencySummary(result *deps.ExecutionResult, taskName string, tota
 		}
 	}
 
-	if result.Success() {
+	if exitCode == 0 {
 		fmt.Printf("%s Task '%s' completed on %s %s\n",
 			symbolStyle.Render(symbol),
 			taskName,
