@@ -70,7 +70,7 @@ func TestExecStreamContext_StopsCommand(t *testing.T) {
 		{name: "deadline, ignores SIGINT", command: `trap "" INT; echo $$; sleep 60`},
 		{name: "deadline, background process holding the output", command: `sleep 60 & echo $!; wait`},
 		{name: "deadline, detached background process", command: `sleep 60 >/dev/null 2>&1 & echo $!; wait`},
-		{name: "deadline, background process in a group of its own", command: `set -m; sleep 60 >/dev/null 2>&1 & echo $!; wait`},
+		{name: "deadline, background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo \$!; wait"`},
 		{name: "cancel, ignores SIGINT", command: `trap "" INT; echo $$; sleep 60`, cancel: true, running: true},
 	}
 	for _, tt := range tests {

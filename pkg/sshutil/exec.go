@@ -241,7 +241,8 @@ func (c *Client) killGroups(groups []int) {
 	}
 	var kill strings.Builder
 	for _, group := range groups {
-		fmt.Fprintf(&kill, "kill -KILL -- -%d 2>/dev/null; ", group)
+		// Not "-KILL -- -N", which dash, the sh of Debian and Ubuntu, refuses.
+		fmt.Fprintf(&kill, "kill -KILL -%d 2>/dev/null; ", group)
 	}
 	c.execWithin(interruptGrace, kill.String())
 }
