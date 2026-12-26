@@ -48,6 +48,7 @@ type ttyServer struct {
 	pty *ptyRequest
 
 	resized chan windowChange // every window-change, in order
+	signals chan string       // every signal, in order
 	closed  chan struct{}     // closed once the client closes the session
 }
 
@@ -63,6 +64,7 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 	srv := &ttyServer{
 		run:     run,
 		resized: make(chan windowChange, 8),
+		signals: make(chan string, 8),
 		closed:  make(chan struct{}),
 	}
 
@@ -130,6 +132,11 @@ func (s *ttyServer) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			var w windowChange
 			if err := ssh.Unmarshal(req.Payload, &w); err == nil {
 				s.resized <- w
+			}
+		case "signal":
+			var sig struct{ Name string }
+			if err := ssh.Unmarshal(req.Payload, &sig); err == nil {
+				s.signals <- sig.Name
 			}
 		case "exec":
 			var e struct{ Command string }

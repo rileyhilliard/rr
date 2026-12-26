@@ -51,8 +51,15 @@ func (c *Client) ExecStream(cmd string, stdout, stderr io.Writer) (exitCode int,
 	return c.ExecStreamContext(context.Background(), cmd, stdout, stderr)
 }
 
+// interruptGrace is how long a command gets to stop after a signal. A var so
+// tests can shorten it.
+var interruptGrace = 3 * time.Second
+
 // ExecStreamContext runs a command with context cancellation support.
-// When the context is cancelled, SIGINT is sent to the remote process.
+// When the context is cancelled, SIGINT is sent to the remote process. One
+// that's still running after a grace period is left behind when the session
+// closes, unless the context's deadline passed: then it gets SIGKILL, since
+// closing a session without a PTY doesn't stop its command.
 // Returns the exit code and any error. A command that ran and exited non-zero
 // is not an error. The exit code is -1 with an error if the command couldn't
 // start, the connection dropped before it finished (IsConnectionLost), or its
@@ -90,7 +97,14 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		select {
 		case runErr := <-done:
 			return exitCodeFromError(runErr), ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(interruptGrace):
+			if stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
+				_ = session.Signal(ssh.SIGKILL)
+				select {
+				case <-done: //nolint:errcheck // killed: the exit code is 130 whatever Wait says
+				case <-time.After(interruptGrace):
+				}
+			}
 			session.Close()
 			return 130, ctx.Err()
 		}

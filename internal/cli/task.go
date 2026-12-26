@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -192,7 +193,9 @@ func RunTask(opts TaskOptions) (int, error) {
 	if opts.TTY {
 		stdout = ttyOutput
 	}
-	result, err := exec.ExecuteTask(wf.Context(), wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
+	execCtx, stopTimer := withTaskTimeout(wf.Context(), task)
+	defer stopTimer()
+	result, err := exec.ExecuteTask(execCtx, wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
@@ -206,7 +209,10 @@ func RunTask(opts TaskOptions) (int, error) {
 		return 130, nil
 	}
 
-	if err != nil {
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		result.ExitCode = taskTimeoutExitCode
+		wf.reportTaskTimeout(opts.TaskName, task.Timeout)
+	} else if err != nil {
 		if err := wf.lostConnectionAsResult(err); err != nil {
 			return 1, err
 		}
@@ -250,6 +256,46 @@ func RunTask(opts TaskOptions) (int, error) {
 	printLogTail(logPath, opts.Tail)
 
 	return result.ExitCode, nil
+}
+
+// taskTimeoutExitCode is a run/steps task's exit code when its timeout stops
+// it, the one timeout(1) uses.
+const taskTimeoutExitCode = 124
+
+// taskTimeout parses the task's timeout. It returns 0, no limit, when there
+// isn't one or it doesn't parse, which it warns about.
+func taskTimeout(task *config.TaskConfig) time.Duration {
+	if task.Timeout == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(task.Timeout)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: invalid timeout '%s': %v\n", task.Timeout, err)
+		return 0
+	}
+	return d
+}
+
+// withTaskTimeout bounds ctx by the task's timeout, counted from now.
+func withTaskTimeout(ctx context.Context, task *config.TaskConfig) (context.Context, context.CancelFunc) {
+	d := taskTimeout(task)
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// reportTaskTimeout records under details.error that the task's timeout
+// stopped it, and prints it in pretty mode. The run still ends in a result,
+// with its log file and partial output.
+func (w *WorkflowContext) reportTaskTimeout(taskName, timeout string) {
+	err := errors.New(errors.ErrExec,
+		fmt.Sprintf("Task '%s' was stopped after its %s timeout", taskName, timeout),
+		"Check the log for where it hung, or raise the task's timeout in .rr.yaml.")
+	w.AddResultDetail("error", ErrorToJSON(err))
+	if PrettyMode() {
+		fmt.Fprintf(os.Stderr, "\n%s\n", err.Error())
+	}
 }
 
 // taskFailureHint picks the hint for a failed task from its stderr, records
@@ -330,17 +376,8 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execStart := time.Now()
 
 	// Create execution context from workflow (inherits signal cancellation)
-	ctx := wf.Context()
-	if task.Timeout != "" {
-		d, parseErr := time.ParseDuration(task.Timeout)
-		if parseErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid timeout '%s': %v\n", task.Timeout, parseErr)
-		} else {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
-			defer cancel()
-		}
-	}
+	ctx, stopTimer := withTaskTimeout(wf.Context(), task)
+	defer stopTimer()
 
 	// Create and run executor
 	executor := deps.NewExecutor(wf.Resolved, wf.Conn, deps.ExecutorOptions{
@@ -1156,6 +1193,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,
+		Timeout:     taskTimeout(task),
 	}
 
 	// Set up log writer

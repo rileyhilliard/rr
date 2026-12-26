@@ -276,8 +276,9 @@ type TaskConfig struct {
 	// Only applies when Parallel is set.
 	MaxParallel int `yaml:"max_parallel" mapstructure:"max_parallel"`
 
-	// Timeout is the maximum duration for this task (e.g., "10m", "1h").
-	// Applies to individual tasks and parallel orchestrators.
+	// Timeout is the maximum duration for this task (e.g., "10m", "1h"),
+	// counted from when its command starts. On a parallel task it bounds
+	// each subtask.
 	Timeout string `yaml:"timeout" mapstructure:"timeout"`
 
 	// Output controls how a parallel task's subtask output is displayed:
