@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,7 +74,90 @@ func TestRunTask_FinishesBeforeTimeout(t *testing.T) {
 	assert.NotContains(t, events, "timeout")
 }
 
+// A task that depends on others, or is one of several, is stopped by its own
+// timeout too, and the result names the task that hit it.
+func TestRunTask_TimeoutWithOtherTasks(t *testing.T) {
+	tests := []struct {
+		name  string
+		tasks string
+		want  string // reason in the events, when the path reports one
+		code  int
+	}{
+		{
+			name: "the whole depends run",
+			tasks: `  build: {run: sleep 30}
+  hang: {depends: [build], run: echo done, timeout: 300ms}`,
+			want: "Task 'hang' was stopped after its 300ms timeout",
+			code: 124,
+		},
+		{
+			name: "a dependency's own",
+			tasks: `  build: {run: sleep 30, timeout: 300ms}
+  hang: {depends: [build], run: echo done}`,
+			want: "Task 'build' was stopped after its 300ms timeout",
+			code: 124,
+		},
+		{
+			name: "a parallel subtask's own",
+			tasks: `  slow: {run: sleep 30, timeout: 300ms}
+  hang: {parallel: [slow]}`,
+			code: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+			writeTasks(t, projectDir, lockCfg, tt.tasks)
+			t.Chdir(projectDir)
+
+			var code int
+			var err error
+			var events string
+			start := time.Now()
+			captureStdout(t, func() {
+				events = captureStderr(t, func() {
+					if strings.Contains(tt.tasks, "parallel") {
+						code, err = RunParallelTask(ParallelTaskOptions{TaskName: "hang"})
+					} else {
+						code, err = RunTask(TaskOptions{TaskName: "hang"})
+					}
+				})
+			})
+			require.NoError(t, err, events)
+			assert.Equal(t, tt.code, code, events)
+			assert.Contains(t, events, tt.want)
+			assert.Less(t, time.Since(start), 15*time.Second)
+			assert.False(t, lock.IsLocked(host.NewLocalHostConnection("dev", config.Host{Local: true}), lockCfg))
+		})
+	}
+}
+
+// Each --repeat run gets the timeout, so one that hangs every time ends.
+func TestRunTaskRepeated_Timeout(t *testing.T) {
+	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+	writeTimeoutTask(t, projectDir, lockCfg, "300ms", "run: sleep 30")
+	t.Chdir(projectDir)
+
+	var code int
+	var err error
+	var events string
+	start := time.Now()
+	captureStdout(t, func() {
+		events = captureStderr(t, func() { code, err = runTaskRepeated("hang", 2, "", "", false) })
+	})
+	require.NoError(t, err, events)
+	assert.Equal(t, 1, code, events)
+	assert.Contains(t, events, `"failed":2`)
+	assert.Less(t, time.Since(start), 15*time.Second)
+	assert.False(t, lock.IsLocked(host.NewLocalHostConnection("dev", config.Host{Local: true}), lockCfg))
+}
+
 func writeTimeoutTask(t *testing.T, projectDir string, lockCfg config.LockConfig, timeout, task string) {
+	t.Helper()
+	writeTasks(t, projectDir, lockCfg, "  hang:\n    timeout: "+timeout+"\n    "+task)
+}
+
+func writeTasks(t *testing.T, projectDir string, lockCfg config.LockConfig, tasks string) {
 	t.Helper()
 	project := `version: 1
 hosts: [dev]
@@ -81,9 +165,6 @@ lock:
   dir: ` + lockCfg.Dir + `
   timeout: 30s
 tasks:
-  hang:
-    timeout: ` + timeout + `
-    ` + task + `
-`
+` + tasks + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".rr.yaml"), []byte(project), 0o644))
 }

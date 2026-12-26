@@ -68,6 +68,13 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 		closed:  make(chan struct{}),
 	}
 
+	return serveSSH(t, srv.serveSession), srv
+}
+
+// serveSSH runs an in-process SSH server that hands each session to serve,
+// and returns a Client connected to it.
+func serveSSH(t *testing.T, serve func(ch ssh.Channel, reqs <-chan *ssh.Request)) *Client {
+	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -98,7 +105,7 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 			if err != nil {
 				return
 			}
-			go srv.serveSession(ch, chReqs)
+			go serve(ch, chReqs)
 		}
 	}()
 
@@ -111,7 +118,7 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 	require.NoError(t, err)
 	client := &Client{Client: ssh.NewClient(clientConn, chans, reqs), Host: "test", Address: ln.Addr().String()}
 	t.Cleanup(func() { client.Close() })
-	return client, srv
+	return client
 }
 
 func (s *ttyServer) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {

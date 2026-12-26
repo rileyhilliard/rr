@@ -278,7 +278,8 @@ type TaskConfig struct {
 
 	// Timeout is the maximum duration for this task (e.g., "10m", "1h"),
 	// counted from when its command starts. On a parallel task it bounds
-	// each subtask.
+	// each subtask, and on a depends task the whole run. A subtask's or
+	// dependency's own timeout applies as well.
 	Timeout string `yaml:"timeout" mapstructure:"timeout"`
 
 	// Output controls how a parallel task's subtask output is displayed:
@@ -300,6 +301,23 @@ type TaskConfig struct {
 	// Only valid for parallel tasks where all subtasks use a single run command (not steps).
 	// Enables: rr test-backend -k bond  (forwards "-k bond" to each subtask)
 	ForwardArgs bool `yaml:"forward_args" mapstructure:"forward_args"`
+}
+
+// TimeoutExitCode is a task's exit code when its timeout stops it, the one
+// timeout(1) uses.
+const TimeoutExitCode = 124
+
+// TimeoutDuration parses the task's timeout: 0, no limit, when it has none.
+// It returns an error when the value isn't a duration.
+func (t *TaskConfig) TimeoutDuration() (time.Duration, error) {
+	if t.Timeout == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(t.Timeout)
+	if err != nil {
+		return 0, fmt.Errorf("invalid timeout '%s', ignoring it: %w", t.Timeout, err)
+	}
+	return d, nil
 }
 
 // Valid values for TaskConfig.Output (parallel tasks only).

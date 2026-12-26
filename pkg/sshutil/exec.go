@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -58,8 +59,9 @@ var interruptGrace = 3 * time.Second
 // ExecStreamContext runs a command with context cancellation support.
 // When the context is cancelled, SIGINT is sent to the remote process. One
 // that's still running after a grace period is left behind when the session
-// closes, unless the context's deadline passed: then it gets SIGKILL, since
-// closing a session without a PTY doesn't stop its command.
+// closes, unless the context's deadline passed: then the command and anything
+// it started in the background are killed, since closing a session without a
+// PTY doesn't stop them.
 // Returns the exit code and any error. A command that ran and exited non-zero
 // is not an error. The exit code is -1 with an error if the command couldn't
 // start, the connection dropped before it finished (IsConnectionLost), or its
@@ -91,6 +93,13 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 
 	select {
 	case <-ctx.Done():
+		timedOut := stderrors.Is(ctx.Err(), context.DeadlineExceeded)
+		if timedOut {
+			// Read before the SIGINT: once the command's shell exits, nothing
+			// links what it left in the background to this connection.
+			groups := c.commandGroups()
+			defer c.killGroups(groups)
+		}
 		// Context cancelled - send SIGINT to the remote process
 		_ = session.Signal(ssh.SIGINT)
 		// Give the remote process time to handle SIGINT before force-closing
@@ -98,7 +107,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		case runErr := <-done:
 			return exitCodeFromError(runErr), ctx.Err()
 		case <-time.After(interruptGrace):
-			if stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if timedOut {
 				_ = session.Signal(ssh.SIGKILL)
 				select {
 				case <-done: //nolint:errcheck // killed: the exit code is 130 whatever Wait says
@@ -110,6 +119,43 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		}
 	case runErr := <-done:
 		return waitResult(runErr)
+	}
+}
+
+// commandGroups returns the process groups of the commands running over this
+// connection. sshd starts each one's shell as a group leader, and the shell of
+// this query has the same parent. Empty when the host can't say (no POSIX ps,
+// a login shell without $PPID, a dead connection).
+func (c *Client) commandGroups() []string {
+	out := c.execWithin(interruptGrace, `ps -A -o ppid= -o pid= | while read -r parent pid; do `+
+		`if [ "$parent" = "$PPID" ] && [ "$pid" != "$$" ]; then echo "$pid"; fi; done`)
+	return strings.Fields(out)
+}
+
+// killGroups sends SIGKILL to each process group. One that has already
+// exited is not an error.
+func (c *Client) killGroups(groups []string) {
+	for _, group := range groups {
+		c.execWithin(interruptGrace, "kill -KILL -- -"+group+" 2>/dev/null")
+	}
+}
+
+// execWithin runs a short command and returns its stdout, or "" when it fails
+// or the host takes longer than limit to answer.
+func (c *Client) execWithin(limit time.Duration, cmd string) string {
+	out := make(chan string, 1)
+	go func() {
+		stdout, _, _, err := c.Exec(cmd)
+		if err != nil {
+			stdout = nil
+		}
+		out <- string(stdout)
+	}()
+	select {
+	case stdout := <-out:
+		return stdout
+	case <-time.After(limit):
+		return ""
 	}
 }
 

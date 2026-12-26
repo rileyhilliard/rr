@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	gosync "sync"
+	"syscall"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -106,7 +109,12 @@ func Sync(opts SyncOptions) error {
 	if lockCfg.Enabled && !opts.DryRun && !opts.SkipLock && !conn.InPlace() {
 		locking := startSyncCmdPhase(phaseDisplay, "lock", "Acquiring lock")
 
-		lck, err := lock.Acquire(conn, lockCfg, "sync", lock.WithWarnFunc(lockWarn(conn.Name)))
+		// Ctrl+C while waiting has to give up this run's place in the queue.
+		// Once the lock is held, it stops the sync as before.
+		waitCtx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		lck, err := lock.Acquire(conn, lockCfg, "sync",
+			lock.WithWarnFunc(lockWarn(conn.Name)), lock.WithContext(waitCtx))
+		stopNotify()
 		if err != nil {
 			locking.fail(err)
 			return err

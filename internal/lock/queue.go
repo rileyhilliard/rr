@@ -42,7 +42,7 @@ func JoinQueue(conn *host.Connection, cfg config.LockConfig) *Ticket {
 	_, _ = rand.Read(suffix) // never fails (see crypto/rand)
 
 	// The host's clock names the ticket, so waiters on different machines
-	// sort by one clock. Two that arrive in the same second sort by suffix.
+	// sort by one clock. Two that arrive in the same second go in any order.
 	cmd := fmt.Sprintf(`q=%q; n="$(date +%%s)-%d-%s"; mkdir -p "$q" && touch "$q/$n" && echo "$n"`,
 		t.dir, os.Getpid(), hex.EncodeToString(suffix))
 	stdout, stderr, exitCode, err := conn.Client.Exec(cmd)
@@ -82,12 +82,15 @@ func mustWait(conn *host.Connection, cfg config.LockConfig, t *Ticket) bool {
 	// One round trip: refresh our ticket, then print the oldest live ticket
 	// ahead of it, deleting expired ones on the way. touch also restores our
 	// ticket, in its old place, if another run expired it (this machine slept).
+	// A ticket from the future is one written before the host's clock was set
+	// back, so it's as dead as an old one: a live one is touched every poll.
 	cmd := fmt.Sprintf(`q=%q; own=%q; now=$(date +%%s)
 if [ -n "$own" ]; then touch "$q/$own"; fi
 LC_ALL=C ls "$q" 2>/dev/null | while IFS= read -r n; do
   if [ "$n" = "$own" ]; then break; fi
   m=$(stat -c %%Y "$q/$n" 2>/dev/null || stat -f %%m "$q/$n" 2>/dev/null || echo 0)
-  if [ $((now - m)) -gt %d ]; then rm -f "$q/$n"; else echo "$n"; break; fi
+  age=$((now - m))
+  if [ "$age" -gt %[3]d ] || [ "$age" -lt -%[3]d ]; then rm -f "$q/$n"; else echo "$n"; break; fi
 done`, queueDir(cfg), own, int(ticketTTL.Seconds()))
 	stdout, _, _, err := conn.Client.Exec(cmd)
 	if err != nil {

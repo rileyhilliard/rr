@@ -137,14 +137,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		parallelCfg.Timeout = opts.Timeout
 	}
 
-	// Parse task timeout if specified
-	if task.Timeout != "" && opts.Timeout == 0 {
-		d, err := time.ParseDuration(task.Timeout)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid timeout '%s', ignoring: %v\n", task.Timeout, err)
-		} else {
-			parallelCfg.Timeout = d
-		}
+	if opts.Timeout == 0 {
+		parallelCfg.Timeout = taskTimeout(task)
 	}
 
 	// Set up log writer if enabled
@@ -471,6 +465,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 			Env:          subtask.Env,
 			AllowedHosts: subtask.Hosts,
 			Pull:         subtask.Pull,
+			Timeout:      taskTimeout(subtask),
 		})
 	}
 	return tasks, nil

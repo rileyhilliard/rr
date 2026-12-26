@@ -210,7 +210,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	}
 
 	if stderrors.Is(err, context.DeadlineExceeded) {
-		result.ExitCode = taskTimeoutExitCode
+		result.ExitCode = config.TimeoutExitCode
 		wf.reportTaskTimeout(opts.TaskName, task.Timeout)
 	} else if err != nil {
 		if err := wf.lostConnectionAsResult(err); err != nil {
@@ -258,20 +258,12 @@ func RunTask(opts TaskOptions) (int, error) {
 	return result.ExitCode, nil
 }
 
-// taskTimeoutExitCode is a run/steps task's exit code when its timeout stops
-// it, the one timeout(1) uses.
-const taskTimeoutExitCode = 124
-
-// taskTimeout parses the task's timeout. It returns 0, no limit, when there
-// isn't one or it doesn't parse, which it warns about.
+// taskTimeout is the task's timeout, or 0, no limit, when there isn't one or
+// it doesn't parse, which it warns about.
 func taskTimeout(task *config.TaskConfig) time.Duration {
-	if task.Timeout == "" {
-		return 0
-	}
-	d, err := time.ParseDuration(task.Timeout)
+	d, err := task.TimeoutDuration()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: invalid timeout '%s': %v\n", task.Timeout, err)
-		return 0
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 	}
 	return d
 }
@@ -396,7 +388,16 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
-	if err != nil {
+	exitCode := result.ExitCode()
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		exitCode = config.TimeoutExitCode
+		name, timeout := opts.TaskName, task.Timeout
+		if ctx.Err() == nil { // a dependency's own timeout, not the whole run's
+			name = result.TimedOutTask()
+			timeout = wf.Resolved.Project.Tasks[name].Timeout
+		}
+		wf.reportTaskTimeout(name, timeout)
+	} else if err != nil {
 		if err := wf.lostConnectionAsResult(err); err != nil {
 			return 1, err
 		}
@@ -420,10 +421,10 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		// be dead code that reads as coverage. Surfacing zero-test subtasks in
 		// dependency chains needs output capture plumbed through the executor.
 	} else {
-		wf.Reporter.CommandComplete(result.ExitCode(), wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.Reporter.CommandComplete(exitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
 	}
 
-	return result.ExitCode(), nil
+	return exitCode, nil
 }
 
 // renderExecutionPlan displays the execution plan.

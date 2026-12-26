@@ -62,7 +62,7 @@ func TestTryAcquire_TicketsGoInOrder(t *testing.T) {
 	first := JoinQueue(conn, cfg)
 	require.NotEmpty(t, first.name)
 	second := JoinQueue(conn, cfg)
-	for second.name < first.name { // same second, and the suffix sorted it first
+	for second.name < first.name { // same second, sorted the other way
 		second.Leave()
 		second = JoinQueue(conn, cfg)
 	}
@@ -93,15 +93,23 @@ func TestTryAcquire_NewRunYieldsToQueue(t *testing.T) {
 }
 
 // A ticket nobody refreshes belongs to a run that was killed. It's dropped
-// instead of blocking everyone behind it.
-func TestTryAcquire_ExpiredTicketIsDropped(t *testing.T) {
-	cfg, conn := freeLocalLock(t, time.Second)
-	otherTicket(t, cfg, ticketTTL+10*time.Second)
+// instead of blocking everyone behind it, also when the host's clock was set
+// back since and the ticket looks new.
+func TestTryAcquire_DeadTicketIsDropped(t *testing.T) {
+	for name, age := range map[string]time.Duration{
+		"expired":         ticketTTL + 10*time.Second,
+		"from the future": -time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, conn := freeLocalLock(t, time.Second)
+			otherTicket(t, cfg, age)
 
-	held, err := TryAcquire(conn, cfg, "new run")
-	require.NoError(t, err)
-	require.NoError(t, held.Release())
-	assert.Empty(t, queued(t, cfg))
+			held, err := TryAcquire(conn, cfg, "new run")
+			require.NoError(t, err)
+			require.NoError(t, held.Release())
+			assert.Empty(t, queued(t, cfg))
+		})
+	}
 }
 
 // Acquire waits its turn even while the lock is free, and takes it once the

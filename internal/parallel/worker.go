@@ -118,12 +118,8 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	}
 
 	// Execute the task with timeout if configured
-	execCtx := ctx
-	var cancel context.CancelFunc
-	if w.orchestrator.config.Timeout > 0 {
-		execCtx, cancel = context.WithTimeout(ctx, w.orchestrator.config.Timeout)
-		defer cancel()
-	}
+	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
+	defer cancel()
 
 	// Capture output
 	var outputBuf bytes.Buffer
@@ -430,12 +426,8 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	}
 
 	// Execute with timeout if configured
-	execCtx := ctx
-	var cancel context.CancelFunc
-	if w.orchestrator.config.Timeout > 0 {
-		execCtx, cancel = context.WithTimeout(ctx, w.orchestrator.config.Timeout)
-		defer cancel()
-	}
+	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
+	defer cancel()
 
 	// Capture output
 	var outputBuf bytes.Buffer
