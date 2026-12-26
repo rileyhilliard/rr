@@ -110,20 +110,24 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	select {
 	case <-ctx.Done():
 		timedOut := stderrors.Is(ctx.Err(), context.DeadlineExceeded)
+		var groups []int
 		if timedOut {
 			// Read before the SIGINT: once the command's shell exits, nothing
 			// links what it left in the background to it.
-			defer c.killGroups(c.processGroups(reporter.shell()))
+			groups = c.processGroups(reporter.shell())
 		}
 		// Context cancelled - send SIGINT to the remote process
 		_ = session.Signal(ssh.SIGINT)
 		// Give the remote process time to handle SIGINT before force-closing
 		select {
 		case runErr := <-done:
+			c.killGroups(groups)
 			return exitCodeFromError(runErr), ctx.Err()
 		case <-time.After(interruptGrace):
 			if timedOut {
 				_ = session.Signal(ssh.SIGKILL)
+				// Before the wait: a background process can hold the output open.
+				c.killGroups(groups)
 				select {
 				case <-done: //nolint:errcheck // killed: the exit code is 130 whatever Wait says
 				case <-time.After(interruptGrace):

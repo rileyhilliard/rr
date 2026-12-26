@@ -195,3 +195,21 @@ func TestExecStreamContext_DeadlineWithBlockedStderr(t *testing.T) {
 	require.NoError(t, err)
 	assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 20*time.Millisecond)
 }
+
+// Nothing writes the output after a deadline returns, even when a background
+// process in a group of its own was still printing, so the caller can read it. The race detector
+// checks this, since bytes.Buffer isn't safe to share.
+func TestExecStreamContext_DeadlineSettlesOutput(t *testing.T) {
+	old := interruptGrace
+	interruptGrace = 500 * time.Millisecond
+	t.Cleanup(func() { interruptGrace = old })
+
+	client := startExecServer(t)
+	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stop()
+	var stdout, stderr bytes.Buffer
+	_, err := client.ExecStreamContext(ctx, `bash -c "set -m; while :; do echo tick; echo tock >&2; sleep 0.01; done & wait"`, &stdout, &stderr)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, stdout.String(), "tick")
+	assert.Contains(t, stderr.String(), "tock")
+}
