@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Runs waiting for a busy host now queue, and the one that has waited longest goes next. Before, whichever run retried first got the lock, so a run could keep losing to newer ones until `lock.timeout`. This covers waits on one host and across several. rr 0.30 and older don't queue, so upgrade rr everywhere that shares a host.
+- `timeout` on a `run` or `steps` task now stops it. It was read but ignored there, so a hung command held its host until someone noticed. The time starts when the command does, not while rr waits for a lock or syncs. The task exits 124 with the reason in `details.error`. `--repeat` applies it to each run. If you set `timeout` on such a task and it was too short, raise it.
+
 ### Fixed
 
+- A remote command that ignored SIGINT kept running after its `timeout`, because closing an SSH session doesn't stop the command. rr now kills it.
 - `--tag` picked the alphabetically first host with the tag and ignored the order of the project's `hosts:` list. It now takes the first tagged host in that order, as a run without `--tag` does.
 
 ### Changed

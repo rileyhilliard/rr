@@ -48,6 +48,7 @@ type ttyServer struct {
 	pty *ptyRequest
 
 	resized chan windowChange // every window-change, in order
+	signals chan string       // every signal, in order
 	closed  chan struct{}     // closed once the client closes the session
 }
 
@@ -63,9 +64,17 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 	srv := &ttyServer{
 		run:     run,
 		resized: make(chan windowChange, 8),
+		signals: make(chan string, 8),
 		closed:  make(chan struct{}),
 	}
 
+	return serveSSH(t, srv.serveSession), srv
+}
+
+// serveSSH runs an in-process SSH server that hands each session to serve,
+// and returns a Client connected to it.
+func serveSSH(t *testing.T, serve func(ch ssh.Channel, reqs <-chan *ssh.Request)) *Client {
+	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	signer, err := ssh.NewSignerFromKey(priv)
@@ -96,7 +105,7 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 			if err != nil {
 				return
 			}
-			go srv.serveSession(ch, chReqs)
+			go serve(ch, chReqs)
 		}
 	}()
 
@@ -109,7 +118,7 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 	require.NoError(t, err)
 	client := &Client{Client: ssh.NewClient(clientConn, chans, reqs), Host: "test", Address: ln.Addr().String()}
 	t.Cleanup(func() { client.Close() })
-	return client, srv
+	return client
 }
 
 func (s *ttyServer) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
@@ -130,6 +139,11 @@ func (s *ttyServer) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			var w windowChange
 			if err := ssh.Unmarshal(req.Payload, &w); err == nil {
 				s.resized <- w
+			}
+		case "signal":
+			var sig struct{ Name string }
+			if err := ssh.Unmarshal(req.Payload, &sig); err == nil {
+				s.signals <- sig.Name
 			}
 		case "exec":
 			var e struct{ Command string }

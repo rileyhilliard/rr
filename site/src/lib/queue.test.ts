@@ -1,16 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { POLL_MS } from "./flow";
-import {
-  type Agent,
-  arrive,
-  emptyQueue,
-  finish,
-  freeHost,
-  nextRetryIn,
-  waitEvent,
-  waitMessage,
-} from "./queue";
+import { type Agent, arrive, emptyQueue, finish, freeHost, waitEvent, waitMessage } from "./queue";
 
 const agent = (id: number): Agent => ({ id, command: `go test ./pkg${id}/...`, pid: 40000 + id });
 const hosts = ["m4-mini", "m1-linux", "m1-mini"];
@@ -35,23 +25,12 @@ describe("the queue follows rr's host choice", () => {
     expect(state.waiting).toEqual([]);
   });
 
-  it("hands a freed host to the first waiter to retry, not the longest waiter", () => {
+  it("hands a freed host to the run that has waited longest", () => {
     let state = emptyQueue(hosts);
-    for (const id of [1, 2, 3]) state = arrive(state, agent(id), 0);
-    state = arrive(state, agent(4), 0);
-    state = arrive(state, agent(5), 1500);
-    // At 2600, agent 4 next retries at 4000 and agent 5 at 3500.
-    expect(state.waiting.map((waiter) => nextRetryIn(waiter, 2600))).toEqual([1400, 900]);
-    state = finish(state, "m4-mini", 2600);
-    expect(state.holders["m4-mini"]?.id).toBe(5);
-    expect(state.holders["m4-mini"]).not.toHaveProperty("since");
-    expect(state.waiting.map((a) => a.id)).toEqual([4]);
-  });
-
-  it("retries every POLL_MS from when the run started waiting", () => {
-    const waiter = { ...agent(1), since: 300 };
-    expect(nextRetryIn(waiter, 300)).toBe(0);
-    expect(nextRetryIn(waiter, 300 + POLL_MS * 3 + 500)).toBe(POLL_MS - 500);
+    for (const id of [1, 2, 3, 4, 5]) state = arrive(state, agent(id));
+    state = finish(state, "m1-mini");
+    expect(state.holders["m1-mini"]?.id).toBe(4);
+    expect(state.waiting.map((a) => a.id)).toEqual([5]);
   });
 
   it("frees a host when nobody is waiting", () => {

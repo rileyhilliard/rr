@@ -118,12 +118,8 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	}
 
 	// Execute the task with timeout if configured
-	execCtx := ctx
-	var cancel context.CancelFunc
-	if w.orchestrator.config.Timeout > 0 {
-		execCtx, cancel = context.WithTimeout(ctx, w.orchestrator.config.Timeout)
-		defer cancel()
-	}
+	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
+	defer cancel()
 
 	// Capture output
 	var outputBuf bytes.Buffer
@@ -140,6 +136,9 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, &outputBuf, &stderrBuf)
 
 	result.ExitCode = exitCode
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		result.ExitCode = config.TimeoutExitCode
+	}
 	result.Error = err
 	result.Output = append(outputBuf.Bytes(), stderrBuf.Bytes()...)
 	result.EndTime = time.Now()
@@ -430,12 +429,8 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	}
 
 	// Execute with timeout if configured
-	execCtx := ctx
-	var cancel context.CancelFunc
-	if w.orchestrator.config.Timeout > 0 {
-		execCtx, cancel = context.WithTimeout(ctx, w.orchestrator.config.Timeout)
-		defer cancel()
-	}
+	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
+	defer cancel()
 
 	// Capture output
 	var outputBuf bytes.Buffer
@@ -456,9 +451,11 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	result.ExitCode = exitCode
 	if err != nil {
-		// Couldn't run, or cancelled or timed out (exit code from the stop).
+		// Couldn't run, timed out, or cancelled (exit code from the stop).
 		result.Error = err
-		if result.ExitCode <= 0 {
+		if stderrors.Is(err, context.DeadlineExceeded) {
+			result.ExitCode = config.TimeoutExitCode
+		} else if result.ExitCode <= 0 {
 			result.ExitCode = 1
 		}
 	}

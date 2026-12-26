@@ -596,18 +596,18 @@ func TestSync_AcquiresLockBeforeSync(t *testing.T) {
 
 	content := string(src)
 
-	// Verify lock.Acquire is called
-	lockIdx := strings.Index(content, "lock.Acquire(")
+	// Verify the lock is taken (acquireSyncLock wraps lock.Acquire)
+	lockIdx := strings.Index(content, "acquireSyncLock(")
 	assert.Greater(t, lockIdx, 0,
-		"Sync must call lock.Acquire (see issue #181)")
+		"Sync must call acquireSyncLock (see issue #181)")
 
 	// Verify lock acquisition happens before sync
 	syncIdx := strings.Index(content, "sync.SyncWithOptions(")
 	assert.Greater(t, syncIdx, lockIdx,
-		"lock.Acquire must appear before sync.SyncWithOptions (see issue #181)")
+		"acquireSyncLock must appear before sync.SyncWithOptions (see issue #181)")
 
 	// Verify lock is released
-	assert.Contains(t, content, "lck.Release()",
+	assert.Contains(t, content, "defer lck.Release()",
 		"Sync must release the lock after syncing (see issue #181)")
 }
 

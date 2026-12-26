@@ -1,6 +1,7 @@
 package parallel
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -152,9 +153,26 @@ type TaskInfo struct {
 	// subtask's `hosts:` list). Empty means any host.
 	AllowedHosts []string
 
+	// Timeout is the subtask's own `timeout:`, 0 for none. Config.Timeout
+	// applies as well, so the shorter one stops it.
+	Timeout time.Duration
+
 	// Pull is the subtask's `pull:` config. The orchestrator doesn't act on
 	// it; the caller pulls after the run finishes.
 	Pull []config.PullItem
+}
+
+// withTimeout bounds ctx by the shorter of the run's per-task timeout and the
+// task's own.
+func (c Config) withTimeout(ctx context.Context, task TaskInfo) (context.Context, context.CancelFunc) {
+	limit := c.Timeout
+	if task.Timeout > 0 && (limit <= 0 || task.Timeout < limit) {
+		limit = task.Timeout
+	}
+	if limit <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, limit)
 }
 
 // AllowsHost reports whether this task may run on the named host.

@@ -40,7 +40,7 @@ Each section answers one visitor question.
 3. **"What if two agents hit it at once?"** The **Queue board**, a host table where you can press "Add agent" (up to 4 agents on 3 hosts). This is the real `findAvailableHost` behavior (`internal/cli/loadbalance.go:184`):
    - A new agent takes the next unlocked host in `hosts:` order.
    - When every host is locked, it shows the real wait message (`loadbalance.go:482`, "All hosts locked; waiting up to 1m") and the `lock`/`waiting` JSON event.
-   - When a run finishes, a waiting agent gets that host: whichever retries first (every 2s, `roundRobinWait`), not the longest waiter.
+   - When a run finishes, the agent that has waited longest gets that host (it checks every 2s, `roundRobinWait`).
    - This is a table, not lanes, so it doesn't repeat Steamfield's `RrDemo`.
 4. **"How much faster?"** Static content, no island:
    - The real `Parallel Execution Summary` from the README's three-task example, beside its sequential total (97s vs 52.9s).

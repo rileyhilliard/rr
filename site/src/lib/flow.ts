@@ -316,7 +316,7 @@ export function flowSteps(segments: Segment[], runs: FlowRun[], hosts: string[])
     {
       at: release?.start ?? 0,
       title: `${runs[1]?.agent} gets ${name(second?.host)}`,
-      text: `${runs[0]?.agent}'s subtasks finish and all ${hosts.length} locks release together. Each waiting rr checks again every ${POLL_MS / 1000}s on its own timer, with no shared queue, and ${runs[1]?.agent} checks first and takes ${name(second?.host)}.`,
+      text: `${runs[0]?.agent}'s subtasks finish and all ${hosts.length} locks release together. Each waiting rr checks again every ${POLL_MS / 1000}s on its own timer. ${runs[1]?.agent} has waited longest, so it goes first and takes ${name(second?.host)}.`,
     },
     {
       at: bounce?.start ?? 0,

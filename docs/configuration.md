@@ -583,7 +583,7 @@ lock:
 5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken immediately without waiting for `stale`. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
 6. The lock is released when the command finishes
 
-Waiters don't queue: each one retries on its own, so when the lock frees, whichever retries first gets it. Under steady contention a waiter can lose every round until `timeout`.
+Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place after 20 seconds. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
 
 `rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock.
 
@@ -684,7 +684,7 @@ tasks:
 | `pull` | list | no | Files to download from the remote after the task runs (see [Pulling files back](#pulling-files-back)). On a parallel task itself it has no effect and warns; set it on the subtasks. |
 | `fail_fast` | bool | no | Stop all tasks on first failure (parallel/depends tasks). |
 | `max_parallel` | int | no | Limit concurrent tasks (parallel tasks only). |
-| `timeout` | duration | no | Per-subtask timeout (parallel tasks) or total timeout (depends tasks). Ignored for plain `run`/`steps` tasks. |
+| `timeout` | duration | no | How long the task may run, counted from when its command starts (waiting for a lock and syncing don't count). A `run`, `steps` or `depends` task that hits it is stopped along with everything running under it, background processes included, frees the host and exits 124, with the reason in `details.error`. Per subtask on parallel tasks and `--repeat`, total on `depends` tasks; a subtask's or dependency's own `timeout` applies too, so the shorter one wins. On a local host or under `--tty`, a process that moved to a session of its own can outlive it. With `--local` on a machine that has no local host configured, only the command's shell is killed. |
 | `output` | string | no | Default output mode for parallel tasks: `progress` (default), `stream`, `verbose`, or `quiet`. CLI flags override it. Validated on every task; on a non-parallel task it has no effect and warns. |
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
 

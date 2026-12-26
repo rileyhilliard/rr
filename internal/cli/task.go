@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -192,7 +193,9 @@ func RunTask(opts TaskOptions) (int, error) {
 	if opts.TTY {
 		stdout = ttyOutput
 	}
-	result, err := exec.ExecuteTask(wf.Context(), wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
+	execCtx, stopTimer := withTaskTimeout(wf.Context(), task)
+	defer stopTimer()
+	result, err := exec.ExecuteTask(execCtx, wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
@@ -206,7 +209,10 @@ func RunTask(opts TaskOptions) (int, error) {
 		return 130, nil
 	}
 
-	if err != nil {
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		result.ExitCode = config.TimeoutExitCode
+		wf.reportTaskTimeout(opts.TaskName, task.Timeout)
+	} else if err != nil {
 		if err := wf.lostConnectionAsResult(err); err != nil {
 			return 1, err
 		}
@@ -250,6 +256,38 @@ func RunTask(opts TaskOptions) (int, error) {
 	printLogTail(logPath, opts.Tail)
 
 	return result.ExitCode, nil
+}
+
+// taskTimeout is the task's timeout, or 0, no limit, when there isn't one or
+// it doesn't parse, which it warns about.
+func taskTimeout(task *config.TaskConfig) time.Duration {
+	d, err := task.TimeoutDuration()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+	}
+	return d
+}
+
+// withTaskTimeout bounds ctx by the task's timeout, counted from now.
+func withTaskTimeout(ctx context.Context, task *config.TaskConfig) (context.Context, context.CancelFunc) {
+	d := taskTimeout(task)
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+// reportTaskTimeout records under details.error that the task's timeout
+// stopped it, and prints it in pretty mode. The run still ends in a result,
+// with its log file and partial output.
+func (w *WorkflowContext) reportTaskTimeout(taskName, timeout string) {
+	err := errors.New(errors.ErrExec,
+		fmt.Sprintf("Task '%s' was stopped after its %s timeout", taskName, timeout),
+		"Check the log for where it hung, or raise the task's timeout in .rr.yaml.")
+	w.AddResultDetail("error", ErrorToJSON(err))
+	if PrettyMode() {
+		fmt.Fprintf(os.Stderr, "\n%s\n", err.Error())
+	}
 }
 
 // taskFailureHint picks the hint for a failed task from its stderr, records
@@ -330,17 +368,8 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execStart := time.Now()
 
 	// Create execution context from workflow (inherits signal cancellation)
-	ctx := wf.Context()
-	if task.Timeout != "" {
-		d, parseErr := time.ParseDuration(task.Timeout)
-		if parseErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid timeout '%s': %v\n", task.Timeout, parseErr)
-		} else {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
-			defer cancel()
-		}
-	}
+	ctx, stopTimer := withTaskTimeout(wf.Context(), task)
+	defer stopTimer()
 
 	// Create and run executor
 	executor := deps.NewExecutor(wf.Resolved, wf.Conn, deps.ExecutorOptions{
@@ -359,7 +388,15 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
-	if err != nil {
+	exitCode := result.ExitCode()
+	if stderrors.Is(err, context.DeadlineExceeded) {
+		exitCode = config.TimeoutExitCode
+		name, timeout := opts.TaskName, task.Timeout
+		if dep := result.TimedOutTask(); dep != "" { // its own timeout, not the whole run's
+			name, timeout = dep, wf.Resolved.Project.Tasks[dep].Timeout
+		}
+		wf.reportTaskTimeout(name, timeout)
+	} else if err != nil {
 		if err := wf.lostConnectionAsResult(err); err != nil {
 			return 1, err
 		}
@@ -375,7 +412,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 
 	if PrettyMode() {
 		wf.PhaseDisplay.ThinDivider()
-		renderDependencySummary(result, opts.TaskName, time.Since(wf.StartTime), execDuration, wf.Conn.Name)
+		renderDependencySummary(result, exitCode, opts.TaskName, time.Since(wf.StartTime), execDuration, wf.Conn.Name)
 		repeatFallbackWarning(wf.ResultDetails)
 		// No warnNoTests here: deps.TaskExecutionResult carries only a name,
 		// exit code, and duration - no command or output for a formatter to
@@ -383,10 +420,10 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		// be dead code that reads as coverage. Surfacing zero-test subtasks in
 		// dependency chains needs output capture plumbed through the executor.
 	} else {
-		wf.Reporter.CommandComplete(result.ExitCode(), wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.Reporter.CommandComplete(exitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
 	}
 
-	return result.ExitCode(), nil
+	return exitCode, nil
 }
 
 // renderExecutionPlan displays the execution plan.
@@ -409,11 +446,11 @@ func renderExecutionPlan(plan *deps.ExecutionPlan, task *config.TaskConfig, quie
 }
 
 // renderDependencySummary displays the result of dependency execution.
-func renderDependencySummary(result *deps.ExecutionResult, taskName string, totalTime, execTime time.Duration, host string) {
+func renderDependencySummary(result *deps.ExecutionResult, exitCode int, taskName string, totalTime, execTime time.Duration, host string) {
 	var symbol string
 	var symbolColor lipgloss.Color
 
-	if result.Success() {
+	if exitCode == 0 {
 		symbol = ui.SymbolSuccess
 		symbolColor = ui.ColorSuccess
 	} else {
@@ -437,7 +474,7 @@ func renderDependencySummary(result *deps.ExecutionResult, taskName string, tota
 		}
 	}
 
-	if result.Success() {
+	if exitCode == 0 {
 		fmt.Printf("%s Task '%s' completed on %s %s\n",
 			symbolStyle.Render(symbol),
 			taskName,
@@ -1156,6 +1193,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,
+		Timeout:     taskTimeout(task),
 	}
 
 	// Set up log writer

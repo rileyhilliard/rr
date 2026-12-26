@@ -1444,7 +1444,8 @@ func TestKeyFileAuth_ValidKey(t *testing.T) {
 
 func TestLoadKnownHosts_SkipsMissingFiles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	files, err := loadKnownHosts([]string{"/nonexistent/deep/path/known_hosts"}, []string{"/nonexistent/ssh_known_hosts"})
+	dir := t.TempDir() // a fixed path can exist on a host whose tests run as root
+	files, err := loadKnownHosts([]string{filepath.Join(dir, "deep", "path", "known_hosts")}, []string{filepath.Join(dir, "ssh_known_hosts")})
 	require.NoError(t, err)
 	assert.Empty(t, files)
 }

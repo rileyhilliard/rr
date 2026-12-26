@@ -24,7 +24,7 @@ const HOLD_MS = 3000;
 /** Agent 1's subtasks hold every host and agents 2 and 3 wait. */
 const STILL_AT = 9000;
 const SUMMARY =
-  "Four coding agents on one laptop call rr. Each call is its own rr process, with no server in between. Agent 1 runs a parallel task, and its rr locks all three hosts, one subtask each. Agents 2 and 3 find every host locked and wait on the laptop, retrying every two seconds. When agent 1's run ends and the locks release, agent 2 retries first and takes the first host; agent 3 finds that taken and takes the second. Agent 4 arrives later and takes the free third host without waiting.";
+  "Four coding agents on one laptop call rr. Each call is its own rr process, with no server in between. Agent 1 runs a parallel task, and its rr locks all three hosts, one subtask each. Agents 2 and 3 find every host locked and wait on the laptop, retrying every two seconds. When agent 1's run ends and the locks release, agent 2 has waited longest and takes the first host; agent 3 finds that taken and takes the second. Agent 4 arrives later and takes the free third host without waiting.";
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Point = { x: number; y: number };

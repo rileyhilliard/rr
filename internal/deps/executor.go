@@ -2,6 +2,7 @@ package deps
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +81,22 @@ func (r *ExecutionResult) ExitCode() int {
 	return 0
 }
 
+// errOwnTimeout is the cancel cause when a task's own timeout stops it, not
+// the whole run's.
+var errOwnTimeout = stderrors.New("the task's own timeout passed")
+
+// TimedOutTask names the first task its own timeout stopped, "" if none was.
+func (r *ExecutionResult) TimedOutTask() string {
+	for _, sr := range r.StageResults {
+		for _, name := range sr.Stage.Tasks {
+			if tr := sr.TaskResults[name]; tr != nil && tr.ownTimeout {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 // StageResult contains the result of running a single stage.
 type StageResult struct {
 	// Stage is the stage that was executed.
@@ -106,6 +123,8 @@ type TaskExecutionResult struct {
 	ExitCode int
 	Duration time.Duration
 	Error    error
+
+	ownTimeout bool // stopped by its own timeout, not the whole run's
 }
 
 // NewExecutor creates an executor for running dependency plans.
@@ -313,10 +332,23 @@ func (e *Executor) executeTask(ctx context.Context, taskName string) *TaskExecut
 		SetupCommands: e.opts.SetupCommands,
 	}
 
+	// The task's own timeout, inside whatever the target task allows in total.
+	if limit, err := task.TimeoutDuration(); err != nil {
+		fmt.Fprintf(e.opts.Stderr, "Warning: task '%s': %v\n", taskName, err)
+	} else if limit > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeoutCause(ctx, limit, errOwnTimeout)
+		defer stop()
+	}
+
 	taskResult, err := exec.ExecuteTask(ctx, e.conn, &task, nil, mergedEnv, e.opts.WorkDir, e.opts.Stdout, e.opts.Stderr, execOpts)
 	result.Duration = time.Since(start)
 
 	switch {
+	case stderrors.Is(err, context.DeadlineExceeded):
+		result.Error = err
+		result.ExitCode = config.TimeoutExitCode
+		result.ownTimeout = stderrors.Is(context.Cause(ctx), errOwnTimeout)
 	case err != nil && taskResult != nil && taskResult.ExitCode != 0:
 		// exec reported an exit code along with the error (-1 for a dropped
 		// connection or a command that couldn't run, 130 on cancel): keep it
