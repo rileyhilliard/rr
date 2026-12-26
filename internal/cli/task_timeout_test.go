@@ -103,6 +103,18 @@ func TestRunTask_TimeoutWithOtherTasks(t *testing.T) {
   hang: {parallel: [slow]}`,
 			code: 1,
 		},
+		{
+			name: "a parallel subtask's own, shorter than the parallel task's",
+			tasks: `  slow: {run: sleep 30, timeout: 300ms}
+  hang: {parallel: [slow], timeout: 1m}`,
+			code: 1,
+		},
+		{
+			name: "the parallel task's, shorter than its subtask's own",
+			tasks: `  slow: {run: sleep 30, timeout: 1m}
+  hang: {parallel: [slow], timeout: 300ms}`,
+			code: 1,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

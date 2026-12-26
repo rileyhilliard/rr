@@ -12,8 +12,8 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// A real sshd has to agree with how a timed-out command's process group is
-// found, down to a process it left in the background.
+// A real sshd has to agree with how a timed-out command's processes are found,
+// down to a background one in a process group of its own.
 func TestExecStreamContext_DeadlineKillsBackgroundProcess(t *testing.T) {
 	conn := GetSSHConnection(t)
 	client, ok := conn.Client.(*sshutil.Client)
@@ -24,7 +24,7 @@ func TestExecStreamContext_DeadlineKillsBackgroundProcess(t *testing.T) {
 	defer cancel()
 
 	var stdout bytes.Buffer
-	_, err := client.ExecStreamContext(ctx, "sleep 60 >/dev/null 2>&1 & echo $!; wait", &stdout, io.Discard)
+	_, err := client.ExecStreamContext(ctx, "set -m; sleep 60 >/dev/null 2>&1 & echo $!; wait", &stdout, io.Discard)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want a deadline error", err)
 	}

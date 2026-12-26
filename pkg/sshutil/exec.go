@@ -3,10 +3,14 @@ package sshutil
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	stderrors "errors"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -59,9 +63,9 @@ var interruptGrace = 3 * time.Second
 // ExecStreamContext runs a command with context cancellation support.
 // When the context is cancelled, SIGINT is sent to the remote process. One
 // that's still running after a grace period is left behind when the session
-// closes, unless the context's deadline passed: then the command and anything
-// it started in the background are killed, since closing a session without a
-// PTY doesn't stop them.
+// closes, unless the context's deadline passed: then the command and everything
+// running under it are killed, since closing a session without a PTY doesn't
+// stop them. Other commands on the connection are left alone.
 // Returns the exit code and any error. A command that ran and exited non-zero
 // is not an error. The exit code is -1 with an error if the command couldn't
 // start, the connection dropped before it finished (IsConnectionLost), or its
@@ -78,6 +82,13 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	session.Stdout = stdout
 	session.Stderr = stderr
 
+	var reporter *pidReporter
+	if _, limited := ctx.Deadline(); limited {
+		reporter = newPIDReporter(stderr)
+		session.Stderr = reporter
+		cmd = reporter.wrap(cmd)
+	}
+
 	// Start the command (non-blocking)
 	if err := session.Start(cmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
@@ -88,7 +99,11 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	// Wait for either command completion or context cancellation
 	done := make(chan error, 1)
 	go func() {
-		done <- session.Wait()
+		waitErr := session.Wait()
+		if reporter != nil {
+			reporter.flush()
+		}
+		done <- waitErr
 	}()
 
 	select {
@@ -96,9 +111,8 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		timedOut := stderrors.Is(ctx.Err(), context.DeadlineExceeded)
 		if timedOut {
 			// Read before the SIGINT: once the command's shell exits, nothing
-			// links what it left in the background to this connection.
-			groups := c.commandGroups()
-			defer c.killGroups(groups)
+			// links what it left in the background to it.
+			defer c.killGroups(c.processGroups(reporter.shell()))
 		}
 		// Context cancelled - send SIGINT to the remote process
 		_ = session.Signal(ssh.SIGINT)
@@ -122,22 +136,114 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	}
 }
 
-// commandGroups returns the process groups of the commands running over this
-// connection. sshd starts each one's shell as a group leader, and the shell of
-// this query has the same parent. Empty when the host can't say (no POSIX ps,
-// a login shell without $PPID, a dead connection).
-func (c *Client) commandGroups() []string {
-	out := c.execWithin(interruptGrace, `ps -A -o ppid= -o pid= | while read -r parent pid; do `+
-		`if [ "$parent" = "$PPID" ] && [ "$pid" != "$$" ]; then echo "$pid"; fi; done`)
-	return strings.Fields(out)
+// pidReporter passes a command's stderr through, except for the line in which
+// the command's own shell says its process ID.
+type pidReporter struct {
+	marker string
+
+	mu      sync.Mutex
+	out     io.Writer
+	pending []byte // held back until the marker has been seen
+	seen    bool
+	pid     int
+}
+
+func newPIDReporter(out io.Writer) *pidReporter {
+	if out == nil {
+		out = io.Discard
+	}
+	return &pidReporter{out: out, marker: "rr-shell-" + rand.Text() + ":"}
+}
+
+// wrap makes cmd report the process ID of the login shell sshd runs it in. The
+// inner sh is that shell's child, and works from shells without $$, like fish.
+func (r *pidReporter) wrap(cmd string) string {
+	return fmt.Sprintf(`sh -c 'echo "%s$PPID" >&2'; %s`, r.marker, cmd)
+}
+
+func (r *pidReporter) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen {
+		return r.out.Write(p)
+	}
+	r.pending = append(r.pending, p...)
+	before, rest, ok := bytes.Cut(r.pending, []byte(r.marker))
+	if !ok {
+		return len(p), nil
+	}
+	pid, rest, ok := bytes.Cut(rest, []byte("\n"))
+	if !ok {
+		return len(p), nil
+	}
+	r.seen = true
+	r.pid, _ = strconv.Atoi(string(pid)) // 0 means unknown
+	r.pending = slices.Concat(before, rest)
+	return len(p), r.release()
+}
+
+// flush writes what's still held back, for a command that never reported.
+func (r *pidReporter) flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seen = true
+	_ = r.release()
+}
+
+func (r *pidReporter) release() error {
+	if len(r.pending) == 0 {
+		return nil
+	}
+	_, err := r.out.Write(r.pending)
+	r.pending = nil
+	return err
+}
+
+func (r *pidReporter) shell() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pid
+}
+
+// processGroups returns the process groups of shell and of everything running
+// under it. sshd makes the shell a group leader, so its own group is there
+// even when the host can't list processes. Empty when shell is unknown.
+func (c *Client) processGroups(shell int) []int {
+	if shell <= 1 {
+		return nil
+	}
+	type process struct{ pid, group int }
+	children := map[int][]process{}
+	for _, line := range strings.Split(c.execWithin(interruptGrace, "ps -A -o ppid= -o pid= -o pgid="), "\n") {
+		var parent int
+		var p process
+		if _, err := fmt.Sscan(line, &parent, &p.pid, &p.group); err == nil {
+			children[parent] = append(children[parent], p)
+		}
+	}
+	groups := []int{shell}
+	for tree := []int{shell}; len(tree) > 0; tree = tree[1:] {
+		for _, child := range children[tree[0]] {
+			tree = append(tree, child.pid)
+			if child.group > 1 && !slices.Contains(groups, child.group) {
+				groups = append(groups, child.group)
+			}
+		}
+	}
+	return groups
 }
 
 // killGroups sends SIGKILL to each process group. One that has already
 // exited is not an error.
-func (c *Client) killGroups(groups []string) {
-	for _, group := range groups {
-		c.execWithin(interruptGrace, "kill -KILL -- -"+group+" 2>/dev/null")
+func (c *Client) killGroups(groups []int) {
+	if len(groups) == 0 {
+		return
 	}
+	var kill strings.Builder
+	for _, group := range groups {
+		fmt.Fprintf(&kill, "kill -KILL -- -%d 2>/dev/null; ", group)
+	}
+	c.execWithin(interruptGrace, kill.String())
 }
 
 // execWithin runs a short command and returns its stdout, or "" when it fails

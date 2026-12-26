@@ -109,12 +109,7 @@ func Sync(opts SyncOptions) error {
 	if lockCfg.Enabled && !opts.DryRun && !opts.SkipLock && !conn.InPlace() {
 		locking := startSyncCmdPhase(phaseDisplay, "lock", "Acquiring lock")
 
-		// Ctrl+C while waiting has to give up this run's place in the queue.
-		// Once the lock is held, it stops the sync as before.
-		waitCtx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		lck, err := lock.Acquire(conn, lockCfg, "sync",
-			lock.WithWarnFunc(lockWarn(conn.Name)), lock.WithContext(waitCtx))
-		stopNotify()
+		lck, err := acquireSyncLock(conn, lockCfg)
 		if err != nil {
 			locking.fail(err)
 			return err
@@ -336,4 +331,22 @@ func syncCommand(hostFlag, tagFlag, probeTimeoutFlag string, dryRun bool) error 
 		ProbeTimeout: probeTimeout,
 		DryRun:       dryRun,
 	})
+}
+
+// acquireSyncLock takes the host's lock. Ctrl+C or SIGTERM meanwhile gives up
+// this run's place in the queue, or the lock if it was just taken, and returns
+// lock.InterruptedError. A second one ends the process, for a host that hangs.
+// Once this returns, signals stop the sync as usual.
+func acquireSyncLock(conn *host.Connection, cfg config.LockConfig) (*lock.Lock, error) {
+	ctx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stopNotify)
+	lck, err := lock.Acquire(conn, cfg, "sync",
+		lock.WithWarnFunc(lockWarn(conn.Name)), lock.WithContext(ctx))
+	interrupted := ctx.Err() // read first, because stopNotify also ends ctx
+	stopNotify()
+	if err == nil && interrupted != nil {
+		_ = lck.Release()
+		return nil, lock.InterruptedError(conn.Name, interrupted)
+	}
+	return lck, err
 }

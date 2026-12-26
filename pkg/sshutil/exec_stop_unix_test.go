@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ func startExecServer(t *testing.T) *Client {
 				cmd = exec.Command("sh", "-c", e.Command)
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 				cmd.Stdout = ch
+				cmd.Stderr = ch.Stderr()
 				_ = req.Reply(cmd.Start() == nil, nil)
 				go func() {
 					_ = cmd.Wait()
@@ -68,6 +70,7 @@ func TestExecStreamContext_StopsCommand(t *testing.T) {
 		{name: "deadline, ignores SIGINT", command: `trap "" INT; echo $$; sleep 60`},
 		{name: "deadline, background process holding the output", command: `sleep 60 & echo $!; wait`},
 		{name: "deadline, detached background process", command: `sleep 60 >/dev/null 2>&1 & echo $!; wait`},
+		{name: "deadline, background process in a group of its own", command: `set -m; sleep 60 >/dev/null 2>&1 & echo $!; wait`},
 		{name: "cancel, ignores SIGINT", command: `trap "" INT; echo $$; sleep 60`, cancel: true, running: true},
 	}
 	for _, tt := range tests {
@@ -83,9 +86,10 @@ func TestExecStreamContext_StopsCommand(t *testing.T) {
 			}
 			defer stop()
 
-			var stdout bytes.Buffer
-			_, err := client.ExecStreamContext(ctx, tt.command, &stdout, io.Discard)
+			var stdout, stderr sharedBuffer // a cancelled command can still be writing
+			_, err := client.ExecStreamContext(ctx, tt.command, &stdout, &stderr)
 			require.ErrorIs(t, err, wantErr)
+			assert.Empty(t, stderr.String())
 
 			pid, err := strconv.Atoi(strings.TrimSpace(stdout.String()))
 			require.NoError(t, err)
@@ -98,4 +102,63 @@ func TestExecStreamContext_StopsCommand(t *testing.T) {
 			assert.Eventually(t, func() bool { return !alive() }, 5*time.Second, 20*time.Millisecond, "pid %d is still running", pid)
 		})
 	}
+}
+
+// Parallel dependencies share a connection, so one's deadline must not stop
+// the other.
+func TestExecStreamContext_DeadlineSparesOtherCommands(t *testing.T) {
+	client := startExecServer(t)
+	other := make(chan int, 1)
+	started := make(chan struct{})
+	go func() {
+		var once sync.Once
+		code, _ := client.ExecStream("echo started; sleep 2; exit 7", writerFunc(func(p []byte) (int, error) {
+			once.Do(func() { close(started) })
+			return len(p), nil
+		}), io.Discard)
+		other <- code
+	}()
+	<-started
+
+	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stop()
+	_, err := client.ExecStreamContext(ctx, "sleep 60", io.Discard, io.Discard)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, 7, <-other)
+}
+
+// sharedBuffer is a bytes.Buffer that can be read while it's written.
+type sharedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *sharedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *sharedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// A command with a deadline that finishes in time gives its own output and
+// exit code, with nothing of how rr finds its processes.
+func TestExecStreamContext_DeadlineLeavesOutputAlone(t *testing.T) {
+	client := startExecServer(t)
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	var stdout, stderr bytes.Buffer
+	code, err := client.ExecStreamContext(ctx, "echo out; echo one >&2; printf two >&2; exit 3", &stdout, &stderr)
+	require.NoError(t, err)
+	assert.Equal(t, 3, code)
+	assert.Equal(t, "out\n", stdout.String())
+	assert.Equal(t, "one\ntwo", stderr.String())
 }
