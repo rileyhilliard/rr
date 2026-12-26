@@ -388,6 +388,20 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 		waitTimeout = 1 * time.Minute // Default
 	}
 
+	// Join each host's queue, and leave them all once this run has a host or
+	// gives up. Leaving a host needs its connection, so it comes before Close.
+	tickets := make([]*lock.Ticket, len(lockedHosts))
+	for i, a := range lockedHosts {
+		if a.conn != nil {
+			tickets[i] = lock.JoinQueue(a.conn, lockCfg)
+		}
+	}
+	leaveQueues := func() {
+		for _, t := range tickets {
+			t.Leave()
+		}
+	}
+
 	waitMsg := waitMessage(holders, waitTimeout)
 	startTime := time.Now()
 	var spinner *ui.Spinner
@@ -411,6 +425,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 		if spinner != nil {
 			spinner.Fail()
 		}
+		leaveQueues()
 		for _, a := range lockedHosts {
 			if a.conn != nil {
 				a.conn.Close()
@@ -435,9 +450,11 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 				continue
 			}
 
-			lck, err := lock.TryAcquire(attempt.conn, lockCfg, command, lock.WithWarnFunc(lockStealWarn))
+			lck, err := lock.TryAcquire(attempt.conn, lockCfg, command,
+				lock.WithWarnFunc(lockStealWarn), lock.WithTicket(tickets[i]))
 			if err == nil {
 				lck.StartHeartbeat()
+				leaveQueues()
 				if spinner != nil {
 					spinner.Success()
 				}
@@ -454,6 +471,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 			}
 
 			if !errors.Is(err, lock.ErrLocked) {
+				tickets[i].Leave()
 				attempt.conn.Close()
 				lockedHosts[i].conn = nil
 			}

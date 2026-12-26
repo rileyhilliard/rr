@@ -25,6 +25,7 @@ type acquireOptions struct {
 	warnFunc func(msg string)
 	waitFunc func(holder *LockInfo)
 	ctx      context.Context
+	ticket   *Ticket
 }
 
 // WithLogger sets the logger for lock operations.
@@ -59,6 +60,14 @@ func WithWaitFunc(fn func(holder *LockInfo)) AcquireOption {
 func WithContext(ctx context.Context) AcquireOption {
 	return func(o *acquireOptions) {
 		o.ctx = ctx
+	}
+}
+
+// WithTicket makes TryAcquire take its turn from t's place in line. Acquire
+// keeps its own ticket and ignores this option.
+func WithTicket(t *Ticket) AcquireOption {
+	return func(o *acquireOptions) {
+		o.ticket = t
 	}
 }
 
@@ -101,7 +110,7 @@ type Lock struct {
 
 // Acquire attempts to acquire a distributed lock on the remote host.
 // It uses mkdir as an atomic primitive (mkdir fails if the directory exists).
-// If the lock is held, it will wait and retry until timeout.
+// If the lock is held, it joins the queue for it (see Ticket) and retries until timeout.
 // A lock is stale when its info.json hasn't been touched for longer than
 // config.Stale. The holder's heartbeat touches that file every 30s, so
 // staleness is measured from the last heartbeat, not from when the lock was
@@ -174,6 +183,8 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	startTime := time.Now()
 	iteration := 0
 	waiting := false
+	var ticket *Ticket
+	defer func() { ticket.Leave() }()
 
 	for {
 		iteration++
@@ -223,20 +234,24 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 			log.Debug("failed to remove stale lock: %v", err)
 		}
 
-		// Try to acquire lock using mkdir (atomic operation)
-		// mkdir will fail if the directory already exists
-		mkdirCmd := fmt.Sprintf("mkdir %q", lockDir)
-		log.Debug("iteration %d: executing mkdir command: %s", iteration, mkdirCmd)
-		stdout, stderr, exitCode, err := conn.Client.Exec(mkdirCmd)
-		log.Debug("mkdir result: exitCode=%d, stdout=%q, stderr=%q, err=%v", exitCode, string(stdout), string(stderr), err)
+		// Try to acquire lock using mkdir (atomic operation), unless another
+		// run has been waiting longer. mkdir fails if the directory exists.
+		gotDir := false
+		if !mustWait(conn, cfg, ticket) {
+			mkdirCmd := fmt.Sprintf("mkdir %q", lockDir)
+			log.Debug("iteration %d: executing mkdir command: %s", iteration, mkdirCmd)
+			stdout, stderr, exitCode, err := conn.Client.Exec(mkdirCmd)
+			log.Debug("mkdir result: exitCode=%d, stdout=%q, stderr=%q, err=%v", exitCode, string(stdout), string(stderr), err)
 
-		if err != nil {
-			return nil, errors.WrapWithCode(err, errors.ErrLock,
-				"Lock command failed",
-				"Check your SSH connection.")
+			if err != nil {
+				return nil, errors.WrapWithCode(err, errors.ErrLock,
+					"Lock command failed",
+					"Check your SSH connection.")
+			}
+			gotDir = exitCode == 0
 		}
 
-		if exitCode == 0 {
+		if gotDir {
 			log.Debug("lock directory created successfully, writing info file")
 			// Lock acquired, write our info
 			infoJSON, err := info.Marshal()
@@ -269,10 +284,12 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 			log.Debug("mkdir succeeded but another run claimed %s first", lockDir)
 		}
 
-		// Lock is held by someone else, wait before retrying
-		log.Debug("mkdir failed (exitCode=%d), lock may be held by another process, waiting %s before retry", exitCode, retryInterval)
+		// Lock is held by someone else, or another run is next in line. Wait
+		// before retrying.
+		log.Debug("lock on %s isn't ours to take yet, waiting %s before retry", conn.Name, retryInterval)
 		if !waiting {
 			waiting = true
+			ticket = JoinQueue(conn, cfg)
 			if options.waitFunc != nil {
 				options.waitFunc(awaitHolderInfo(options.ctx, conn, infoFile))
 			}
@@ -349,6 +366,9 @@ func (s stopReason) Unwrap() error { return s.cause }
 //
 // This is useful for load-balancing across multiple hosts - if one host is locked,
 // the caller can immediately try the next host instead of waiting.
+//
+// A free lock that other runs are queued for also returns ErrLocked. A caller
+// that keeps retrying joins that queue with JoinQueue and WithTicket.
 func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) (*Lock, error) {
 	// Apply options
 	options := &acquireOptions{
@@ -423,6 +443,11 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		} else {
 			log.Debug("TryAcquire: stale lock removed successfully")
 		}
+	}
+
+	if mustWait(conn, cfg, options.ticket) {
+		log.Debug("TryAcquire: another run is next in line")
+		return nil, ErrLocked
 	}
 
 	// Try to acquire lock using mkdir (atomic operation)
