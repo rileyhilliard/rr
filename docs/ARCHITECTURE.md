@@ -1122,7 +1122,7 @@ The same `DialAliases` path backs the monitor's connection pool, so failover beh
 
 ### Lock Management
 
-Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
+Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. Both commands report by exit code whether another run holds the lock or the host refused, so no second round trip can see a lock that has since been released. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
 
 ```mermaid
 stateDiagram-v2
@@ -1137,7 +1137,9 @@ stateDiagram-v2
     RemoveLock --> CheckDeadHolder: Lock removed (warning emitted)
 
     CreateLock --> LockAcquired: mkdir succeeds
-    CreateLock --> Wait: mkdir fails (held)
+    CreateLock --> Wait: mkdir fails, lock dir exists (held)
+    CreateLock --> CreateLock: mkdir fails, no lock dir (just released), up to 3 tries
+    CreateLock --> Failed: still no lock dir, or info.json can't be written
 
     Wait --> CheckDeadHolder: 2s elapsed
     Wait --> Timeout: lock.timeout exceeded
@@ -1148,10 +1150,14 @@ stateDiagram-v2
     Heartbeat --> [*]: Release() stops heartbeat, rm -rf lock dir
     Timeout --> [*]: Error names the holder and suggests rr unlock
     Interrupted --> [*]: ErrInterrupted, nothing ran
+    Failed --> [*]: ErrLockFailed with the host's own message
 
     style LockAcquired fill:#dcfce7,stroke:#10b981,stroke-width:2px
     style Timeout fill:#fee2e2,stroke:#ef4444,stroke-width:2px
+    style Failed fill:#fee2e2,stroke:#ef4444,stroke-width:2px
 ```
+
+A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. A lock the host can't create, write or remove is `ErrLockFailed` (`LOCK_FAILED`), where waiting doesn't help. A lock command that never ran because the connection dropped is `ErrSSH`. In a pool, a host with either of the last two drops out like one that can't be reached: the load-balanced workflow tries the others, and a parallel worker hands its subtask back to the queue. With no host left, the run or its subtasks fail with the lock error.
 
 **Lock file structure:**
 
@@ -1175,7 +1181,7 @@ stateDiagram-v2
 
 1. **Remote directory check** (`ensureRemoteDir`): creates the host's `dir` and refuses it if it's `/`, the login user's home directory or a parent of it, because rsync's `--delete` would wipe it. It runs on the host, which is the only place that knows where the path leads, and before anything is deleted. Dry runs refuse too. A `dir` with a control character, a leading `~name`, a wildcard (`*`, `?`), a `$` or a backtick is refused before anything runs on the host. `rr host remove` runs the same check (`CheckRemoteDir`) before it deletes the `dir`.
 2. **Lockfile invalidation** (`InvalidateStaleDirectories`, called by `SyncWithOptions` before rsync, so callers never run it themselves): for each `sync.invalidations` entry whose lockfile is newer than the remote dir, the listed remote dirs (usually preserved `node_modules/` or `.venv/`) are deleted so the next install starts clean. A remote dir that doesn't exist is skipped, which makes a repeat call a silent no-op.
-3. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID, branch, HEAD and worktree of the last sync. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network; older markers without one fall back to the hostname. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
+3. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID or clone ID, branch, HEAD and worktree of the last sync. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network. On a machine without one, as in most slim containers, the marker gets a `clone_id` instead: a random ID kept in `<git-common-dir>/rr-clone-id`. It belongs to the clone because pruning trusts the clone's worktree list, and two containers that share a home directory can have different clones. A matching clone ID counts as the same machine; otherwise, and for older markers, the hostname decides. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
 4. **rsync**: `BuildArgs` combines excludes, preserves (protected from `--delete`), extra `flags`, and, with `respect_gitignore`, explicit `+`/`-` filter rules translated from `.gitignore` so negations behave like git's.
 5. **Marker write**: `.rr-source` is rewritten after a successful sync.
 6. **Worktree prune**: with `sync.prune_worktrees` (default on), `PruneStaleWorktrees` removes sibling `<repo>@<worktree>` dirs on that host whose worktree git no longer lists locally. It only acts when the host `dir` ends in `${PROJECT}`, skips dirs whose marker came from another machine, and never fails the sync.
@@ -1337,6 +1343,7 @@ rr/
 │   │   ├── orchestrator.go      # Work-stealing queue, host workers, requeue
 │   │   ├── worker.go            # Per-host connect, lock, sync, setup, exec
 │   │   ├── output.go            # Progress/stream/verbose/quiet output modes
+│   │   ├── stream_writer.go     # Passes a running task's output on line by line
 │   │   ├── summary.go           # Result summary rendering
 │   │   ├── types.go
 │   │   └── logs/                # Run log directories and retention (all runs)
@@ -1759,7 +1766,7 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 | Load average | `/proc/loadavg` | `top -l 2 -s 1` | 1m/5m/15m |
 | CPU cores | `/proc/stat` cpu lines | `sysctl -n hw.ncpu` | |
 | RAM used/total | `/proc/meminfo` | `vm_stat` + `sysctl hw.memsize` | |
-| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped |
+| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped. Several NVIDIA GPUs are combined into one entry: mean utilization, summed memory and power, hottest temperature, named `4x <model>` (or `4 GPUs` when models differ) |
 | Network throughput | `/proc/net/dev` delta | `netstat -ibn` delta | Aggregated across non-loopback interfaces |
 | Disk usage | `df -P -k /` | `df -P -k /` | Root filesystem only |
 | Disk I/O rates | `/proc/diskstats` delta | not collected | |

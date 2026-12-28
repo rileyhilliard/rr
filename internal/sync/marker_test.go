@@ -39,6 +39,14 @@ func TestBuildArgs_ProtectsSourceMarker(t *testing.T) {
 	assert.Contains(t, args, "--filter=P /.rr-source")
 }
 
+// The project's own excludes replace the defaults, which leave out .git.
+func TestBuildArgs_NeverSendsTheCloneID(t *testing.T) {
+	conn := &host.Connection{Name: "test-host", Alias: "test-alias", Host: config.Host{Dir: "~/rr/myapp"}}
+	args, err := BuildArgs(conn, t.TempDir(), config.SyncConfig{Exclude: []string{"node_modules"}})
+	require.NoError(t, err)
+	assert.Contains(t, args, "--exclude=rr-clone-id")
+}
+
 func TestWriteSourceMarker(t *testing.T) {
 	mock := sshtesting.NewMockClient("test-host")
 	conn := markerTestConn(mock)
@@ -92,18 +100,14 @@ func TestCheckSourceMarker(t *testing.T) {
 	})
 
 	t.Run("same source from this machine under a new hostname means no warning", func(t *testing.T) {
-		if util.MachineID() == "" {
-			t.Skip("no machine ID on this system, so the check falls back to the hostname")
-		}
+		isolateGit(t)
 		mock := sshtesting.NewMockClient("test-host")
 		conn := markerTestConn(mock)
-		localDir := t.TempDir()
+		localDir := newClone(t)
 
-		prev := SourceMarker{
-			SourcePath: filepath.Clean(localDir),
-			Hostname:   "MacBookAir-5625.lan",
-			MachineID:  util.MachineID(),
-		}
+		// Matches by machine ID, or by clone ID on a host without one.
+		prev := buildSourceMarker(localDir, localMachine(localDir))
+		prev.Hostname = "MacBookAir-5625.lan"
 		data, err := json.Marshal(prev)
 		require.NoError(t, err)
 		require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", data))

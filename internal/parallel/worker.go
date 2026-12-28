@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -28,6 +29,7 @@ type hostWorker struct {
 	connMu       sync.Mutex
 	hostLock     *lock.Lock
 	syncErr      error // the first task's lock-and-sync outcome (see ensureSync)
+	cannotLock   bool  // syncErr is a lock this host couldn't take, not one another run holds
 	resultChan   chan<- TaskResult
 	failed       *bool
 	failedMu     *sync.Mutex
@@ -75,22 +77,33 @@ func (w *hostWorker) executeTaskWithRequeue(ctx context.Context, task TaskInfo) 
 	// From here, we have a connection. Execute normally. Record the alias
 	// that connected so a later pull goes through the same one.
 	result.Alias = w.conn.Alias
-	return w.executeTaskInternal(ctx, task, result), false
-}
-
-// executeTaskInternal executes a task after connection has been established.
-func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, result TaskResult) TaskResult {
 
 	// Ensure host is synced (once per host)
 	if err := w.ensureSync(ctx); err != nil {
 		result.Error = err
+		if w.cannotLock {
+			// Nothing can run here, so another host takes the task, as when
+			// this one can't be reached. Failing it here would take no time,
+			// and this worker would fail the whole queue while others sync.
+			// Once the run is cancelled no host takes it.
+			if ctx.Err() == nil {
+				return result, true
+			}
+			result.Error = lock.InterruptedError(w.hostName, ctx.Err())
+		}
 		result.ExitCode = 1
 		result.EndTime = time.Now()
 		result.Duration = result.EndTime.Sub(result.StartTime)
 		w.notifyComplete(result)
-		return result
+		return result, false
 	}
 
+	return w.executeTaskInternal(ctx, task, result), false
+}
+
+// executeTaskInternal executes a task on a host that is connected, locked and
+// synced.
+func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, result TaskResult) TaskResult {
 	// Run setup command if configured (once per host, after sync)
 	if err := w.ensureSetup(ctx); err != nil {
 		result.Error = err
@@ -121,9 +134,9 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
 	defer cancel()
 
-	// Capture output
-	var outputBuf bytes.Buffer
-	var stderrBuf bytes.Buffer
+	// Capture output, showing it as it arrives in stream mode
+	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false)
+	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true)
 
 	// Build the command
 	cmd := task.Command
@@ -133,31 +146,16 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	}
 
 	// Execute the command
-	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, &outputBuf, &stderrBuf)
+	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
 
 	result.ExitCode = exitCode
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		result.ExitCode = config.TimeoutExitCode
 	}
 	result.Error = err
-	result.Output = append(outputBuf.Bytes(), stderrBuf.Bytes()...)
+	result.Output = append(stdout.finish(), stderr.finish()...)
 	result.EndTime = time.Now()
 	result.Duration = result.EndTime.Sub(result.StartTime)
-
-	// Stream output if in stream mode
-	if w.orchestrator.outputMgr != nil {
-		// Output line by line for stream mode
-		for _, line := range bytes.Split(outputBuf.Bytes(), []byte("\n")) {
-			if len(line) > 0 {
-				w.orchestrator.outputMgr.TaskOutput(task.Name, task.Index, line, false)
-			}
-		}
-		for _, line := range bytes.Split(stderrBuf.Bytes(), []byte("\n")) {
-			if len(line) > 0 {
-				w.orchestrator.outputMgr.TaskOutput(task.Name, task.Index, line, true)
-			}
-		}
-	}
 
 	w.notifyComplete(result)
 	return result
@@ -249,6 +247,7 @@ func (w *hostWorker) lockAndSync(ctx context.Context) error {
 		}
 		hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", lockOpts...)
 		if err != nil {
+			w.cannotLock = errors.IsCode(err, errors.ErrLockFailed) || errors.IsCode(err, errors.ErrSSH)
 			return err
 		}
 		hostLock.StartHeartbeat()
@@ -338,7 +337,7 @@ func (w *hostWorker) execCommand(
 	cmd string,
 	env map[string]string,
 	workDir string,
-	stdout, stderr *bytes.Buffer,
+	stdout, stderr io.Writer,
 ) (int, error) {
 	fullCmd := w.fullCommand(cmd, env, workDir)
 
@@ -435,13 +434,14 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
 	defer cancel()
 
-	// Capture output
-	var outputBuf bytes.Buffer
+	// Capture output, showing it as it arrives in stream mode. One writer for
+	// both, so the command gets one pipe and its output keeps its order.
+	output := newStreamWriter(w.orchestrator.outputMgr, task, false)
 
 	// Run the command locally
 	cmd := w.command(task.Command, task.Env)
-	cmd.Stdout = &outputBuf
-	cmd.Stderr = &outputBuf
+	cmd.Stdout = output
+	cmd.Stderr = output
 
 	// Set working directory if specified
 	if task.WorkDir != "" {
@@ -449,7 +449,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	}
 
 	exitCode, err := rrexec.RunLocalCommand(execCtx, cmd)
-	result.Output = outputBuf.Bytes()
+	result.Output = output.finish()
 	result.EndTime = time.Now()
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	result.ExitCode = exitCode
@@ -463,13 +463,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 		}
 	}
 
-	// Stream output if in stream mode
 	if w.orchestrator.outputMgr != nil {
-		for _, line := range bytes.Split(outputBuf.Bytes(), []byte("\n")) {
-			if len(line) > 0 {
-				w.orchestrator.outputMgr.TaskOutput(task.Name, task.Index, line, false)
-			}
-		}
 		w.orchestrator.outputMgr.TaskCompleted(result)
 	}
 

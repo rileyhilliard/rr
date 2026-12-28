@@ -54,7 +54,7 @@ func PruneStaleWorktrees(conn *host.Connection, localDir string, opts PruneOptio
 		return nil, nil
 	}
 
-	stale, err := staleWorktreeDirs(conn, remoteDir, config.ProjectBaseName(), live, localMachine())
+	stale, err := staleWorktreeDirs(conn, remoteDir, config.ProjectBaseName(), live, localMachine(localDir))
 	if err != nil || len(stale) == 0 {
 		return nil, err
 	}

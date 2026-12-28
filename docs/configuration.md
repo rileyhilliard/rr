@@ -223,7 +223,21 @@ rr prune --host m4-mini  # one host
 
 Prune only ever removes `<repo>@<worktree>` directories beside the project's
 remote dir, never the main checkout's, and it skips directories whose sync
-marker names a different machine.
+marker names a different machine. Files that exist only in a pruned directory
+are lost, including `preserve`d ones.
+
+rr tells machines apart by the hardware UUID on macOS and `/etc/machine-id` on
+Linux. Most slim container images have no `/etc/machine-id`, and their hostname
+usually changes when the container is recreated. There, rr keeps a random ID in
+the clone (`.git/rr-clone-id`, shared by its worktrees) and prunes the
+directories synced from that clone, whatever the hostname was. Keep the clone on
+a persistent volume. Don't build `.git/rr-clone-id` into an image or copy it to
+another clone: clones with the same ID prune each other's directories.
+
+Some directories are still matched by hostname: those last synced by an rr
+version without clone IDs, those from an earlier clone of the project, and those
+from a clone where rr can't read or write that file. If the hostname has changed
+since, prune skips them, so remove them by hand.
 
 ## Project config (.rr.yaml)
 
@@ -854,7 +868,7 @@ Circular references are detected during config validation.
 
 | Flag | Description |
 |------|-------------|
-| `--stream` | Real-time interleaved output with `[host:task]` prefixes |
+| `--stream` | Real-time interleaved output with `[host:task]` prefixes. A reader that stops reading, such as a paused `less`, also holds up the running commands |
 | `--verbose` | Full output shown when each task completes |
 | `--quiet` | Summary only, no per-task output |
 | `--fail-fast` | Stop all tasks on first failure (overrides config) |

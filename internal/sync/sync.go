@@ -282,6 +282,10 @@ func BuildArgs(conn *host.Connection, localDir string, cfg config.SyncConfig) ([
 	// exists locally, so --delete would remove it without this rule
 	args = append(args, fmt.Sprintf("--filter=P /%s", sourceMarkerFile))
 
+	// The clone ID belongs to this clone alone. A sync.exclude without .git
+	// would copy it to the remote.
+	args = append(args, "--exclude="+cloneIDFile)
+
 	// Add preserve patterns as filters (P = protect from deletion)
 	// These go BEFORE excludes so they protect paths that might otherwise be deleted
 	for _, pattern := range cfg.Preserve {
