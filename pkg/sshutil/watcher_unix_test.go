@@ -86,6 +86,95 @@ func TestExecStreamContext_LostConnectionSparesCleanupAfterCancel(t *testing.T) 
 	}, 10*time.Second, 20*time.Millisecond, "the cleanup was cut short")
 }
 
+// A second Ctrl+C, or a kill, ends rr while it's still giving the command time
+// to clean up. Then nobody is waiting for that any more.
+func TestExecStreamContext_LostConnectionDuringCancelStopsCommand(t *testing.T) {
+	client := startExecServer(t)
+	pid, stdout, stop := startWatched(t, client, `trap "echo cleaning" INT; echo $$; while :; do sleep 0.1; done`)
+
+	stop()
+	require.Eventually(t, func() bool { return strings.Contains(stdout.String(), "cleaning") }, 5*time.Second, 5*time.Millisecond)
+	client.Close()
+	assert.Eventually(t, func() bool { return !running(pid) }, 10*time.Second, 20*time.Millisecond, "pid %d is still running", pid)
+}
+
+// On a host with no session to spare, a command gets the watcher's, however
+// long the watcher takes to let go of it.
+func TestWatcher_LeavesItsSessionToCommands(t *testing.T) {
+	old := interruptGrace
+	interruptGrace = 50 * time.Millisecond
+	t.Cleanup(func() { interruptGrace = old })
+
+	slowLogin := execServer{maxSessions: 2, watcherLogin: "sleep 1; ", ignoreSignals: true}
+	stuckLogin := execServer{maxSessions: 2, watcherLogin: "sleep 60; "}
+	exec := func(c *Client) (int, error) {
+		_, _, code, err := c.Exec("exit 3")
+		return code, err
+	}
+	stream := func(c *Client) (int, error) {
+		return c.ExecStreamContext(context.Background(), "exit 3", io.Discard, io.Discard)
+	}
+	tty := func(c *Client) (int, error) {
+		return c.ExecTTYContext(context.Background(), "exit 3", TTYOptions{})
+	}
+	tests := []struct {
+		name   string
+		server execServer
+		run    func(*Client) (int, error)
+	}{
+		{name: "Exec, slow login shell", server: slowLogin, run: exec},
+		{name: "ExecStreamContext, slow login shell", server: slowLogin, run: stream},
+		{name: "ExecTTYContext, slow login shell", server: slowLogin, run: tty},
+		{name: "ExecStreamContext, stuck login shell", server: stuckLogin, run: stream},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := tt.server.start(t)
+			startWatched(t, client, "echo $$; sleep 60")
+
+			withTimeout(t, "the command", func() {
+				code, err := tt.run(client)
+				assert.NoError(t, err)
+				assert.Equal(t, 3, code)
+			})
+		})
+	}
+}
+
+// Ctrl+C ends the wait for the watcher's session.
+func TestExecStreamContext_CancelWhileWaitingForSession(t *testing.T) {
+	client := execServer{maxSessions: 2, watcherLogin: "sleep 60; ", ignoreSignals: true}.start(t)
+	startWatched(t, client, "echo $$; sleep 60")
+
+	waiting, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	withTimeout(t, "the cancel", func() {
+		code, err := client.ExecStreamContext(waiting, "true", io.Discard, io.Discard)
+		assert.Equal(t, context.DeadlineExceeded, err)
+		assert.Equal(t, 130, code)
+	})
+}
+
+// Dropbear runs a connection's commands and the watcher in one process group.
+func TestWatchCommand_SharedGroup(t *testing.T) {
+	group, finished := startShell(t, `sleep 60 >/dev/null 2>&1 & echo $!`, &syscall.SysProcAttr{Setpgid: true})
+	shared := &syscall.SysProcAttr{Setpgid: true, Pgid: group}
+	shell, background := startShell(t, `trap "" TERM; sleep 60 >/dev/null 2>&1 & echo $!; wait`, shared)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	watcher := exec.CommandContext(ctx, "/bin/sh", "-c", watchCommand)
+	watcher.SysProcAttr = shared
+	watcher.Stdin = strings.NewReader(fmt.Sprintln(shell))
+	require.NoError(t, watcher.Start())
+	_ = watcher.Wait() // nobody is left to read its exit status
+	require.NoError(t, ctx.Err(), "the watcher didn't end")
+
+	assertRunning(t, "the shell", shell, false)
+	assertRunning(t, "its background process", background, false)
+	assertRunning(t, "the finished command's process", finished, true)
+}
+
 // The watcher runs under whatever sh and ps the host has.
 func TestWatchCommand(t *testing.T) {
 	const noPS = "#!/bin/sh\nexit 1\n"
@@ -137,6 +226,27 @@ func TestWatchCommand(t *testing.T) {
 	}
 }
 
+// startWatched runs a command that prints its pid, and returns once the host
+// watches it. The connection closes when the test ends.
+func startWatched(t *testing.T, client *Client, command string) (pid int, stdout *sharedBuffer, stop func()) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	stdout = &sharedBuffer{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = client.ExecStreamContext(ctx, command, stdout, io.Discard)
+	}()
+	t.Cleanup(func() {
+		client.Close()
+		<-done
+		stop()
+	})
+	pid = waitForPID(t, stdout)
+	waitForWatcher(t, client)
+	return pid, stdout, stop
+}
+
 // hostShells returns the shells this machine has out of the ones a host's sh
 // can be.
 func hostShells(t *testing.T) [][]string {
@@ -171,14 +281,22 @@ func startFinishedJob(t *testing.T) (shell, background int) {
 // pid and the one it prints.
 func startSession(t *testing.T, command string) (shell, printed int) {
 	t.Helper()
+	return startShell(t, command, &syscall.SysProcAttr{Setsid: true})
+}
+
+func startShell(t *testing.T, command string, attr *syscall.SysProcAttr) (shell, printed int) {
+	t.Helper()
 	stdout := &sharedBuffer{}
 	cmd := exec.Command("sh", "-c", command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = attr
 	cmd.Stdout = stdout
 	require.NoError(t, cmd.Start())
 	shell = cmd.Process.Pid
 	go func() { _ = cmd.Wait() }()
-	t.Cleanup(func() { _ = syscall.Kill(-shell, syscall.SIGKILL) })
+	t.Cleanup(func() {
+		_ = syscall.Kill(-shell, syscall.SIGKILL)
+		_ = syscall.Kill(shell, syscall.SIGKILL)
+	})
 	return shell, waitForPID(t, stdout)
 }
 
@@ -207,7 +325,7 @@ func waitForWatcher(t *testing.T, client *Client) {
 		w := current.(*watcher)
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		return w.stdin != nil && len(w.shells) > 0
+		return w.session != nil && len(w.shells) > 0
 	}, 5*time.Second, 5*time.Millisecond, "the watcher didn't start")
 }
 

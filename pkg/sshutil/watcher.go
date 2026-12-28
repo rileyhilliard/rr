@@ -1,13 +1,13 @@
 package sshutil
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/rileyhilliard/rr/internal/logger"
 	"golang.org/x/crypto/ssh"
@@ -30,30 +30,32 @@ var watchLog = logger.NewEnvLogger("[ssh]")
 //
 // The host's login shell parses this, whichever it is, so the scripts are one
 // line each and have no single quote, backslash or exclamation mark.
-var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript), oneLine(watchedGroups))
+var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript), oneLine(watchedTargets))
 
-// watchScript takes watchedGroups as $1. When ps or awk doesn't work, it's
-// left with each shell's own group: sshd makes the shell a group leader.
+// watchScript takes watchedTargets as $1. When ps or awk doesn't work, it's
+// left with each shell and the group it leads, if the SSH server made it a
+// leader: OpenSSH does, Dropbear doesn't.
 const watchScript = `
 exec >/dev/null 2>&1;
 running=;
 while read -r line; do running=$line; since=$(date +%s); done;
 [ "$running" ] || exit 0;
 silent=$(( $(date +%s) - since ));
-groups=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$running" -v silent="$silent" "$1") ||
-	groups=$(for shell in $running; do kill -0 "$shell" && echo "$shell"; done);
-[ "$groups" ] || exit 0;
-for group in $groups; do kill -TERM -$group; done;
+targets=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$running" -v silent="$silent" -v self=$$ "$1") ||
+	targets=$(for shell in $running; do kill -0 "$shell" && echo "-$shell $shell"; done);
+[ "$targets" ] || exit 0;
+for target in $targets; do kill -TERM $target; done;
 sleep 3;
-for group in $groups; do kill -KILL -$group; done`
+for target in $targets; do kill -KILL $target; done`
 
-// watchedGroups is the awk program that picks the process groups out of ps's
-// list. It skips a shell younger than the last line of input, which listed it:
-// sshd can take hours to notice a dead connection, and by then another process
-// may have the pid. The minute allowed on top is for a host clock that was
-// set forward meanwhile. etime is [[dd-]hh:]mm:ss. It fails when ps listed
-// nothing.
-const watchedGroups = `
+// watchedTargets is the awk program that picks what to signal out of ps's
+// list: process groups, as -pgid, or single processes where the group is the
+// watcher's own (Dropbear runs a whole connection in one). It skips a shell
+// younger than the last line of input, which listed it: sshd can take hours to
+// notice a dead connection, and by then another process may have the pid. The
+// minute allowed on top is for a host clock that was set forward meanwhile.
+// etime is [[dd-]hh:]mm:ss. It fails when ps listed nothing.
+const watchedTargets = `
 {
 	children[$1] = children[$1] " " $2;
 	group[$2] = $3;
@@ -65,7 +67,8 @@ END {
 	for (i = 1; i <= count; i++) {
 		pid = queue[i];
 		if (i <= shells && age[pid] + 60 < silent) continue;
-		if (group[pid] > 1) print group[pid];
+		if (group[pid] == group[self]) print pid;
+		else if (group[pid] > 1) print "-" group[pid];
 		n = split(children[pid], found);
 		for (j = 1; j <= n; j++) queue[++count] = found[j];
 	}
@@ -87,10 +90,11 @@ type watcher struct {
 	previous <-chan struct{} // the ended of the one before it; nil if none
 	ended    chan struct{}   // closed once the host has its session back
 
-	mu     sync.Mutex
-	shells []int
-	stdin  io.WriteCloser // nil until the host has started it
-	closed bool           // takes no more shells
+	mu      sync.Mutex
+	shells  []int
+	session *ssh.Session   // nil until the host has started it
+	stdin   io.WriteCloser // the session's
+	closed  bool           // takes no more shells
 }
 
 // watchShell puts shell on the list of its connection's watcher, starting one
@@ -120,6 +124,9 @@ func (w *watcher) run(c *Client) {
 	defer w.end(c)
 	if w.previous != nil {
 		<-w.previous
+	}
+	if w.isClosed() {
+		return // its commands finished while it waited
 	}
 	err := w.serve(c)
 	if IsConnectionLost(err) {
@@ -155,7 +162,7 @@ func (w *watcher) serve(c *Client) error {
 	if err := session.Start(watchCommand); err != nil {
 		return fmt.Errorf("couldn't start the watcher: %w", err)
 	}
-	w.attach(stdin)
+	w.attach(session, stdin)
 	if err := session.Wait(); err != nil {
 		return fmt.Errorf("the watcher ended: %w", err)
 	}
@@ -163,11 +170,17 @@ func (w *watcher) serve(c *Client) error {
 }
 
 // attach sends the list as it is by now to the watcher that just started.
-func (w *watcher) attach(stdin io.WriteCloser) {
+func (w *watcher) attach(session *ssh.Session, stdin io.WriteCloser) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.stdin = stdin
+	w.session, w.stdin = session, stdin
 	w.send()
+}
+
+func (w *watcher) isClosed() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.closed
 }
 
 // add reports false when the watcher takes no more shells.
@@ -207,23 +220,27 @@ func (w *watcher) close() int {
 	return left
 }
 
-// send writes the list, and ends the input of a closed watcher. A write only
-// fails when the connection or the watcher is gone, which run reports.
+// send writes the list, and ends a closed watcher, whose list is empty. The
+// SIGKILL is for one that isn't reading yet, because the login shell that
+// starts it is slow; a host that ignores it gets the end of the input. All of
+// this only fails when the connection or the watcher is gone, which run reports.
 func (w *watcher) send() {
-	if w.stdin == nil {
+	if w.session == nil {
 		return
 	}
 	_, _ = fmt.Fprintln(w.stdin, strings.Trim(fmt.Sprint(w.shells), "[]"))
 	if w.closed {
 		_ = w.stdin.Close()
+		_ = w.session.Signal(ssh.SIGKILL)
 	}
 }
 
 // openSession opens a session for a command. When the host refuses one more,
 // it takes back the watcher's and tries again: running a command matters more
 // than watching the others. Until it has, it stands in for the connection's
-// watcher, so that a new one can't take the session first.
-func (c *Client) openSession() (*ssh.Session, error) {
+// watcher, so that a new one can't take the session first. The wait for the
+// session is over when the connection drops or ctx ends.
+func (c *Client) openSession(ctx context.Context) (*ssh.Session, error) {
 	session, err := c.newSSHSession()
 	var refused *ssh.OpenChannelError
 	if !stderrors.As(err, &refused) {
@@ -237,7 +254,8 @@ func (c *Client) openSession() (*ssh.Session, error) {
 		w.giveUp(c.Host, fmt.Errorf("the host allows no more sessions: %w", err))
 		select {
 		case <-w.ended:
-		case <-time.After(interruptGrace):
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 	// sshd frees the session only after it has handled everything it received

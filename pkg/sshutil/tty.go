@@ -52,8 +52,11 @@ var _ TTYExecer = (*Client)(nil)
 // its process group goes with it. The result is then 130 with ctx.Err().
 // Otherwise exit codes and errors are as for ExecStreamContext.
 func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions) (int, error) {
-	session, err := c.newSSHSession()
+	session, err := c.openSession(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 130, ctx.Err()
+		}
 		return -1, errors.WrapWithCode(err, errors.ErrSSH,
 			"Couldn't create an SSH session",
 			"The connection might have dropped. Try reconnecting.")

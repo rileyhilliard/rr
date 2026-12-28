@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -24,13 +25,36 @@ import (
 // signals delivered to the group. Closing the session leaves them running.
 func startExecServer(t *testing.T) *Client {
 	t.Helper()
-	return serveSSH(t, func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+	return execServer{}.start(t)
+}
+
+// execServer is a host whose sshd behaves in ways that vary.
+type execServer struct {
+	maxSessions   int32  // 0 for no limit
+	watcherLogin  string // what the login shell runs before the watcher
+	ignoreSignals bool   // like OpenSSH before 8.9
+}
+
+func (s execServer) start(t *testing.T) *Client {
+	t.Helper()
+	var sessions atomic.Int32
+	admit := func() bool {
+		if sessions.Add(1) > s.maxSessions && s.maxSessions > 0 {
+			sessions.Add(-1)
+			return false
+		}
+		return true
+	}
+	return serveSSH(t, admit, func(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		var cmd *exec.Cmd
 		for req := range reqs {
 			switch req.Type {
 			case "exec":
 				var e struct{ Command string }
 				_ = ssh.Unmarshal(req.Payload, &e)
+				if strings.Contains(e.Command, "rr-watcher") {
+					e.Command = s.watcherLogin + e.Command
+				}
 				cmd = exec.Command("sh", "-c", e.Command)
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 				cmd.Stdin = ch
@@ -41,13 +65,19 @@ func startExecServer(t *testing.T) *Client {
 					_ = cmd.Wait()
 					status := uint32(cmd.ProcessState.ExitCode())
 					_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+					sessions.Add(-1)
 					_ = ch.Close()
 				}()
 			case "signal":
+				if s.ignoreSignals {
+					continue
+				}
 				var sig struct{ Name string }
 				_ = ssh.Unmarshal(req.Payload, &sig)
 				number := map[string]syscall.Signal{"INT": syscall.SIGINT, "KILL": syscall.SIGKILL}[sig.Name]
 				_ = syscall.Kill(-cmd.Process.Pid, number)
+			default:
+				_ = req.Reply(true, nil)
 			}
 		}
 	})

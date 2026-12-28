@@ -68,12 +68,13 @@ func startTTYServer(t *testing.T, run func(s *ttyServer, cmd string, ch ssh.Chan
 		closed:  make(chan struct{}),
 	}
 
-	return serveSSH(t, srv.serveSession), srv
+	return serveSSH(t, nil, srv.serveSession), srv
 }
 
 // serveSSH runs an in-process SSH server that hands each session to serve,
-// and returns a Client connected to it.
-func serveSSH(t *testing.T, serve func(ch ssh.Channel, reqs <-chan *ssh.Request)) *Client {
+// and returns a Client connected to it. It refuses a session when admit says
+// no; nil admits all.
+func serveSSH(t *testing.T, admit func() bool, serve func(ch ssh.Channel, reqs <-chan *ssh.Request)) *Client {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -99,6 +100,10 @@ func serveSSH(t *testing.T, serve func(ch ssh.Channel, reqs <-chan *ssh.Request)
 		for newCh := range chans {
 			if newCh.ChannelType() != "session" {
 				_ = newCh.Reject(ssh.UnknownChannelType, "session only")
+				continue
+			}
+			if admit != nil && !admit() {
+				_ = newCh.Reject(ssh.ConnectionFailed, "open failed")
 				continue
 			}
 			ch, chReqs, err := newCh.Accept()

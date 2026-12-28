@@ -22,7 +22,7 @@ import (
 // Returns stdout, stderr, exit code, and any error.
 // Exit code is -1 if the command couldn't be executed at all.
 func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
-	session, err := c.openSession()
+	session, err := c.openSession(context.Background())
 	if err != nil {
 		return nil, nil, -1, errors.WrapWithCode(err, errors.ErrSSH,
 			"Couldn't create an SSH session",
@@ -79,8 +79,11 @@ var interruptGrace = 3 * time.Second
 // start, the connection dropped before it finished (IsConnectionLost), or its
 // output couldn't be written.
 func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (exitCode int, err error) {
-	session, err := c.openSession()
+	session, err := c.openSession(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 130, ctx.Err()
+		}
 		return -1, errors.WrapWithCode(err, errors.ErrSSH,
 			"Couldn't create an SSH session",
 			"The connection might have dropped. Try reconnecting.")
