@@ -491,7 +491,8 @@ hosts:
   # Host name (used in commands: rr run --host=mini)
   mini:
     # SSH connection strings, tried in order until one succeeds
-    # Can be: hostname, user@hostname, or SSH config alias
+    # Can be: SSH config alias, or [user@]hostname[:port] ([::1]:2222 for IPv6).
+    # A user or port here wins over ~/.ssh/config
     ssh:
       - mini-local # Try first (LAN, usually faster)
       - mini # Fallback (Tailscale/VPN)
@@ -796,7 +797,7 @@ There is no interactive setup inside `rr run`. With no hosts in `~/.rr/config.ya
 
 The killer feature is **single binary distribution**. Users run `brew install rr` or download a binary—no runtime dependencies. This matches the "just works" philosophy.
 
-Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection.
+Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection. The socket's name is `%C` (`ssh`'s hash of the host, port, user and jump host) plus a hash of the `ssh` entry and rr's working directory. A `ProxyCommand` can pick its target from either, and two targets must never share a socket.
 
 ### System Architecture
 
@@ -1046,8 +1047,8 @@ sequenceDiagram
         Exec-->>CLI: exit code
     end
 
-    CLI->>Lock: Release()
     CLI->>Sync: Pull (only with --pull)
+    CLI->>Lock: Release()
     CLI->>CLI: attachRunOutcome (summary, failures from run log)
     CLI->>User: result event (or pretty summary) + exit code
 ```
@@ -1059,7 +1060,7 @@ sequenceDiagram
 4. **Check Requirements** - Verify `require:` tools exist on the remote; fail with `DEPENDENCY_MISSING` and a pointer to `rr provision`
 5. **Sync Files** - `SyncWithOptions` deletes invalidated install dirs, rsyncs the project root, writes `.rr-source`, and prunes stale worktree dirs, reporting each through `SyncOptions` callbacks. Every caller (`rr run`, `rr sync`, parallel workers) gets all of these steps
 6. **Execute** - Rewrite local paths, `cd` into the matching subdirectory, run the command, stream output, capture exit code
-7. **Cleanup** - Release lock, pull files if requested, extract test results from the run log, emit the result
+7. **Cleanup** - Pull files if requested, release lock, extract test results from the run log, emit the result
 
 Locking happens before sync so a run never rewrites files under another run's command. With more than one host and no `--host`/`--tag`, phases 2 and 3 are merged into `setupWorkflowLoadBalanced` (`internal/cli/loadbalance.go`): each host is connected and `lock.TryAcquire`d in priority order, the first free one wins, and only that host is synced. When every host is locked, the `local_fallback` mode decides: `always` runs locally (after waiting `lock.wait_timeout` if a holder is on this machine), otherwise rr cycles through the locked hosts until `lock.wait_timeout` and then errors. When no host can be reached at all, a `local_fallback` other than `never` runs locally with reason `hosts_unreachable`. A local fallback is reported loudly (a connect `warn` event, `details.fallback` in the result, repeated warning in pretty mode), and then locked by `lockPhase` like any run on the local host. Both waits take the workflow's context: Ctrl+C or SIGTERM ends them with an `ErrInterrupted` error (`INTERRUPTED`, exit 130 via `errorExitCode` in `internal/cli/root.go`), and an interrupted wait never falls back.
 
@@ -1170,15 +1171,16 @@ stateDiagram-v2
 
 `sync.SyncWithOptions` (`internal/sync/sync.go`) wraps the rsync call with a few steps that keep the remote mirror honest:
 
-1. **Lockfile invalidation** (`InvalidateStaleDirectories`, called by `SyncWithOptions` before rsync, so callers never run it themselves): for each `sync.invalidations` entry whose lockfile is newer than the remote dir, the listed remote dirs (usually preserved `node_modules/` or `.venv/`) are deleted so the next install starts clean. A remote dir that doesn't exist is skipped, which makes a repeat call a silent no-op.
-2. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID, branch, HEAD and worktree of the last sync. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network; older markers without one fall back to the hostname. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
-3. **rsync**: `BuildArgs` combines excludes, preserves (protected from `--delete`), extra `flags`, and, with `respect_gitignore`, explicit `+`/`-` filter rules translated from `.gitignore` so negations behave like git's.
-4. **Marker write**: `.rr-source` is rewritten after a successful sync.
-5. **Worktree prune**: with `sync.prune_worktrees` (default on), `PruneStaleWorktrees` removes sibling `<repo>@<worktree>` dirs on that host whose worktree git no longer lists locally. It only acts when the host `dir` ends in `${PROJECT}`, skips dirs whose marker came from another machine, and never fails the sync.
+1. **Remote directory check** (`ensureRemoteDir`): creates the host's `dir` and refuses it if it's `/`, the login user's home directory or a parent of it, because rsync's `--delete` would wipe it. It runs on the host, which is the only place that knows where the path leads, and before anything is deleted. Dry runs refuse too. A `dir` with a control character, a leading `~name`, a wildcard (`*`, `?`), a `$` or a backtick is refused before anything runs on the host. `rr host remove` runs the same check (`CheckRemoteDir`) before it deletes the `dir`.
+2. **Lockfile invalidation** (`InvalidateStaleDirectories`, called by `SyncWithOptions` before rsync, so callers never run it themselves): for each `sync.invalidations` entry whose lockfile is newer than the remote dir, the listed remote dirs (usually preserved `node_modules/` or `.venv/`) are deleted so the next install starts clean. A remote dir that doesn't exist is skipped, which makes a repeat call a silent no-op.
+3. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID, branch, HEAD and worktree of the last sync. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network; older markers without one fall back to the hostname. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
+4. **rsync**: `BuildArgs` combines excludes, preserves (protected from `--delete`), extra `flags`, and, with `respect_gitignore`, explicit `+`/`-` filter rules translated from `.gitignore` so negations behave like git's.
+5. **Marker write**: `.rr-source` is rewritten after a successful sync.
+6. **Worktree prune**: with `sync.prune_worktrees` (default on), `PruneStaleWorktrees` removes sibling `<repo>@<worktree>` dirs on that host whose worktree git no longer lists locally. It only acts when the host `dir` ends in `${PROJECT}`, skips dirs whose marker came from another machine, and never fails the sync.
 
 **Worktree isolation** (`internal/config/expand.go`): in a linked git worktree, `${PROJECT}` expands to `<repo>@<worktree>` so each worktree syncs to its own remote dir instead of clobbering the main checkout. `sync.worktree_isolation: false` turns this off. `rr status` shows the remote dir per host, `rr doctor` warns when a worktree shares the main checkout's dir, and `rr prune [--dry-run] [--host]` cleans hosts that haven't been synced to since a worktree was removed.
 
-**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir. Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. In a parallel run, `pullSubtaskFiles` (`internal/cli/parallel.go`) pulls each subtask's files after the whole run finishes, one subtask at a time, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and skips Ctrl+C. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
+**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir. Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. The run holds the host's lock until its pull ends (`pullThenRelease` in `internal/cli/workflow.go`), so a waiting run can't sync over the files being copied; Ctrl+C or SIGTERM stops the pull and exits 130. A parallel run's hosts are already released when it pulls, and `rr pull` takes no lock. In a parallel run, `pullSubtaskFiles` (`internal/cli/parallel.go`) pulls each subtask's files after the whole run finishes, one subtask at a time, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and skips Ctrl+C. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
 
 ### Tasks and Dependencies
 
@@ -1671,9 +1673,11 @@ flowchart TB
 **Per tick, per host: two SSH sessions on one connection.**
 
 1. **Latency probe** (`echo 1`) measures real network round-trip. Keeping it separate means the reported latency is network time, not collection time.
-2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock's `info.json`. The lock check is the final section of the same command rather than a separate round trip.
+2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock's heartbeat and `info.json`. The lock check is the final section of the same command rather than a separate round trip.
 
-**Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool dials all of them in parallel through `host.DialAliases` and keeps the winner, with a short preference grace period so an earlier-listed alias (LAN) can beat a later one (VPN) that answered first. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both.
+**Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool dials all of them in parallel through `host.DialAliases` and keeps the winner, with a short preference grace period so an earlier-listed alias (LAN) can beat a later one (VPN) that answered first. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both. Collection rounds can overlap, so only one dial per host runs at a time and later rounds wait for it.
+
+When a round times out, the pool closes the connection it used and the next round dials a new one. A host that loses power leaves a connection that looks open, and SSH calls on it would block until the OS gives up. If another round has finished on the connection in the meantime, only the slow round's session is closed; a second timeout with no reply in between closes the connection. Overlapping rounds that share a failed dial or a lost connection report it once, so it counts as one failure toward the backoff.
 
 **Streaming results:** `Collector.CollectStreaming` returns a channel. The model consumes one `hostResultMsg` at a time and re-renders, so a fast host shows up immediately instead of waiting on the slowest host in the fleet.
 
@@ -1687,7 +1691,7 @@ flowchart TB
 
 The design problem is that CPU percent, per-core usage, disk I/O and network throughput are all *rates*, computed from the delta between two counter readings. The dashboard gets its second reading for free on the next tick. A one-shot run has no next tick, so a naive snapshot reports zeros.
 
-`BuildSnapshotCommand` solves this without a second round trip: it emits a priming read of the delta sources, sleeps 1s on the remote, then emits exactly the sections `BuildMetricsCommand` produces. The parsers apply unchanged after dropping the prime prefix. Linux primes `/proc/stat`, `/proc/net/dev` and `/proc/diskstats`; macOS only primes `netstat -ibn`, since `top -l 1` is not delta-based. Snapshot mode uses the same two-session shape as a tick (latency probe plus the batched command); the remote sleep is what buys the second sample, so the per-host timeout is extended by it.
+`BuildSnapshotCommand` solves this without a second round trip: it emits a priming read of the delta sources, waits at least 1s on the remote, then emits exactly the sections `BuildMetricsCommand` produces. The parsers apply unchanged after dropping the prime prefix. Linux primes `/proc/stat`, `/proc/net/dev` and `/proc/diskstats`; macOS only primes `netstat -ibn`, since `top` takes its own two samples. On Linux the wait is a `sleep`; on macOS it's `top`'s sampling gap, which runs longer on a busy host, so both `netstat` reads carry a monotonic clock reading and rates divide by the measured time. Snapshot mode uses the same two-session shape as a tick (latency probe plus the batched command); the remote sleep is what buys the second sample, so the per-host timeout is extended by it.
 
 Output is a human-readable table by default (HOST, STATUS, CPU, RAM, GPU, DISK, LATENCY, LOCK) and a snake_case JSON document with `--json`. The command exits non-zero only when *every* host failed: a partially reachable fleet is still a useful answer.
 
@@ -1747,10 +1751,10 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 
 | Metric | Linux source | macOS source | Notes |
 |--------|--------------|--------------|-------|
-| CPU % | `/proc/stat` delta | `top -l 1` | Linux is delta-based, so the first sample has no baseline |
+| CPU % | `/proc/stat` delta | `top -l 2 -s 1`, second sample | Linux is delta-based, so the first sample has no baseline. `top`'s first sample includes its own start-up and reads too high |
 | Per-core CPU % | `/proc/stat` per-cpu lines | not collected | Drives the detail-view heat strip |
 | CPU temperature | `/sys/class/hwmon/*/temp1_input` | not collected | Shown in the detail CPU header |
-| Load average | `/proc/loadavg` | `top -l 1` | 1m/5m/15m |
+| Load average | `/proc/loadavg` | `top -l 2 -s 1` | 1m/5m/15m |
 | CPU cores | `/proc/stat` cpu lines | `sysctl -n hw.ncpu` | |
 | RAM used/total | `/proc/meminfo` | `vm_stat` + `sysctl hw.memsize` | |
 | GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped |
@@ -1759,7 +1763,7 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 | Disk I/O rates | `/proc/diskstats` delta | not collected | |
 | Processes | `ps aux --sort=-%cpu` | `ps aux -r` | Top 16 collected; cards show 1-3, detail shows 10 |
 | System info | `/proc/uptime` + `uname -r` | `sysctl kern.boottime` + `uname -r` | Uptime, kernel, OS |
-| Lock status | `cat <lockdir>/info.json` | same | Final section of the batched command |
+| Lock status | `stat` and `cat` of `<lockdir>/info.json` | same | Final section of the batched command. Staleness goes by the file's mtime against the host's clock, as in locking, or by `started` when `stat` fails |
 
 **First-sample handling:** Linux CPU percent has no meaning without a previous `/proc/stat` reading. Rather than report a fake `0.0%`, the collector sets `FirstSample` and the UI renders a dim "warming up" until the second tick. The same flag surfaces in `--once --json` as `cpu.percent_unavailable`.
 
@@ -1881,7 +1885,7 @@ The dashboard re-renders on every result, so rendering cost is in the hot path.
 
 **Host unreachable:** the card shows the error and a suggestion, other hosts keep updating, and the host enters backoff after 3 consecutive failures.
 
-**Collection timeout:** bounded by `monitor.timeout` (default 8s) per host. `--once` extends its context by the snapshot's remote sleep on top of that.
+**Collection timeout:** bounded by `monitor.timeout` (default 8s) per host. `--once` gives each host one more second for the gap between the snapshot's two samples.
 
 **Missing GPU tooling:** the GPU section of the batched command is `|| true` guarded, so a host without `nvidia-smi` just has no GPU section. Same for hwmon, diskstats and `df`.
 

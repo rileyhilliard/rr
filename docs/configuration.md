@@ -116,7 +116,7 @@ hosts:
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `ssh` | list | yes, unless `local` | SSH connection strings, tried in order. |
-| `dir` | string | yes, unless `local` | Working directory on remote. Supports variable expansion. |
+| `dir` | string | yes, unless `local` | Working directory on remote. Supports variable expansion. Sync deletes whatever in it isn't in the project, so `rr` won't sync to the login user's home directory, a parent of it, or `/`. A path can start with `~/`, but not with `~name`, and can't contain wildcards or shell variables. Use a directory just for the project, like `~/rr/${PROJECT}`. |
 | `local` | bool | no | Make this host the machine `rr` runs on. Can't be combined with `ssh` or `dir`. See [Local host](#local-host). |
 | `tags` | list | no | Tags for filtering with `--tag` flag. |
 | `env` | map | no | Environment variables for commands on this host. See [How commands are built](#how-commands-are-built). |
@@ -132,6 +132,8 @@ Each entry in `ssh` can be:
 - **User@host**: `deploy@server.example.com`
 - **SSH config alias**: `dev-server` (from `~/.ssh/config`)
 - **IP address**: `192.168.1.50`
+
+The full form is `[user@]host[:port]`: `deploy@192.168.1.50:2222`. An IPv6 address needs brackets to have a port (`[fd00::1]:2222`), and works without them otherwise. A user or port in the entry wins over `User` and `Port` in `~/.ssh/config`; anything the entry leaves out still comes from there.
 
 `rr` tries each SSH alias in order until one connects. This is useful when a machine is reachable via multiple networks (e.g., local network vs. VPN).
 
@@ -475,7 +477,7 @@ sync:
 | `exclude` | list | see below | Patterns for files not sent to remote. |
 | `preserve` | list | see below | Patterns for files not deleted on remote. |
 | `respect_gitignore` | bool | `true` | Apply the repository-root `.gitignore` as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
-| `flags` | list | `[]` | Extra flags passed to rsync. |
+| `flags` | list | `[]` | Extra flags passed to rsync when syncing. Pulls don't use them, since a `--delete` here would delete local files. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
 | `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
 | `prune_worktrees` | bool | `true` | After a sync, remove remote `repo@worktree` directories whose worktree no longer exists locally. |
@@ -583,7 +585,7 @@ lock:
 3. If another instance holds the lock, `rr` waits up to `timeout`, retrying every 2 seconds. It reports the holder once when the wait starts (a `lock` `waiting` event, or the spinner text with `--pretty`). Ctrl+C or SIGTERM stops the wait: nothing runs, and `rr` exits 130 with `INTERRUPTED`
 4. If the holder's heartbeat is older than `stale`, the lock is considered abandoned and taken over with a warning
 5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken immediately without waiting for `stale`. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
-6. The lock is released when the command finishes
+6. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. A parallel task releases its hosts before it pulls its subtasks' files, and `rr pull` on its own doesn't take the lock
 
 Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place after 20 seconds. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
 
@@ -1009,7 +1011,7 @@ tasks:
         dest: ./reports/        # to a specific local directory
 ```
 
-Sources are paths or globs relative to the host's `dir`. `dest` defaults to the current directory and is created if missing. A failed pull is reported but doesn't change the task's exit code. After a run that ran on this machine (a [local host](#local-host), `--local`, or a fallback), the files are copied from the project directory instead, and the pull is reported skipped when `dest` is the project directory. For ad-hoc commands, use `rr run --pull <pattern> [--pull-dest <dir>]`, or `rr pull <pattern>` on its own.
+Sources are paths or globs relative to the host's `dir`. `dest` defaults to the current directory and is created if missing. A failed pull is reported but doesn't change the task's exit code. Ctrl+C or SIGTERM during the pull stops it, releases the lock and exits 130. Files are compared by checksum, so one that changed without a new size or modification time is still copied. After a run that ran on this machine (a [local host](#local-host), `--local`, or a fallback), the files are copied from the project directory instead, and the pull is reported skipped when `dest` is the project directory. For ad-hoc commands, use `rr run --pull <pattern> [--pull-dest <dir>]`, or `rr pull <pattern>` on its own.
 
 **Subtasks of a parallel task** pull too, with three differences:
 

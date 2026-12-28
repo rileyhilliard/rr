@@ -52,6 +52,44 @@ func writeLockInfo(t *testing.T, lockBase, command string) {
 	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "info.json"), data, 0o644))
 }
 
+// The lock section, run by a real shell, reports a lock by its heartbeat.
+func TestLockSection_ReadsTheHeartbeat(t *testing.T) {
+	skipOnWindows(t)
+	t.Parallel()
+	tests := []struct {
+		name         string
+		heartbeatAge time.Duration
+		wantLocked   bool
+	}{
+		{name: "long run, still beating", wantLocked: true},
+		{name: "holder gone", heartbeatAge: 30 * time.Minute},
+	}
+	t.Run("no lock", func(t *testing.T) {
+		c := NewCollector(map[string]config.Host{"dev": {Local: true}})
+		c.SetLockConfig(config.LockConfig{Dir: t.TempDir()})
+		_, out, err := c.runLocal(t.Context(), func(_ Platform, lockDir string) string { return buildLockSection(lockDir) })
+		require.NoError(t, err, "a missing lock can't fail the batched command")
+		assert.Empty(t, out)
+	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewCollector(map[string]config.Host{"dev": {Local: true}})
+			c.SetLockConfig(config.LockConfig{Dir: filepath.Join(t.TempDir(), "it's a dir"), Stale: 5 * time.Minute})
+			require.NoError(t, os.MkdirAll(c.lockDir(), 0o755))
+			infoFile := filepath.Join(c.lockDir(), "info.json")
+			payload := lockInfoJSON(t, time.Now().Add(-time.Hour), "rr test")
+			require.NoError(t, os.WriteFile(infoFile, []byte(payload), 0o644))
+			touched := time.Now().Add(-tt.heartbeatAge)
+			require.NoError(t, os.Chtimes(infoFile, touched, touched))
+
+			_, out, err := c.runLocal(t.Context(), func(_ Platform, lockDir string) string { return buildLockSection(lockDir) })
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(out, heartbeatPrefix), "no heartbeat line in %q", out)
+			assert.Equal(t, tt.wantLocked, c.parseLockSection(out) != nil)
+		})
+	}
+}
+
 // cannedCommand writes payload to a file and returns a builder whose command
 // prints it, then the real lock section for the lock dir it's given. It
 // records the platform and lock dir it was called with.
@@ -128,6 +166,21 @@ func TestCollector_SnapshotLocalHost(t *testing.T) {
 	assert.InDelta(t, 50.0, results[0].Metrics.CPU.Percent, 0.01, "both samples parsed")
 	assert.Equal(t, "local", results[0].ConnectedVia)
 	assert.Nil(t, results[0].LockInfo, "no lock held")
+}
+
+// A snapshot takes its two samples a second apart, so a host gets that second
+// on top of the collection timeout.
+func TestCollector_SnapshotAllowsForTheSamplingGap(t *testing.T) {
+	skipOnWindows(t)
+	t.Parallel()
+	c := NewCollector(map[string]config.Host{"dev": {Local: true}})
+	c.SetTimeout(100 * time.Millisecond)
+	defer c.Close()
+	c.buildSnapshot = func(Platform, string) string { return "sleep 0.2" }
+
+	results := c.CollectSnapshot(t.Context())
+	require.Len(t, results, 1)
+	assert.NoError(t, results[0].Error)
 }
 
 // The real metrics commands on this machine. They take seconds, so this
