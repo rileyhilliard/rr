@@ -17,7 +17,7 @@ import {
 import { CAPTIONS, loadCommands } from "./data/commands";
 import { HERO_RUN, loadHeroRun } from "./data/hero-run";
 import { POLL_MS } from "./lib/flow";
-import { WAIT_TIMEOUT, waitMessage } from "./lib/queue";
+import { WAIT_TIMEOUT, waitEvent, waitMessage } from "./lib/queue";
 
 const repo = join(process.cwd(), "..");
 const read = (path: string) => readFileSync(join(repo, path), "utf8");
@@ -73,6 +73,7 @@ describe("copy matches the Go source", () => {
     expect(loadbalance).toContain('desc = fmt.Sprintf("pid %d: %s", h.Pid, h.Command)');
     expect(loadbalance).toContain("waitTimeout = 5 * time.Minute");
     expect(WAIT_TIMEOUT).toBe("5m0s");
+    expect(JSON.parse(waitEvent({ id: 1, pid: 7, command: "x" })).details.wait_timeout_s).toBe(300);
     expect(waitMessage({ id: 1, pid: 7, command: "x" })).toContain("(pid 7: x)");
   });
 

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- With several hosts that are all busy, a run waits up to 5 minutes for one to free up. It used to give up after 1 minute, which is shorter than many test shards. The default of `lock.wait_timeout` is `5m` now, the same as `lock.timeout`. A `.rr.yaml` that sets it keeps its own value, and that includes the `1m` that `rr init` and `rr setup` used to write. With `local_fallback: always`, a run whose hosts are held from this machine also waits up to 5 minutes before it runs locally.
+- With several hosts that are all busy, a run waits up to 5 minutes for one to free up. It used to give up after 1 minute, which is shorter than many test shards. The default of `lock.wait_timeout` is `5m` now, the same as `lock.timeout`. A `.rr.yaml` that sets it to more than zero keeps its own value, and that includes the `1m` that `rr init` and `rr setup` used to write. With `local_fallback: always`, a run whose hosts are held from this machine also waits up to 5 minutes before it falls back, where falling back is allowed.
 
 ### Fixed
 

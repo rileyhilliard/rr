@@ -47,6 +47,6 @@ export function waitEvent(holder: Agent): string {
     type: "phase",
     phase: "connect",
     status: "waiting",
-    details: { message: waitMessage(holder), wait_timeout_s: 60 },
+    details: { message: waitMessage(holder), wait_timeout_s: 300 },
   });
 }
