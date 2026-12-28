@@ -176,6 +176,7 @@ func TestConnectionTest_KeepsTheDialsAdvice(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir()) // no key, so the dial stops before the network
 			t.Setenv("SSH_AUTH_SOCK", "")
+			t.Setenv("RR_TEST_SSH_KEY", "")
 
 			var err error
 			runCaptured(t, func() { err = run() })
