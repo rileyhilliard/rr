@@ -175,6 +175,7 @@ func (h *pullTestHost) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		_ = req.Reply(true, nil)
 		go func() {
 			cmd := exec.Command("sh", "-c", payload.Command)
+			cmd.Dir = os.Getenv("HOME") // where sshd starts a command
 			cmd.Stdout, cmd.Stderr = ch, ch.Stderr()
 			_ = cmd.Run()
 			h.noteLock()

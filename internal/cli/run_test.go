@@ -1054,6 +1054,22 @@ func TestLocalRunDir(t *testing.T) {
 	})
 }
 
+// A host dir written with a trailing slash is the same root, so a directory
+// under it isn't an escape.
+func TestBuildRemoteRunCommand_HostDirWithTrailingSlash(t *testing.T) {
+	for _, tt := range []struct{ name, offset, cwd string }{
+		{name: "caller's subdirectory", offset: "backend"},
+		{name: "--cwd", cwd: "backend"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wf := newTestWorkflowContext("/Users/r/app", tt.offset)
+			got, err := buildRemoteRunCommand(wf, RunOptions{Command: "make", RemoteCWD: tt.cwd}, "/home/u/rr/app/")
+			require.NoError(t, err)
+			assert.Contains(t, got, "cd '/home/u/rr/app/backend'")
+		})
+	}
+}
+
 // TestValidatedRunOffset_TraversalGuard - an escaping --cwd must be rejected on
 // the local path too. buildRemoteRunCommand has always rejected it, but the
 // local/local_fallback path applied opts.RemoteCWD with only an existence
