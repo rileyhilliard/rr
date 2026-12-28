@@ -10,14 +10,15 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/setup"
+	"github.com/rileyhilliard/rr/internal/tty"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // SetupOptions holds options for the setup command.
 type SetupOptions struct {
-	Host           string // Host to set up
-	NonInteractive bool   // Skip prompts
+	Host           string // Host to set up: a configured host's name, or an SSH target
+	NonInteractive bool   // Fail with what to do instead of prompting
 
 	// Probe tests the connection. Defaults to host.Probe.
 	Probe func(sshAlias string, timeout time.Duration) (time.Duration, error)
@@ -32,18 +33,29 @@ func Setup(opts SetupOptions) error {
 			"Usage: rr setup <host>  (e.g., rr setup user@myserver)")
 	}
 
-	// A local host runs on this machine, so there's no SSH to set up. An
-	// unreadable global config isn't an error here: the argument may be a
-	// user@host that isn't configured at all.
+	// A configured host is set up at its first address. A local host runs on
+	// this machine, so there's no SSH to set up. An unreadable global config
+	// isn't an error here: the argument may be a user@host that isn't
+	// configured at all.
+	target := opts.Host
 	if globalCfg, err := config.LoadGlobal(); err == nil {
-		if h, ok := globalCfg.Hosts[opts.Host]; ok && h.Local {
-			return errors.New(errors.ErrConfig,
-				fmt.Sprintf("'%s' is a local host; there's no SSH to set up", opts.Host),
-				"It runs on this machine already. Run 'rr doctor' to check it, or name a remote host.")
+		if h, ok := globalCfg.Hosts[opts.Host]; ok {
+			if h.Local {
+				return errors.New(errors.ErrConfig,
+					fmt.Sprintf("'%s' is a local host; there's no SSH to set up", opts.Host),
+					"It runs on this machine already. Run 'rr doctor' to check it, or name a remote host.")
+			}
+			if len(h.SSH) > 0 {
+				target = h.SSH[0]
+			}
 		}
 	}
 
-	fmt.Printf("Setting up SSH for '%s'\n\n", opts.Host)
+	if target == opts.Host {
+		fmt.Printf("Setting up SSH for '%s'\n\n", target)
+	} else {
+		fmt.Printf("Setting up SSH for '%s' (%s)\n\n", opts.Host, target)
+	}
 
 	// Step 1: Check for local SSH keys
 	keys := setup.FindLocalKeys()
@@ -112,53 +124,27 @@ func Setup(opts SetupOptions) error {
 	if probe == nil {
 		probe = host.Probe
 	}
-	latency, err := probe(opts.Host, 10*time.Second)
+	latency, err := probe(target, 10*time.Second)
 	if err != nil {
 		spinner.Fail()
 
-		// The host may accept the key already: what's missing is an answer to
-		// the agent's prompt, so copying the key wouldn't help.
-		var dialErr *errors.Error
-		if stderrors.Is(err, sshutil.ErrAuthUnfinished) && stderrors.As(err, &dialErr) {
-			return dialErr
-		}
-
-		// Check if it's an auth failure
-		probeErr, ok := err.(*host.ProbeError)
-		if ok && probeErr.Reason == host.ProbeFailAuth {
+		// The key wasn't accepted, so offer to copy it. When authentication
+		// only ran out of time, the host may accept the key already: what's
+		// missing is an answer to the agent's prompt.
+		var probeErr *host.ProbeError
+		if stderrors.As(err, &probeErr) && probeErr.Reason == host.ProbeFailAuth && !stderrors.Is(err, sshutil.ErrAuthUnfinished) {
 			fmt.Printf("\n%s Connection works but authentication failed\n\n", ui.SymbolPending)
-
-			// Offer to copy key
-			if !opts.NonInteractive {
-				var copyKey bool
-				form := huh.NewForm(
-					huh.NewGroup(
-						huh.NewConfirm().
-							Title("Copy SSH key to remote host?").
-							Description("This will enable passwordless login").
-							Value(&copyKey),
-					),
-				)
-
-				if formErr := form.Run(); formErr != nil {
-					return errors.WrapWithCode(formErr, errors.ErrSSH,
-						"Couldn't get your input",
-						"Your terminal might not support the prompts.")
-				}
-
-				if copyKey {
-					return copyKeyAndTest(opts.Host, selectedKey)
-				}
-			}
-
-			// Show manual instructions
-			fmt.Println("To copy your key manually:")
-			fmt.Println(setup.CopyKeyManual(opts.Host, selectedKey.PublicPath))
-			return nil
+			return offerKeyCopy(opts, target, selectedKey, err)
 		}
 
+		// The dial's own error says what to do, such as accepting the key of
+		// a host that's new to this machine.
+		var dialErr *errors.Error
+		if stderrors.As(err, &dialErr) {
+			return errors.WrapWithCode(err, dialErr.Code, dialErr.Message, dialErr.Suggestion)
+		}
 		return errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Can't connect to %s", opts.Host),
+			fmt.Sprintf("Can't connect to %s", target),
 			"Make sure the host is up and SSH is running.")
 	}
 
@@ -170,7 +156,7 @@ func Setup(opts SetupOptions) error {
 	spinner = ui.NewSpinner("Testing passwordless authentication")
 	spinner.Start()
 
-	authOk, err := setup.TestPasswordlessAuth(opts.Host)
+	authOk, err := setup.TestPasswordlessAuth(target)
 	if err != nil {
 		spinner.Fail()
 		return err
@@ -179,32 +165,7 @@ func Setup(opts SetupOptions) error {
 	if !authOk {
 		spinner.Fail()
 		fmt.Printf("\n%s Passwordless auth not working\n\n", ui.SymbolPending)
-
-		if !opts.NonInteractive {
-			var copyKey bool
-			form := huh.NewForm(
-				huh.NewGroup(
-					huh.NewConfirm().
-						Title("Copy SSH key to enable passwordless login?").
-						Value(&copyKey),
-				),
-			)
-
-			if formErr := form.Run(); formErr != nil {
-				return errors.WrapWithCode(formErr, errors.ErrSSH,
-					"Couldn't get your input",
-					"Your terminal might not support the prompts.")
-			}
-
-			if copyKey {
-				return copyKeyAndTest(opts.Host, selectedKey)
-			}
-		}
-
-		// Show manual instructions
-		fmt.Println("To enable passwordless login manually:")
-		fmt.Println(setup.CopyKeyManual(opts.Host, selectedKey.PublicPath))
-		return nil
+		return offerKeyCopy(opts, target, selectedKey, nil)
 	}
 
 	spinner.Success()
@@ -220,34 +181,64 @@ func Setup(opts SetupOptions) error {
 	return nil
 }
 
-// copyKeyAndTest copies the SSH key and verifies it works.
-func copyKeyAndTest(host string, key *setup.KeyInfo) error {
-	fmt.Println()
-	spinner := ui.NewSpinner("Copying SSH key")
-	spinner.Start()
-
-	if err := setup.CopyKey(host, key.Path); err != nil {
-		spinner.Fail()
-
-		// Show manual instructions as fallback
-		fmt.Println()
-		fmt.Println("Automatic key copy failed. Try manually:")
-		fmt.Println(setup.CopyKeyManual(host, key.PublicPath))
-		return nil
+// offerKeyCopy asks to copy key to target, which doesn't accept it yet (cause
+// is the refusal). Without a terminal to ask on, it fails with the command
+// that does it.
+func offerKeyCopy(opts SetupOptions, target string, key *setup.KeyInfo, cause error) error {
+	if opts.NonInteractive {
+		return errors.WrapWithCode(cause, errors.ErrSSH,
+			fmt.Sprintf("%s doesn't accept your SSH key yet", target),
+			fmt.Sprintf("Copy it from a terminal, because ssh may ask for a password: ssh-copy-id -i %s %s", key.PublicPath, target))
 	}
 
-	spinner.Success()
+	var copyKey bool
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title("Copy SSH key to remote host?").
+				Description("This will enable passwordless login").
+				Value(&copyKey),
+		),
+	)
+	if err := form.Run(); err != nil {
+		return errors.WrapWithCode(err, errors.ErrSSH,
+			"Couldn't get your input",
+			"Your terminal might not support the prompts.")
+	}
+
+	if copyKey {
+		return copyKeyAndTest(target, key)
+	}
+	fmt.Println(setup.CopyKeyManual(target, key.PublicPath))
+	return nil
+}
+
+// copyKeyAndTest copies the SSH key and verifies it works.
+func copyKeyAndTest(host string, key *setup.KeyInfo) error {
+	// No spinner: ssh asks for the password on this terminal, and a spinner
+	// would draw over the prompt.
+	fmt.Printf("\nCopying SSH key to %s. Enter your password there if ssh asks for it.\n", host)
+	if err := setup.CopyKey(host, key.Path); err != nil {
+		fmt.Println()
+		fmt.Println(setup.CopyKeyManual(host, key.PublicPath))
+		return err
+	}
+	fmt.Printf("%s Copied SSH key\n", ui.SymbolSuccess)
 
 	// Verify it worked
-	spinner = ui.NewSpinner("Verifying passwordless login")
+	spinner := ui.NewSpinner("Verifying passwordless login")
 	spinner.Start()
 
 	authOk, err := setup.TestPasswordlessAuth(host)
-	if err != nil || !authOk {
+	if err != nil {
 		spinner.Fail()
-		fmt.Printf("\n%s Key copied but passwordless login still not working\n", ui.SymbolPending)
-		fmt.Println("This may be a server configuration issue (e.g., PubkeyAuthentication disabled)")
-		return nil
+		return err
+	}
+	if !authOk {
+		spinner.Fail()
+		return errors.New(errors.ErrSSH,
+			fmt.Sprintf("Copied the key, but %s still doesn't accept it", host),
+			"The server may not allow keys (PubkeyAuthentication). See why: ssh -v "+host)
 	}
 
 	spinner.Success()
@@ -266,6 +257,7 @@ func copyKeyAndTest(host string, key *setup.KeyInfo) error {
 // setupCommand is the implementation called by the cobra command.
 func setupCommand(host string) error {
 	return Setup(SetupOptions{
-		Host: host,
+		Host:           host,
+		NonInteractive: !tty.IsTerminal(),
 	})
 }

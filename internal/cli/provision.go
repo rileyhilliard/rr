@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -44,6 +45,7 @@ type ProvisionRequirementItem struct {
 	Path       string `json:"path,omitempty"`
 	CanInstall bool   `json:"canInstall"`
 	Installed  bool   `json:"installed,omitempty"`
+	Error      string `json:"error,omitempty"` // why installing it failed
 }
 
 // ProvisionOutput is the JSON output structure for machine mode.
@@ -97,10 +99,37 @@ func provisionCommand(opts ProvisionOptions) error {
 
 	// Output results
 	if opts.MachineOut || MachineMode() {
-		return outputProvisionJSON(results)
+		if err := outputProvisionJSON(results); err != nil {
+			return err
+		}
+	} else {
+		outputProvisionText(results, opts)
 	}
+	if !opts.CheckOnly && provisionFailed(results) {
+		return errors.NewExitError(1)
+	}
+	return nil
+}
 
-	return outputProvisionText(results, opts)
+// provisionFailed reports whether a host couldn't be reached or checked, or
+// an install failed. The output has the details.
+func provisionFailed(results []hostCheckResult) bool {
+	for i := range results {
+		if results[i].connErr != nil || results[i].checkErr != nil || len(results[i].installErr) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// oneLineError returns err's message and cause without the layout of a
+// structured error.
+func oneLineError(err error) string {
+	jsonErr := ErrorToJSON(err)
+	if jsonErr.Cause == "" {
+		return jsonErr.Message
+	}
+	return jsonErr.Message + ": " + jsonErr.Cause
 }
 
 // getHostsToProvision determines which hosts to provision.
@@ -272,37 +301,43 @@ func handleInstallations(results []hostCheckResult, opts ProvisionOptions) []hos
 		}
 	}
 
+	// In structured mode stdout is only for the JSON result.
+	stdout := io.Writer(os.Stdout)
+	if opts.MachineOut || MachineMode() {
+		stdout = os.Stderr
+	}
+
 	// Perform installations
-	fmt.Println()
+	fmt.Fprintln(stdout)
 	for _, c := range candidates {
 		r := &results[c.hostIdx]
 		if r.client == nil {
 			continue
 		}
 
-		fmt.Printf("Installing %s on %s...\n", c.toolName, r.name)
+		fmt.Fprintf(stdout, "Installing %s on %s...\n", c.toolName, r.name)
 
 		// Get install command description for display
 		installDesc := exec.GetInstallCommandDescription(c.toolName, r.os)
 		if installDesc != "" {
 			mutedStyle := lipgloss.NewStyle().Foreground(ui.ColorMuted)
-			fmt.Printf("  %s\n", mutedStyle.Render(installDesc))
+			fmt.Fprintf(stdout, "  %s\n", mutedStyle.Render(installDesc))
 		}
 
-		result, err := exec.InstallTool(r.client, c.toolName, os.Stdout, os.Stderr)
+		result, err := exec.InstallTool(r.client, c.toolName, stdout, os.Stderr)
 		if err != nil {
 			r.installErr[c.toolName] = err
-			fmt.Printf("%s Failed: %v\n\n", ui.SymbolFail, err)
+			fmt.Fprintf(stdout, "%s Failed: %v\n\n", ui.SymbolFail, err)
 			continue
 		}
 		if !result.Success {
 			r.installErr[c.toolName] = fmt.Errorf("%s", result.Output)
-			fmt.Printf("%s Failed: %s\n\n", ui.SymbolFail, result.Output)
+			fmt.Fprintf(stdout, "%s Failed: %s\n\n", ui.SymbolFail, result.Output)
 			continue
 		}
 
 		r.installed = append(r.installed, c.toolName)
-		fmt.Printf("%s Installed %s\n\n", ui.SymbolSuccess, c.toolName)
+		fmt.Fprintf(stdout, "%s Installed %s\n\n", ui.SymbolSuccess, c.toolName)
 	}
 
 	return results
@@ -345,9 +380,9 @@ func outputProvisionJSON(results []hostCheckResult) error {
 		}
 
 		if r.connErr != nil {
-			hostResult.Error = r.connErr.Error()
+			hostResult.Error = oneLineError(r.connErr)
 		} else if r.checkErr != nil {
-			hostResult.Error = fmt.Sprintf("requirement check failed: %v", r.checkErr)
+			hostResult.Error = "requirement check failed: " + oneLineError(r.checkErr)
 		}
 
 		for _, req := range r.results {
@@ -356,6 +391,9 @@ func outputProvisionJSON(results []hostCheckResult) error {
 				Satisfied:  req.Satisfied,
 				Path:       req.Path,
 				CanInstall: req.CanInstall,
+			}
+			if installErr := r.installErr[req.Name]; installErr != nil {
+				item.Error = installErr.Error()
 			}
 			// Check if it was installed this run
 			for _, installed := range r.installed {
@@ -400,7 +438,7 @@ func outputProvisionJSON(results []hostCheckResult) error {
 }
 
 // outputProvisionText outputs human-readable results.
-func outputProvisionText(results []hostCheckResult, opts ProvisionOptions) error {
+func outputProvisionText(results []hostCheckResult, opts ProvisionOptions) {
 	successStyle := lipgloss.NewStyle().Foreground(ui.ColorSuccess)
 	errorStyle := lipgloss.NewStyle().Foreground(ui.ColorError)
 	warnStyle := lipgloss.NewStyle().Foreground(ui.ColorWarning)
@@ -488,9 +526,19 @@ func outputProvisionText(results []hostCheckResult, opts ProvisionOptions) error
 	// Summary
 	fmt.Println(strings.Repeat("\u2501", 50))
 
-	if totalMissing == 0 {
+	unchecked := 0
+	for i := range results {
+		if results[i].connErr != nil || results[i].checkErr != nil {
+			unchecked++
+		}
+	}
+	if unchecked > 0 {
+		fmt.Printf("%s Couldn't check %d of %d host(s)\n", errorStyle.Render(ui.SymbolFail), unchecked, len(results))
+	}
+
+	if totalMissing == 0 && unchecked == 0 {
 		fmt.Printf("%s All requirements satisfied\n", successStyle.Render(ui.SymbolSuccess))
-	} else if opts.CheckOnly {
+	} else if opts.CheckOnly && totalMissing > 0 {
 		fmt.Printf("%d missing (%d can auto-install, %d manual)\n",
 			totalMissing, canInstall, manualRequired)
 		if canInstall > 0 {
@@ -509,5 +557,4 @@ func outputProvisionText(results []hostCheckResult, opts ProvisionOptions) error
 	}
 
 	fmt.Println()
-	return nil
 }

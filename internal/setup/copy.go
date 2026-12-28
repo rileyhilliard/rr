@@ -101,7 +101,7 @@ func TestPasswordlessAuth(host string) (bool, error) {
 		"-o", "ConnectTimeout=5",
 		"-o", "StrictHostKeyChecking=accept-new",
 		host,
-		"echo ok",
+		"true",
 	)
 
 	output, err := cmd.CombinedOutput()
@@ -119,5 +119,5 @@ func TestPasswordlessAuth(host string) (bool, error) {
 			"Make sure the host is reachable: ping "+host)
 	}
 
-	return strings.TrimSpace(string(output)) == "ok", nil
+	return true, nil
 }

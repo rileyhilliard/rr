@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/require"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	requireT "github.com/stretchr/testify/require"
 )
@@ -594,7 +596,7 @@ func TestOutputProvisionText_AllSatisfied(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{})
+		outputProvisionText(results, ProvisionOptions{})
 	})
 
 	assert.Contains(t, output, "mini")
@@ -618,7 +620,7 @@ func TestOutputProvisionText_MissingTools(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{CheckOnly: true})
+		outputProvisionText(results, ProvisionOptions{CheckOnly: true})
 	})
 
 	assert.Contains(t, output, "mini")
@@ -641,7 +643,7 @@ func TestOutputProvisionText_NoRequirements(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{})
+		outputProvisionText(results, ProvisionOptions{})
 	})
 
 	assert.Contains(t, output, "mini")
@@ -659,12 +661,14 @@ func TestOutputProvisionText_ConnectionFailed(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{})
+		outputProvisionText(results, ProvisionOptions{})
 	})
 
 	assert.Contains(t, output, "mini")
 	assert.Contains(t, output, "Could not connect")
 	assert.Contains(t, output, "connection refused")
+	assert.Contains(t, output, "Couldn't check 1 of 1 host(s)")
+	assert.NotContains(t, output, "All requirements satisfied")
 }
 
 func TestOutputProvisionText_ManualInstallRequired(t *testing.T) {
@@ -682,7 +686,7 @@ func TestOutputProvisionText_ManualInstallRequired(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{})
+		outputProvisionText(results, ProvisionOptions{})
 	})
 
 	assert.Contains(t, output, "custom-tool")
@@ -705,7 +709,7 @@ func TestOutputProvisionText_InstalledTool(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{})
+		outputProvisionText(results, ProvisionOptions{})
 	})
 
 	assert.Contains(t, output, "bun")
@@ -731,9 +735,63 @@ func TestOutputProvisionText_InstallFailed(t *testing.T) {
 	}
 
 	output := captureOutput(func() {
-		_ = outputProvisionText(results, ProvisionOptions{})
+		outputProvisionText(results, ProvisionOptions{})
 	})
 
 	assert.Contains(t, output, "bun")
 	assert.Contains(t, output, "install failed")
+}
+
+// In structured mode stdout has only the JSON result, so what the installer
+// prints goes to stderr. A failed install is in the result and fails the
+// command. The host is a mock: nothing is installed.
+func TestProvision_InstallOutputAndFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		exitCode   int
+		wantFailed bool
+		wantError  string
+	}{
+		{name: "installs"},
+		{name: "install fails", exitCode: 1, wantFailed: true, wantError: "installation exited with code 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			client := sshtesting.NewMockClient("mini")
+			client.SetCommandResponse("uname -s", sshtesting.CommandResponse{Stdout: []byte("Linux\n")})
+			client.SetCommandResponse("apt-get", sshtesting.CommandResponse{Stdout: []byte("Reading package lists\n"), ExitCode: tt.exitCode})
+			results := []hostCheckResult{{
+				name: "mini", os: "linux", connected: true, client: client, installErr: map[string]error{},
+				results: []require.CheckResult{{Name: "jq", CanInstall: true}},
+			}}
+
+			stdout, stderr := runCaptured(t, func() {
+				results = handleInstallations(results, ProvisionOptions{AutoYes: true})
+				requireT.NoError(t, outputProvisionJSON(results))
+			})
+
+			assert.Contains(t, stderr, "Reading package lists")
+			var envelope struct{ Data ProvisionOutput }
+			requireT.NoError(t, json.Unmarshal([]byte(stdout), &envelope), stdout)
+			item := envelope.Data.Hosts[0].Requirements[0]
+			assert.Equal(t, !tt.wantFailed, item.Installed)
+			assert.Equal(t, tt.wantError, item.Error)
+			assert.Equal(t, tt.wantFailed, provisionFailed(results))
+		})
+	}
+}
+
+// An unreachable host is one line in the result, without the layout of the
+// error people read.
+func TestOutputProvisionJSON_UnreachableHost(t *testing.T) {
+	withStructuredOutput(t)
+	results := []hostCheckResult{{name: "mini", connErr: errors.WrapWithCode(fmt.Errorf("no such host"), errors.ErrSSH, "Can't reach 'mini'", "Check the network.")}}
+
+	stdout := captureStdout(t, func() { requireT.NoError(t, outputProvisionJSON(results)) })
+
+	var envelope struct{ Data ProvisionOutput }
+	requireT.NoError(t, json.Unmarshal([]byte(stdout), &envelope), stdout)
+	assert.Equal(t, "Can't reach 'mini': no such host", envelope.Data.Hosts[0].Error)
+	assert.True(t, provisionFailed(results))
 }

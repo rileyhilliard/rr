@@ -127,9 +127,9 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
   "success": false,
   "error": {
     "code": "SSH_AUTH_FAILED",
-    "message": "probe m1-mini failed: authentication failed (ssh: handshake failed: ...)",
-    "suggestion": "Deploy SSH key: ssh-copy-id m1-mini",
-    "details": {"reason": "authentication failed", "alias": "m1-mini"}
+    "message": "Couldn't connect to 'm1-mini' - tried: m1-lan",
+    "cause": "probe m1-lan failed: authentication failed (ssh: handshake failed: ...)",
+    "suggestion": "..."
   }
 }
 ```
@@ -146,7 +146,7 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
 | `SSH_TIMEOUT` | Connection timed out | Check network/VPN |
 | `SSH_AUTH_FAILED` | Key rejected | Run `rr setup <host>` |
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
-| `SSH_CONNECTION_FAILED` | SSH connection error | Check host reachability |
+| `SSH_CONNECTION_FAILED` | Any other SSH connection error, or addresses that failed for different reasons (`cause` has each one) | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
 | `LOCK_HELD` | Another process has lock | Run `rr unlock` |
 | `LOCK_FAILED` | The host can't create or write the lock (`lock.dir` isn't writable, or the disk is full), and no other run holds it. From `rr unlock`: the lock is there but can't be removed | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir`. From `rr unlock`: fix permissions on the lock directory |
@@ -209,7 +209,7 @@ rr init --non-interactive --host dev-box
      -> Try alternate SSH alias
 
    SSH_AUTH_FAILED:
-     -> Run: rr setup <hostname>
+     -> Run: rr setup <hostname>  (needs a terminal)
      -> Or: ssh-copy-id <hostname>
 
    SSH_HOST_KEY:
