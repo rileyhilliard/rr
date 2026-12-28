@@ -47,11 +47,19 @@ Check the generated file:
 
 - **Tasks.** Make sure each `run:` is the command the project really uses (CI
   config and the README are good sources). Add tasks for anything run often.
+- **Dependencies.** `node_modules` and `.venv` aren't synced, so a host installs
+  its own. `setup:` on a task runs before it, once per host. The generated Node
+  tasks have one. Keep it quick when there's nothing to install: it runs before
+  every filtered run too.
 - **Shards.** With several hosts and a suite that takes more than a minute or
   so, set `shards:` on the test task (about twice the number of hosts). `rr test`
   then splits the suite over them, and `rr test <file>` still runs one command
-  on one host. Vitest, Jest, Playwright and Bun work as they are; for others put
-  `{shard}` and `{shards}` in `run:`.
+  on one host. Vitest, Jest, Playwright and Bun work as they are, as in
+  `run: npx vitest run {args}`, or `run: npm test -- {args}` when npm runs them.
+  For others put `{shard}` and `{shards}` in `run:`. Node's own runner is
+  `node --test --test-shard={shard}/{shards} {args}`. `go test` can't split a
+  suite: make a `parallel:` task with one subtask per group of packages.
+  `rr test --dry-run` shows what each shard runs.
 - **Hosts.** With no `hosts:` list, every global host is used. List hosts to
   restrict the project to them, in preference order.
 - **Sync.** A custom `sync.exclude` list replaces rr's defaults, so keep the

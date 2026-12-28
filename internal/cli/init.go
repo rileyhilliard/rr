@@ -638,6 +638,10 @@ func generateProjectConfigContent(vals *projectConfigValues) string {
 		for _, t := range vals.tasks {
 			sb.WriteString(fmt.Sprintf("  %s:\n", yamlValue(t.Name)))
 			sb.WriteString(fmt.Sprintf("    description: %s\n", yamlValue(t.Description)))
+			if t.Setup != "" {
+				sb.WriteString("    # Runs once per host before the task: dependencies aren't synced.\n")
+				sb.WriteString(fmt.Sprintf("    setup: %s\n", yamlValue(t.Setup)))
+			}
 			sb.WriteString(fmt.Sprintf("    run: %s\n", yamlValue(t.Run)))
 		}
 		sb.WriteString("\n")

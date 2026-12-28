@@ -66,6 +66,10 @@ rr prune
 
 **Parallel runs let other runs in.** A parallel task used to hold each host until the whole task ended. Now runs from other directories can use the host between two subtasks. rr syncs again if one of them replaced the project's files, but a server or database that a `setup:` command left running may meet another project's run. Give such a project ports of its own.
 
+**`setup:` runs on every task with a command.** It used to run for parallel tasks only, and rr warned that it was ignored elsewhere. If you left one on a `run` or `steps` task, it runs now, before the task's command. Remove it if you don't want that.
+
+**`--passWithNoTests` runs report `no_tests`.** When such a run finds no tests, the result has `details.no_tests: true`. The exit code is still 0.
+
 **Subtask files are pulled right after each subtask.** Files that a later subtask writes aren't there yet when an earlier one's `pull:` runs. Put the `pull:` on the subtask that writes them.
 
 **Some host `dir` values are refused.** rr won't sync into the login user's home directory, a parent of it or `/`, because the sync would delete whatever isn't in the project. It also refuses a `dir` with a wildcard, a shell variable, a `~name` or a space at either end. Use a directory of its own, such as `~/rr/${PROJECT}`.

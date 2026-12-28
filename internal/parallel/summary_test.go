@@ -56,6 +56,23 @@ func TestRenderSummaryTo_AllPassed(t *testing.T) {
 	assert.NotContains(t, output, "Retry Failed Tasks")
 }
 
+// Two shards aren't two tests, so both counts are labeled.
+func TestRenderSummaryTo_AddsUpTests(t *testing.T) {
+	var buf bytes.Buffer
+	result := &Result{Passed: 2, TaskResults: []TaskResult{{TaskName: "unit-1-of-2"}, {TaskName: "unit-2-of-2"}}}
+	outcomes := []formatters.Outcome{
+		{Summary: &formatters.TestSummary{Passed: 40, Skipped: 1}},
+		{Summary: &formatters.TestSummary{Passed: 30}},
+	}
+	RenderSummaryTo(&buf, result, outcomes, DefaultSummaryConfig())
+	assert.Regexp(t, `Subtasks: .* 2 passed`, buf.String())
+	assert.Contains(t, buf.String(), "Tests: 70 passed, 0 failed, 1 skipped, 0 errors")
+
+	buf.Reset()
+	RenderSummaryTo(&buf, result, make([]formatters.Outcome, 2), DefaultSummaryConfig())
+	assert.NotContains(t, buf.String(), "Tests:")
+}
+
 func TestRenderSummaryTo_WithFailures(t *testing.T) {
 	var buf bytes.Buffer
 	result := &Result{

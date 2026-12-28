@@ -88,7 +88,7 @@ rr parses flags before the task does, so `rr test -k login` fails with a hint to
 
 With `--pretty`, a failed test task prints a failure block (failing tests with `file:line` and message) after the status line.
 
-**Single-command and multi-step task flags:** `--host`, `--tag`, `--probe-timeout`, `--local`, `--repeat`, `--tail`, `--tty` (humans only, as for `rr run`; a task with `depends` needs `--skip-deps` with it), plus `--skip-deps` and `--from <task>` when the task has `depends`. `--repeat` above 1 isn't allowed with `--tail` or `--probe-timeout`. Tasks don't take `--cwd`, `--pull`, or `--skip-requirements`; they always run from the project root.
+**Single-command and multi-step task flags:** `--host`, `--tag`, `--probe-timeout`, `--local`, `--repeat`, `--tail`, `--tty` (humans only, as for `rr run`; a task with `depends` needs `--skip-deps` with it), plus `--skip-deps` and `--from <task>` when the task has `depends`. `--repeat` takes the task's args too (`rr test --repeat 20 a.test`) but isn't allowed above 1 with `--tail` or `--probe-timeout`. Tasks don't take `--cwd`, `--pull`, or `--skip-requirements`; they always run from the project root.
 
 **Parallel task flags:** `--host`, `--tag`, `--local`, `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`.
 

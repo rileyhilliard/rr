@@ -87,7 +87,7 @@ An agent that knows about rr still types `npx vitest run` or `go test ./...` out
    echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook
    ```
 
-The agent can still run something locally by putting `RR_LOCAL=1` in front, which the message tells it. Commands no task covers aren't affected, and neither is anything `rr hook` can't read. If you commit the hook and a teammate doesn't have rr installed, their agent shows a hook error but runs the command. To avoid the error, use `if command -v rr >/dev/null; then rr hook; fi` as the command.
+The agent can still run something locally by putting `RR_LOCAL=1` in front, which the message tells it. That covers the command and the rest of its line. Commands no task covers aren't affected, and neither is anything `rr hook` can't read. If you commit the hook and a teammate doesn't have rr installed, their agent shows a hook error but runs the command. To avoid the error, use `if command -v rr >/dev/null; then rr hook; fi` as the command.
 
 ## Plugin Structure
 

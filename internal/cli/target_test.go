@@ -370,7 +370,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		var exitCode int
 		var runErr error
 		stdout, stderr := runCaptured(t, func() {
-			exitCode, runErr = runTaskRepeated("t", 2, "", "", true)
+			exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", true)
 		})
 		require.NoError(t, runErr)
 		assert.Equal(t, 1, exitCode)
@@ -563,7 +563,7 @@ func TestRunTaskRepeated_ExpandsArgsPlaceholders(t *testing.T) {
 	var exitCode int
 	var runErr error
 	_, stderr := runCaptured(t, func() {
-		exitCode, runErr = runTaskRepeated("t", 2, "", "", true)
+		exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", true)
 	})
 	require.NoError(t, runErr)
 	assert.Equal(t, 0, exitCode, "placeholders must be expanded before the command runs")

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -688,6 +689,27 @@ func TestWritePhaseEvent_SuppressPhasesBehavior(t *testing.T) {
 			if tt.wantContains != "" {
 				assert.Contains(t, output, tt.wantContains)
 			}
+		})
+	}
+}
+
+// The cause is what tells an agent which line or file is wrong.
+func TestErrorToJSON_Cause(t *testing.T) {
+	plain := stderrors.New("yaml: line 3: did not find ','")
+	inner := errors.WrapWithCode(plain, errors.ErrConfig, "Couldn't parse it", "Fix it")
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"none", errors.New(errors.ErrConfig, "bad", ""), ""},
+		{"a plain error", errors.WrapWithCode(plain, errors.ErrConfig, "Couldn't read it", ""), "yaml: line 3: did not find ','"},
+		{"a structured error", errors.WrapWithCode(inner, errors.ErrConfig, "Couldn't read it", ""), "Couldn't parse it: yaml: line 3: did not find ','"},
+		{"one the message has", errors.WrapWithCode(plain, errors.ErrConfig, "Couldn't read it: "+plain.Error(), ""), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ErrorToJSON(tt.err).Cause)
 		})
 	}
 }

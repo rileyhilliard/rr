@@ -32,7 +32,7 @@ func TestParallelRuns_LockWaitReportsHolder(t *testing.T) {
 			return RunParallelTask(ParallelTaskOptions{TaskName: "pair", Local: true, NoLogs: true})
 		}},
 		{name: "rr run --repeat", run: func() (int, error) { return runRepeated("true", 2, "", "", true, "") }},
-		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("one", 2, "", "", true) }},
+		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("one", nil, 2, "", "", true) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

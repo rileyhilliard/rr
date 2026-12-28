@@ -123,7 +123,8 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 		failedStyle = errorStyle
 	}
 
-	fmt.Fprintf(w, "  %s %d passed  %s %d failed  %s %d total  %s\n",
+	fmt.Fprintf(w, "  %s %s %d passed  %s %d failed  %s %d total  %s\n",
+		mutedStyle.Render("Subtasks:"),
 		passedStyle.Render(ui.SymbolSuccess),
 		result.Passed,
 		failedStyle.Render(ui.SymbolFail),
@@ -132,6 +133,11 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 		total,
 		mutedStyle.Render(fmt.Sprintf("(%s)", formatDuration(result.Duration))),
 	)
+
+	if tests, ok := formatters.TotalSummary(outcomes); ok {
+		fmt.Fprintf(w, "  %s %d passed, %d failed, %d skipped, %d errors\n",
+			mutedStyle.Render("Tests:"), tests.Passed, tests.Failed, tests.Skipped, tests.Errors)
+	}
 
 	// Hosts used (copy to avoid mutating the original slice)
 	if len(result.HostsUsed) > 0 {

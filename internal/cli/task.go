@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -115,9 +116,7 @@ func RunTask(opts TaskOptions) (int, error) {
 
 	// Validate args are only used with single-command tasks
 	if len(opts.Args) > 0 && len(task.Steps) > 0 {
-		return 1, errors.New(errors.ErrConfig,
-			"Can't pass arguments to multi-step tasks",
-			"Arguments (and {args} placeholders) are only supported for tasks with a single 'run' command.")
+		return 1, stepsTakeNoArgsError()
 	}
 
 	// If task has dependencies and we're not skipping them, use dependency executor
@@ -208,13 +207,8 @@ func RunTask(opts TaskOptions) (int, error) {
 		return 130, nil
 	}
 
-	if stderrors.Is(err, context.DeadlineExceeded) {
-		result.ExitCode = config.TimeoutExitCode
-		wf.reportTaskTimeout(opts.TaskName, task.Timeout)
-	} else if err != nil {
-		if err := wf.lostConnectionAsResult(err); err != nil {
-			return 1, err
-		}
+	if err := wf.reportUnfinishedTask(opts.TaskName, task, result, err); err != nil {
+		return 1, err
 	}
 
 	// Pull files if task has pull config, and release the lock early
@@ -273,13 +267,40 @@ func withTaskTimeout(ctx context.Context, task *config.TaskConfig) (context.Cont
 	return context.WithTimeout(ctx, d)
 }
 
+// reportUnfinishedTask puts the reason in the result when a task's command
+// didn't run to its end: a timeout, a lost connection or a failed setup. It
+// returns the error of a task that has no result to report.
+func (w *WorkflowContext) reportUnfinishedTask(taskName string, task *config.TaskConfig, result *exec.TaskResult, err error) error {
+	switch {
+	case stderrors.Is(err, context.DeadlineExceeded):
+		result.ExitCode = config.TimeoutExitCode
+		w.reportTaskTimeout(taskName, task.Timeout)
+	case err != nil:
+		return w.lostConnectionAsResult(err)
+	case result.SetupFailed:
+		w.reportSetupFailure(taskName, task.Setup, result.ExitCode)
+	}
+	return nil
+}
+
 // reportTaskTimeout records under details.error that the task's timeout
 // stopped it, and prints it in pretty mode. The run still ends in a result,
 // with its log file and partial output.
 func (w *WorkflowContext) reportTaskTimeout(taskName, timeout string) {
-	err := errors.New(errors.ErrExec,
+	w.reportTaskError(errors.New(errors.ErrExec,
 		fmt.Sprintf("Task '%s' was stopped after its %s timeout", taskName, timeout),
-		"Check the log for where it hung, or raise the task's timeout in .rr.yaml.")
+		"Check the log for where it hung, or raise the task's timeout in .rr.yaml."))
+}
+
+// reportSetupFailure records that the task's setup failed, so its command
+// never ran. The run ends in a result with setup's exit code.
+func (w *WorkflowContext) reportSetupFailure(taskName, setup string, exitCode int) {
+	w.reportTaskError(errors.New(errors.ErrExec,
+		fmt.Sprintf("The setup of task '%s' failed with exit code %d, so its command didn't run: %s", taskName, exitCode, setup),
+		"See its output above, or change the task's setup in .rr.yaml."))
+}
+
+func (w *WorkflowContext) reportTaskError(err error) {
 	w.AddResultDetail("error", ErrorToJSON(err))
 	if PrettyMode() {
 		fmt.Fprintf(os.Stderr, "\n%s\n", err.Error())
@@ -814,10 +835,26 @@ func taskFlagErrorFunc(name string) func(*cobra.Command, error) error {
 		if err == nil || !strings.Contains(err.Error(), "unknown") {
 			return err
 		}
+		if flag := unknownFanOutFlag(err); flag != "" {
+			return errors.WrapWithCode(err, errors.ErrConfig,
+				fmt.Sprintf("'%s' isn't split into shards, so it has no --%s", name, flag),
+				fmt.Sprintf("Set 'shards: N' (2 or more) on a task with a 'run' in .rr.yaml to split it over your hosts. "+
+					"If --%s is for the task's own command, put it after '--': rr %s -- --%s", flag, name, flag))
+		}
 		return errors.WrapWithCode(err, errors.ErrConfig,
 			"rr parses flags before the task sees them",
 			fmt.Sprintf("Put task flags after '--' so they pass through: rr %s -- <args>", name))
 	}
+}
+
+// unknownFanOutFlag returns the flag of sharded tasks that err says the task
+// doesn't have, or "" when err is about another flag.
+func unknownFanOutFlag(err error) string {
+	flag, _ := strings.CutPrefix(err.Error(), "unknown flag: --")
+	if flag == "shards" || flag == "dry-run" || slices.Contains(fanOutOnlyFlags, flag) {
+		return flag
+	}
+	return ""
 }
 
 func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
@@ -862,6 +899,9 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 				}
 				if shards > 0 {
 					return exitCodeError(run.fanOut(shards))
+				}
+				if fanOut.dryRun {
+					return run.printWholeRun()
 				}
 			}
 			return runTaskCommand(name, args, hostFlag, tagFlag, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag)
@@ -975,6 +1015,11 @@ func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Comma
 			if ttyErr := parallelTaskTTYError(name, err); ttyErr != nil {
 				return ttyErr
 			}
+			if unknownFanOutFlag(err) == "shards" {
+				return errors.WrapWithCode(err, errors.ErrConfig,
+					fmt.Sprintf("'%s' is a parallel task, so it has no --shards", name),
+					"Set 'shards: N' in .rr.yaml on each subtask to split over your hosts. Its shards then run next to the other subtasks.")
+			}
 		}
 		return flagErr(c, err)
 	})
@@ -1036,6 +1081,9 @@ func buildTaskLongDescription(name string, task config.TaskConfig) string {
 	if config.IsShardedTask(&task) {
 		desc += shardedHelp(name, &task)
 	} else if task.Run != "" {
+		if task.Setup != "" {
+			desc += fmt.Sprintf("Setup: %s\n", task.Setup)
+		}
 		desc += fmt.Sprintf("Command: %s\n", task.Run)
 		desc += "\nExtra arguments are appended to the command.\n"
 		desc += fmt.Sprintf("Example: rr %s -- -v  =>  %s -v\n", name, task.Run)
@@ -1112,12 +1160,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 
 	// If --repeat is specified, use parallel execution
 	if repeatCount > 1 {
-		if len(args) > 0 {
-			return errors.New(errors.ErrConfig,
-				"Can't use --repeat with task arguments",
-				"Remove extra arguments or run without --repeat.")
-		}
-		exitCode, err := runTaskRepeated(taskName, repeatCount, hostFlag, tagFlag, localFlag)
+		exitCode, err := runTaskRepeated(taskName, args, repeatCount, hostFlag, tagFlag, localFlag)
 		if err != nil {
 			return err
 		}
@@ -1154,7 +1197,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 
 // runTaskRepeated runs a task N times in parallel across available hosts.
 // Used for flake detection - run the same task multiple times to surface intermittent failures.
-func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string, localFlag bool) (int, error) {
+func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, localFlag bool) (int, error) {
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
 	if err != nil {
@@ -1167,12 +1210,9 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 		return 1, err
 	}
 
-	// Build the command from task config. --repeat takes no args, so {args}
-	// placeholders expand as for a plain run with none ({args:-x} gives x).
-	cmd, _ := config.ExpandArgs(task.SingleRun(), nil)
-	if cmd == "" && len(task.Steps) > 0 {
-		// For multi-step tasks, build a command that runs all steps
-		cmd = buildStepsCommand(task.Steps)
+	cmd, err := repeatedCommand(resolved, target, task, args)
+	if err != nil {
+		return 1, err
 	}
 	if cmd == "" {
 		return 1, errors.New(errors.ErrConfig,
@@ -1195,6 +1235,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 			Index:   i,
 			Command: cmd,
 			Env:     task.Env,
+			Setup:   task.Setup,
 		}
 	}
 
@@ -1254,6 +1295,27 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 	}
 
 	return renderParallelResult(result, logWriter, taskName+"-repeat", target.reason), nil
+}
+
+// repeatedCommand is the command each run of 'rr <task> --repeat' executes,
+// with args applied as for a single run.
+func repeatedCommand(resolved *config.ResolvedConfig, target execTarget, task *config.TaskConfig, args []string) (string, error) {
+	if len(task.Steps) > 0 {
+		if len(args) > 0 {
+			return "", stepsTakeNoArgsError()
+		}
+		return buildStepsCommand(task.Steps), nil
+	}
+	if !target.local {
+		args = rewriteArgsForHosts(resolved, args)
+	}
+	return effectiveTaskCommand(task, args)
+}
+
+func stepsTakeNoArgsError() error {
+	return errors.New(errors.ErrConfig,
+		"Can't pass arguments to multi-step tasks",
+		"Arguments (and {args} placeholders) are only supported for tasks with a single 'run' command.")
 }
 
 // stepHandlerFor returns the step progress display for a multi-step task, or

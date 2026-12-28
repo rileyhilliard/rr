@@ -50,8 +50,8 @@ it run. Anything it can't read is let through.
     }
   }
 
-A command with RR_LOCAL=1 in front runs on this machine, and so does everything
-when CI is set or no host is configured.`,
+RR_LOCAL=1 in front of a command runs it on this machine, along with everything
+after it on the same line. So does CI being set, or having no host configured.`,
 	// Replaces the root's, which prints config warnings on stderr. They would
 	// end up in front of the refusal the agent reads.
 	PersistentPreRun: func(*cobra.Command, []string) {},

@@ -304,7 +304,8 @@ func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
 			defer w.close()
 			require.NoError(t, w.ensureConnection())
 			require.NoError(t, w.acquireLock(t.Context(), func() {}))
-			w.synced, w.marker, w.setUp = true, tt.ours, true
+			w.synced, w.marker = true, tt.ours
+			w.setups.byCommand = map[string]error{"npm ci": nil}
 
 			yielded := make(chan struct{})
 			f.queueUp("a", t.TempDir(), heldUntil(t, yielded))
@@ -312,7 +313,7 @@ func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
 			require.NoError(t, w.yieldLock(t.Context(), func() { close(yielded) }))
 
 			assert.Equal(t, tt.keeps, w.synced)
-			assert.Equal(t, tt.keeps, w.setUp)
+			assert.Equal(t, tt.keeps, len(w.setups.byCommand) > 0)
 		})
 	}
 }

@@ -15,8 +15,7 @@ import (
 // localWorker executes tasks locally without SSH.
 type localWorker struct {
 	orchestrator *Orchestrator
-	setUp        bool
-	setupErr     error
+	setups       setupResults
 }
 
 // executeTask runs a single task locally.
@@ -30,7 +29,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	}
 	// Local tasks need no sync, only the setup command.
 	w.orchestrator.outputMgr.TaskSyncing(task.Name, task.Index, host.LocalAlias)
-	if err := w.ensureSetup(ctx); err != nil {
+	if err := w.ensureSetup(ctx, task); err != nil {
 		result.Error = err
 		result.ExitCode = 1
 		result.EndTime = time.Now()
@@ -68,21 +67,16 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	return result
 }
 
-// ensureSetup runs the setup command once. Later tasks get its outcome.
-func (w *localWorker) ensureSetup(ctx context.Context) error {
-	setup := w.orchestrator.config.Setup
-	if setup == "" || w.setUp {
-		return w.setupErr
-	}
-
-	cmd := w.command(setup, nil)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	exitCode, err := rrexec.RunLocalCommand(ctx, cmd)
-	w.setUp = true
-	w.setupErr = setupError(exitCode, err, output.String())
-	return w.setupErr
+// ensureSetup runs the setup commands task needs, each once.
+func (w *localWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
+	return w.setups.ensure(w.orchestrator.config.Setup, task, func(command string, env map[string]string) error {
+		var output bytes.Buffer
+		cmd := w.command(command, env)
+		cmd.Stdout = &output
+		cmd.Stderr = &output
+		exitCode, err := rrexec.RunLocalCommand(ctx, cmd)
+		return setupError(exitCode, err, output.String())
+	})
 }
 
 // command builds a local shell command with project defaults setup chained

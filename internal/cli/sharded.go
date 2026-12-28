@@ -29,8 +29,8 @@ type fanOutFlags struct {
 	dryRun      bool
 }
 
-// fanOutOnlyFlags names every fan-out flag except --shards.
-var fanOutOnlyFlags = []string{"stream", "fail-fast", "max-parallel", "no-logs", "dry-run"}
+// fanOutOnlyFlags names the fan-out flags a single run can't honor.
+var fanOutOnlyFlags = []string{"stream", "fail-fast", "max-parallel", "no-logs"}
 
 // singleRunOnlyFlags names the plain task flags a fan-out can't honor.
 var singleRunOnlyFlags = []string{"tail", "tty"}
@@ -42,7 +42,7 @@ func (f *fanOutFlags) register(cmd *cobra.Command, configured int) {
 	cmd.Flags().BoolVar(&f.failFast, "fail-fast", false, "stop on first shard failure")
 	cmd.Flags().IntVar(&f.maxParallel, "max-parallel", 0, "limit how many shards run at once (0 = unlimited)")
 	cmd.Flags().BoolVar(&f.noLogs, "no-logs", false, "don't save shard output to log files")
-	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "show the shards without running them")
+	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "show the commands without running them")
 }
 
 // shardedRun is one invocation of a sharded task.
@@ -163,6 +163,7 @@ func shardInfos(name string, task *config.TaskConfig, shards int, args []string,
 			Index:        index + shard - 1,
 			Command:      cmd,
 			Env:          task.Env,
+			Setup:        task.Setup,
 			AllowedHosts: task.Hosts,
 			Pull:         task.Pull,
 			Require:      task.Require,
@@ -170,6 +171,31 @@ func shardInfos(name string, task *config.TaskConfig, shards int, args []string,
 		})
 	}
 	return infos, nil
+}
+
+// printWholeRun shows the command of a run that isn't split, for --dry-run.
+func (r *shardedRun) printWholeRun() error {
+	where := "Runs once, on one host"
+	switch {
+	case r.repeat > 1:
+		where = fmt.Sprintf("Runs %d times, over the available hosts", r.repeat)
+	case r.local:
+		where = "Runs whole on this machine"
+	}
+	return printWholeDryRun(r.name, where, r.task, r.args)
+}
+
+func printWholeDryRun(name, where string, task *config.TaskConfig, args []string) error {
+	cmd, err := effectiveTaskCommand(task, args)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Dry run for task: %s\n\n%s:\n", name, where)
+	if task.Setup != "" {
+		fmt.Printf("  $ %s\n", task.Setup)
+	}
+	fmt.Printf("  $ %s\n\nNo changes made (dry run).\n", cmd)
+	return nil
 }
 
 // runWholeLocally runs a sharded task on this machine as one command: there's
@@ -182,11 +208,9 @@ func runWholeLocally(project *config.Config, opts ParallelTaskOptions) (int, err
 	if err != nil {
 		return 1, err
 	}
-	cmd, err := effectiveTaskCommand(task, opts.Args)
-	if err != nil {
+	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine", task, opts.Args); err != nil {
 		return 1, err
 	}
-	fmt.Printf("Dry run for task: %s\n\nRuns whole on this machine:\n  $ %s\n", opts.TaskName, cmd)
 	return 0, nil
 }
 
@@ -237,6 +261,9 @@ func checkTaskTools(resolved *config.ResolvedConfig) func(*host.Connection, para
 func shardedHelp(name string, task *config.TaskConfig) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Command: %s\n", task.Run)
+	if task.Setup != "" {
+		fmt.Fprintf(&b, "Setup (once per host): %s\n", task.Setup)
+	}
 	fmt.Fprintf(&b, "\nWith no arguments, the whole suite runs as %d shards over the available hosts:\n", task.Shards)
 	fmt.Fprintf(&b, "  rr %s  =>  %s, ...\n", name, plainRun(config.ShardRun(task.Run, 1, task.Shards)))
 	fmt.Fprintf(&b, "\nWith arguments it runs once, on one host. Use this for the tests you're working on:\n")

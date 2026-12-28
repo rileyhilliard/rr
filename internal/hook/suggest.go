@@ -29,6 +29,7 @@ type suggestion struct {
 	shards   int    // how many shards it runs as, 0 for one command
 	enterDir string // the project, when the session isn't in it
 	notes    []string
+	partial  bool // the command line has other commands too
 }
 
 // suggest returns the rr command for cmd, or false when cmd should run as it
@@ -147,16 +148,24 @@ func scriptArgs(entry config.ReplacedCommand, args []word) ([]word, bool) {
 }
 
 // leavesProject reports whether an argument names a file outside the project.
-// rr doesn't sync those, so the tests in one can only run here. A path that
-// belongs to an option, like a report's, doesn't count.
+// rr doesn't sync those, so the tests in one can only run here, and so can the
+// ones that need a config there. A path that belongs to another option, like a
+// report's, doesn't count.
 func leavesProject(args []word, dir, root string) bool {
-	for _, p := range pathsIn(args, dir) {
-		if p.positional && !contains(root, p.abs) {
+	for i, p := range pathsIn(args, dir) {
+		option := strings.TrimSuffix(p.option, "=")
+		if option == "" && i > 0 {
+			option = args[i-1].text
+		}
+		if (p.positional || slices.Contains(configOptions, option)) && !contains(root, p.abs) {
 			return true
 		}
 	}
 	return false
 }
+
+// configOptions name the file a test runner reads its configuration from.
+var configOptions = []string{"-c", "--config"}
 
 // rebase rewrites the path arguments typed in dir for a command that runs in
 // base. Everything else stays as typed, and so does a path outside the
@@ -227,6 +236,9 @@ func (s *suggestion) message() string {
 		fmt.Fprintf(&b, ", where the suite runs as %d shards", s.shards)
 	}
 	fmt.Fprintf(&b, ":\n  %s\n", s.command())
+	if s.partial {
+		fmt.Fprintf(&b, "That replaces only '%s'. Keep the rest of your command line around it.\n", s.replaced)
+	}
 	for _, note := range s.notes {
 		fmt.Fprintf(&b, "%s\n", note)
 	}

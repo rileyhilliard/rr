@@ -110,6 +110,35 @@ func TestDetectStack(t *testing.T) {
 	}
 }
 
+// Dependencies aren't synced, so Node tasks install them on the host first.
+func TestDetectStack_NodeInstall(t *testing.T) {
+	const withDeps = `{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^3"}}`
+	tests := []struct {
+		name     string
+		pkg      string
+		lockfile string
+		want     string
+	}{
+		{"npm", withDeps, "package-lock.json", "[ -f node_modules/.package-lock.json ] || npm ci"},
+		{"pnpm", withDeps, "pnpm-lock.yaml", "pnpm install --frozen-lockfile"},
+		{"no lockfile", withDeps, "", ""},
+		{"no dependencies", `{"scripts":{"test":"node --test"}}`, "package-lock.json", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "package.json"), []byte(tt.pkg), 0o644))
+			if tt.lockfile != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, tt.lockfile), []byte("{}"), 0o644))
+			}
+			s, err := DetectStack(dir)
+			require.NoError(t, err)
+			require.Len(t, s.Tasks, 1)
+			assert.Equal(t, tt.want, s.Tasks[0].Setup)
+		})
+	}
+}
+
 func TestDetectStack_Errors(t *testing.T) {
 	t.Run("malformed package.json", func(t *testing.T) {
 		dir := t.TempDir()

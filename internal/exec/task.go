@@ -22,6 +22,7 @@ type TaskResult struct {
 	ExitCode    int          // Final exit code (0 if all steps passed)
 	StepResults []StepResult // Results for each step (nil for single-command tasks)
 	FailedStep  int          // Index of first failed step (-1 if none)
+	SetupFailed bool         // The task's setup failed with ExitCode, so nothing else ran
 }
 
 // StepResult contains the result of a single step execution.
@@ -63,6 +64,7 @@ type StepHandler interface {
 // When a command runs but can't finish normally, the error comes back with
 // the result so far and whatever exit code the command reported (-1 when the
 // connection dropped).
+// The task's setup runs first, in the same directory and with the same env.
 // Extra args replace {args} placeholders in single-command tasks, or are
 // appended (shell-quoted) when the command is simple. Compound commands
 // (pipes, &&, redirections) without a placeholder reject extra args, since a
@@ -85,6 +87,9 @@ func ExecuteTask(ctx context.Context, conn *host.Connection, task *config.TaskCo
 		if err != nil {
 			return nil, err
 		}
+		if failed, err := runTaskSetup(ctx, conn, task, env, workDir, opts, stdout, stderr); failed != nil {
+			return failed, err
+		}
 		exitCode, err := executeCommand(ctx, conn, cmd, env, workDir, opts, stdout, stderr)
 		return &TaskResult{
 			ExitCode:   exitCode,
@@ -99,7 +104,23 @@ func ExecuteTask(ctx context.Context, conn *host.Connection, task *config.TaskCo
 			"Add a 'run' command or 'steps' to your task config.")
 	}
 
+	if failed, err := runTaskSetup(ctx, conn, task, env, workDir, opts, stdout, stderr); failed != nil {
+		return failed, err
+	}
 	return executeSteps(ctx, conn, task.Steps, env, workDir, opts, stdout, stderr)
+}
+
+// runTaskSetup runs the task's setup command, if it has one. It returns the
+// task's result when the setup failed, and nil when the task can go on.
+func runTaskSetup(ctx context.Context, conn *host.Connection, task *config.TaskConfig, env map[string]string, workDir string, opts *TaskExecOptions, stdout, stderr io.Writer) (*TaskResult, error) {
+	if task.Setup == "" {
+		return nil, nil
+	}
+	exitCode, err := executeCommand(ctx, conn, task.Setup, env, workDir, opts, stdout, stderr)
+	if err == nil && exitCode == 0 {
+		return nil, nil
+	}
+	return &TaskResult{ExitCode: exitCode, FailedStep: -1, SetupFailed: true}, err
 }
 
 // ApplyTaskArgs merges extra CLI args into a task's run command.

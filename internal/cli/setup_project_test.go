@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -75,12 +76,47 @@ func TestProjectSetup_ExistingConfigLeftAlone(t *testing.T) {
 	assert.Equal(t, []ProjectSetupHost{{Name: "box"}}, out.Hosts)
 	assert.Contains(t, out.NextSteps[0], "Compare")
 	assert.Contains(t, out.NextSteps, "rr doctor")
-	assert.Equal(t, "rr test", out.NextSteps[len(out.NextSteps)-2])
+	assert.Equal(t, "rr test", out.NextSteps[len(out.NextSteps)-3])
+	assert.Contains(t, out.NextSteps[len(out.NextSteps)-2], "`replaces`")
 	assert.Contains(t, out.NextSteps[len(out.NextSteps)-1], "rr hook")
 
 	data, err := os.ReadFile(filepath.Join(project, config.ConfigFileName))
 	require.NoError(t, err)
 	assert.Equal(t, existing, string(data))
+}
+
+// The last steps are only listed while they're still to do.
+func TestProjectSetup_NextStepsLeaveOutWhatIsDone(t *testing.T) {
+	const twoHosts = "version: 1\nhosts:\n  a:\n    ssh: [a.invalid]\n    dir: ~/rr/${PROJECT}\n  b:\n    ssh: [b.invalid]\n    dir: ~/rr/${PROJECT}\n"
+	project := setupProjectEnv(t, twoHosts, map[string]string{
+		"package.json":      `{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^3"}}`,
+		"package-lock.json": "{}",
+	})
+	stepsNow := func() string {
+		out, err := projectSetup()
+		require.NoError(t, err)
+		return strings.Join(out.NextSteps, "\n")
+	}
+
+	first := stepsNow()
+	assert.Contains(t, first, "`shards: 4`")
+	assert.Contains(t, first, "`replaces`")
+	assert.Contains(t, first, "`rr hook`")
+	cfg, err := config.Load(filepath.Join(project, config.ConfigFileName))
+	require.NoError(t, err)
+	assert.Equal(t, "[ -f node_modules/.package-lock.json ] || npm ci", cfg.Tasks["test"].Setup)
+	assert.Empty(t, cfg.Warnings)
+
+	require.NoError(t, os.WriteFile(filepath.Join(project, config.ConfigFileName),
+		[]byte("version: 1\ntasks:\n  test:\n    run: npx vitest run {args}\n    shards: 4\n    replaces: [vitest run]\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".claude"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".claude", "settings.json"),
+		[]byte(`{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"rr hook"}]}]}}`), 0o644))
+
+	done := stepsNow()
+	assert.NotContains(t, done, "shards:")
+	assert.NotContains(t, done, "replaces")
+	assert.NotContains(t, done, "rr hook")
 }
 
 // In a worktree nested inside the main checkout, the main checkout's

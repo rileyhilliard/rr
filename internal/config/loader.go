@@ -39,8 +39,8 @@ func Load(path string) (*Config, error) {
 				"Looks like you haven't set up shop here yet. Run 'rr init' to get started.")
 		}
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
-			"Couldn't read the config file",
-			"Something's off with your .rr.yaml. Check that it's valid YAML.")
+			"Couldn't read the config file "+path,
+			"If the cause names a line, fix the YAML on or just after it. Otherwise check that you can read the file.")
 	}
 
 	cfg, err := parseConfig(raw, path)
@@ -103,8 +103,8 @@ func LoadGlobal() (*GlobalConfig, error) {
 	raw, err := readConfigFile(path)
 	if err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
-			"Couldn't read global config",
-			"Check your ~/.rr/config.yaml for valid YAML syntax.")
+			"Couldn't read the global config "+path,
+			"If the cause names a line, fix the YAML on or just after it. Otherwise check that you can read the file.")
 	}
 
 	return parseGlobalConfig(raw, path)

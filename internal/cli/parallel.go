@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -339,6 +340,9 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 			"failed": result.Failed,
 			"hosts":  subtasksPerHost(result),
 		}
+		if summary, ok := formatters.TotalSummary(outcomes); ok {
+			details["summary"] = summary
+		}
 		if logDir != "" {
 			details["log_dir"] = logDir
 		}
@@ -450,15 +454,23 @@ func extractTaskFailures(result *parallel.Result, outcomes []formatters.Outcome,
 // form so they resolve after each worker cds into its host's project dir.
 // Skipped for --local runs, where local paths are already correct.
 func rewriteForwardArgs(resolved *config.ResolvedConfig, task *config.TaskConfig, opts *ParallelTaskOptions) {
-	if !task.ForwardArgs || len(opts.Args) == 0 || opts.Local ||
-		resolved.ProjectRoot == "" || !config.ResolveRewritePaths(resolved) {
-		return
+	if task.ForwardArgs && !opts.Local {
+		opts.Args = rewriteArgsForHosts(resolved, opts.Args)
 	}
-	rewritten, n := RewriteArgsToRelative(opts.Args, resolved.ProjectRoot)
-	if n > 0 {
-		opts.Args = rewritten
-		announcePathRewrites(n, resolved.ProjectRoot, ".")
+}
+
+// rewriteArgsForHosts returns args with local absolute paths in the project
+// made relative to it, and says so when there were any.
+func rewriteArgsForHosts(resolved *config.ResolvedConfig, args []string) []string {
+	if len(args) == 0 || resolved.ProjectRoot == "" || !config.ResolveRewritePaths(resolved) {
+		return args
 	}
+	rewritten, n := RewriteArgsToRelative(args, resolved.ProjectRoot)
+	if n == 0 {
+		return args
+	}
+	announcePathRewrites(n, resolved.ProjectRoot, ".")
+	return rewritten
 }
 
 // applySubtaskHosts settles subtask host restrictions for the run. A local
@@ -555,6 +567,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 			Index:        len(tasks),
 			Command:      cmd,
 			Env:          subtask.Env,
+			Setup:        subtask.Setup,
 			AllowedHosts: subtask.Hosts,
 			Pull:         subtask.Pull,
 			Require:      subtask.Require,
@@ -739,9 +752,18 @@ func filterHostsByTag(hosts map[string]config.Host, hostOrder []string, tag stri
 func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
 	fmt.Printf("Dry run for task: %s\n\n", taskName)
 
-	if setup != "" {
+	setups := []string{setup}
+	for i := range tasks {
+		if !slices.Contains(setups, tasks[i].Setup) {
+			setups = append(setups, tasks[i].Setup)
+		}
+	}
+	if setups = slices.DeleteFunc(setups, func(s string) bool { return s == "" }); len(setups) > 0 {
 		fmt.Println("Setup (runs once per host):")
-		fmt.Printf("  $ %s\n\n", setup)
+		for _, s := range setups {
+			fmt.Printf("  $ %s\n", s)
+		}
+		fmt.Println()
 	}
 
 	// Check if any expansion happened
@@ -762,7 +784,11 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 	fmt.Printf("Tasks to execute (%d total):\n", len(tasks))
 	for i := range tasks {
 		task := &tasks[i]
-		fmt.Printf("  %d. %s\n", i+1, task.Name)
+		fmt.Printf("  %d. %s", i+1, task.Name)
+		if len(task.AllowedHosts) > 0 {
+			fmt.Printf(" (only on: %s)", strings.Join(task.AllowedHosts, ", "))
+		}
+		fmt.Println()
 		if task.Command != "" {
 			fmt.Printf("     $ %s\n", task.Command)
 		}

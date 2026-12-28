@@ -74,6 +74,14 @@ func TestShardedTask_WhatRuns(t *testing.T) {
 		{"--local runs it whole", "suite", []string{"--local"}, []string{"suite all"}},
 		{"--repeat repeats the whole suite", "suite", []string{"--repeat", "2"}, []string{"suite all", "suite all"}},
 		{"--dry-run runs nothing", "suite", []string{"--dry-run"}, nil},
+		{"--dry-run of a filtered run runs nothing", "suite", []string{"--dry-run", "a.test"}, nil},
+		{"--repeat repeats a filtered run", "suite", []string{"--repeat", "2", "a.test"}, []string{"suite a.test", "suite a.test"}},
+		{"setup runs once before the shards", "installs", nil, []string{"installed from task", "installs", "installs"}},
+		{"setup runs before a filtered run", "installs", []string{"a"}, []string{"installed from task", "installs a"}},
+		{"setup runs before a local run", "installs", []string{"--local"}, []string{"installed from task", "installs"}},
+		{"setup runs once before the repeats", "installs", []string{"--repeat", "3"}, []string{"installed from task", "installs", "installs", "installs"}},
+		{"setup runs before a gate's whole subtask", "installs-gate", []string{"--local"}, []string{"installed from task", "installs"}},
+		{"setup runs once in a gate", "installs-gate", nil, []string{"installed from task", "installs", "installs"}},
 		{"a gate runs its shards", "gate", nil, append([]string{"lint"}, all...)},
 		{"a gate run locally keeps its suite whole", "gate", []string{"--local"}, []string{"lint", "suite all"}},
 		{"a gate forwarding a filter keeps it whole", "gate", []string{"a.test"}, []string{"lint a.test", "suite a.test"}},
@@ -92,6 +100,13 @@ func TestShardedTask_WhatRuns(t *testing.T) {
   after:
     depends: [own]
     run: echo after >> ran.log
+  installs:
+    setup: echo installed from $FROM >> ran.log
+    run: 'echo installs {args} >> ran.log; : {shard}'
+    shards: 2
+    env: {FROM: task}
+  installs-gate:
+    parallel: [installs]
 `)
 			events, err := run(tt.task, tt.args...)
 			require.NoError(t, err, events)
@@ -142,7 +157,7 @@ func TestShardedTask_RejectsFlagsTheRunCannotHonor(t *testing.T) {
 		want string
 	}{
 		{"negative shards", []string{"--shards", "-2"}, "1 or more"},
-		{"fan-out flag on a filtered run", []string{"--dry-run", "a.test"}, "add --shards N"},
+		{"fan-out flag on a filtered run", []string{"--stream", "a.test"}, "add --shards N"},
 		{"fan-out flag with --local", []string{"--fail-fast", "--local"}, "Drop --fail-fast"},
 		{"tail on a fan-out", []string{"--tail", "5"}, "add --shards 1"},
 	}
@@ -256,4 +271,101 @@ func TestShardedTask_ListedAndExplained(t *testing.T) {
 	help := createTaskCommand("unit", task).Long
 	assert.Contains(t, help, "vitest run  --shard=1/4")
 	assert.Contains(t, help, "rr unit <path or filter>")
+}
+
+// A task's setup that fails is the reason in the result, whether the task ran
+// as one command or as shards.
+func TestShardedTask_FailedSetupIsReported(t *testing.T) {
+	run, ran := shardedProject(t, "[dev]", `  broken:
+    setup: echo no registry; exit 3
+    run: echo broken {shard} {args} >> ran.log
+    shards: 2
+`)
+	events, err := run("broken", "a.test")
+	code, isExit := errors.GetExitCode(err)
+	require.True(t, isExit, "got %v", err)
+	assert.Equal(t, 3, code)
+	reason := resultEvent(t, parseEvents(t, events)).Details["error"].(map[string]interface{})
+	assert.Equal(t, "COMMAND_FAILED", reason["code"])
+	assert.Contains(t, reason["message"], "setup of task 'broken' failed with exit code 3")
+
+	events, err = run("broken")
+	require.Error(t, err)
+	failures := resultEvent(t, parseEvents(t, events)).Details["failures"].([]interface{})
+	require.Len(t, failures, 2)
+	for _, f := range failures {
+		assert.Contains(t, f.(map[string]interface{})["error"].(map[string]interface{})["message"], "no registry")
+	}
+	assert.Nil(t, ran(), "the task's command never runs")
+}
+
+func TestShardedTask_DryRunShowsWhatWouldRun(t *testing.T) {
+	task := config.TaskConfig{Run: "vitest run {args}", Setup: "npm ci", Shards: 2, Hosts: []string{"fast"}}
+	tests := []struct {
+		name string
+		run  shardedRun
+		want string
+	}{
+		{"filtered", shardedRun{args: []string{"a.test"}}, "Runs once, on one host:\n  $ npm ci\n  $ vitest run 'a.test'\n"},
+		{"local", shardedRun{local: true}, "Runs whole on this machine:\n  $ npm ci\n  $ vitest run \n"},
+		{"repeated", shardedRun{repeat: 3}, "Runs 3 times, over the available hosts:\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.run.name, tt.run.task = "unit", &task
+			out := captureStdout(t, func() { require.NoError(t, tt.run.printWholeRun()) })
+			assert.Contains(t, out, tt.want)
+		})
+	}
+
+	infos, err := shardInfos("unit", &task, 2, nil, 0)
+	require.NoError(t, err)
+	out := captureStdout(t, func() {
+		renderDryRunPlan("unit", []string{"unit"}, []string{"unit"}, infos, []string{"fast", "slow"}, nil, "", nil)
+	})
+	assert.Equal(t, 1, strings.Count(out, "$ npm ci"), out)
+	assert.Contains(t, out, "1. unit-1-of-2 (only on: fast)")
+}
+
+// The test counts of the shards add up in the result.
+func TestShardedTask_ResultAddsUpTests(t *testing.T) {
+	run, _ := shardedProject(t, "[dev]", `  jest:
+    run: 'echo "Tests:       1 failed, {shard} passed, 4 total" # jest'
+    shards: 2
+`)
+	events, err := run("jest")
+	require.NoError(t, err, events)
+	assert.Equal(t, map[string]interface{}{"passed": 3.0, "failed": 2.0, "skipped": 3.0, "errors": 0.0},
+		resultEvent(t, parseEvents(t, events)).Details["summary"])
+}
+
+// Asking to split a task that has no shards says how to give it some, not only
+// how to pass the flag on.
+func TestUnknownShardsFlag(t *testing.T) {
+	plain := config.TaskConfig{Run: "npx vitest run"}
+	group := config.TaskConfig{Parallel: []string{"unit", "lint"}}
+	forwards := config.TaskConfig{Parallel: []string{"unit"}, ForwardArgs: true}
+	tests := []struct {
+		name string
+		task config.TaskConfig
+		args []string
+		want string
+	}{
+		{"a plain task", plain, []string{"--shards", "4"}, "Set 'shards: N'"},
+		{"another flag of sharded tasks", plain, []string{"--dry-run"}, "rr unit -- --dry-run"},
+		{"a parallel task", group, []string{"--shards", "4"}, "on each subtask"},
+		{"a parallel task that forwards args", forwards, []string{"--shards=4"}, "on each subtask"},
+		{"a flag of the task's command", plain, []string{"--coverage"}, "rr parses flags before the task sees them"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := createTaskCommand("unit", tt.task)
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs(tt.args)
+			err := cmd.Execute()
+			require.Error(t, err)
+			assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
 }

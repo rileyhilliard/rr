@@ -129,7 +129,17 @@ Run with: `rr test-all`, `rr quick-check`
 
 ### Setup Phase (Once Per Host)
 
-When parallel subtasks need shared setup (dependencies, migrations, etc.), use `setup` to avoid redundant work:
+`setup` runs before a task's command, once per host. Use it for what isn't synced, such as `node_modules`:
+
+```yaml
+tasks:
+  test:
+    setup: "[ -f node_modules/.package-lock.json ] || npm ci"
+    run: npx vitest run {args}
+    shards: 6
+```
+
+It also runs before every filtered run, so it has to be quick when there's nothing to do. On a parallel task it runs before the subtasks:
 
 ```yaml
 tasks:
@@ -149,9 +159,9 @@ tasks:
 ```
 
 **How it works:**
-- Setup runs exactly once per host, after file sync but before any subtasks
-- If a host runs 3 subtasks, setup runs once (not 3 times)
-- Setup failure aborts all subtasks on that host
+- Setup runs once per host, after file sync but before any subtasks or shards. If a host runs 3 of them, setup runs once
+- Subtasks with their own `setup` run it after the parallel task's. The same `setup` and `env` on two subtasks runs once
+- When setup fails, nothing that needs it runs on that host, and the result has the reason
 - Works with both remote and local execution
 
 **Common use cases:**
@@ -226,6 +236,7 @@ For ad-hoc flake detection without config changes, use `--repeat` (on `rr run` a
 
 ```bash
 rr test --repeat 5           # Run test task 5x
+rr test --repeat 20 a.test   # Repeat a filtered run
 rr run --repeat 5 "pytest"   # Run raw command 5x
 ```
 
@@ -241,10 +252,13 @@ tasks:
   test-api:
     run: uv run pytest --splits {shards} --group {shard} {args}   # Any runner without --shard=i/N
     shards: 4
+  test-node:
+    run: node --test --test-shard={shard}/{shards} {args}
+    shards: 4
 ```
 
 - `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end. With an npm script, write `npm test -- {args}`: npm keeps options in front of the `--`, and rr refuses the task without it.
-- `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole.
+- `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole. `--dry-run` shows the commands of any of these. Only a task with `shards:` has these flags.
 - The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
 - Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
 - Shards on one host share its directory: put `{shard}` in the name of any report they write.
@@ -255,7 +269,7 @@ tasks:
 | Field | Default | Purpose |
 |-------|---------|---------|
 | `parallel` | required | List of subtask names |
-| `setup` | none | Command to run once per host before subtasks. Parallel tasks only: on any other task it never runs, and rr warns |
+| `setup` | none | Command to run once per host before subtasks. Works on `run` and `steps` tasks too |
 | `fail_fast` | `false` | Stop on first failure |
 | `timeout` | none | Per-subtask timeout |
 | `max_parallel` | unlimited | Max concurrent tasks |
@@ -373,7 +387,7 @@ The hook goes in `.claude/settings.json` (Claude Code) and `.codex/hooks.json` (
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rr hook", "timeout": 10}]}]}}
 ```
 
-Test it: `echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook` prints the rr command and exits 2. These runs aren't refused: `RR_LOCAL=1` in front, `CI` set, no hosts configured, help and list flags, snapshot updates (`-u`), `--ui`, `--debug`, `--watch`, and anything rr can't parse.
+Test it: `echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook` prints the rr command and exits 2. These runs aren't refused: `RR_LOCAL=1` in front (it covers the command and the rest of the line), a config file outside the project, `CI` set, no hosts configured, help and list flags, snapshot updates (`-u`), `--ui`, `--debug`, `--watch`, and anything rr can't parse.
 
 ## Host Restrictions
 

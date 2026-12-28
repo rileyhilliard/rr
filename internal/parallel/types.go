@@ -50,7 +50,7 @@ type Config struct {
 	OutputMode  OutputMode    // How to display output
 	SaveLogs    bool          // Write output to log files
 	LogDir      string        // Directory for log files
-	Setup       string        // Command to run once per host before subtasks
+	Setup       string        // Command to run once per host before subtasks (each task can have its own too)
 
 	// Subdir is where under its working directory every task's command runs,
 	// once setup has run. The caller has Checked it against every host's dir.
@@ -201,6 +201,10 @@ type TaskInfo struct {
 	Command string            // Command to execute
 	Env     map[string]string // Environment variables
 	WorkDir string            // Working directory on remote
+
+	// Setup is the task's own setup command. It runs with the task's Env, once
+	// per host however many tasks share both, after Config.Setup.
+	Setup string
 
 	// AllowedHosts restricts which hosts may run this task (from the
 	// subtask's `hosts:` list). Empty means any host.

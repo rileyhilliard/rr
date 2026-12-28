@@ -78,6 +78,7 @@ func Decide(in Input) Decision {
 		if home := projects.at(session); home == nil || physical(home.Root) != physical(project.Root) {
 			s.enterDir = project.Root
 		}
+		s.partial = len(reader.commands) > 1
 		return Decision{Refusal: s.message()}
 	}
 	if err := firstError(reader.err, projects.err); err != nil {

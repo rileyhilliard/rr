@@ -108,6 +108,7 @@ The `details` object on the result event can include:
 | `log_file` | Raw output log for this run |
 | `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only on failure) |
+| `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection |
 | `no_tests` | `true` when the runner reported collecting zero tests |
 | `piped_exit_code` | `true` when zero tests ran and the command has a pipe, so the exit code may come from a later stage |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |
@@ -117,7 +118,7 @@ The `details` object on the result event can include:
 | `remote_cwd` | Subdirectory (relative to the project root) the command ran in |
 | `broken_pipe` | `true` when the stdout consumer closed early (e.g. `\| head`) |
 
-Parallel tasks emit a single result event with no `host`. Its details hold `total`, `passed`, `failed`, `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, suggestion}` when rr hit an error running it, and parsed test failures or an `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
+Parallel tasks emit a single result event with no `host`. Its details hold `total`, `passed`, `failed` (all three count subtasks), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and parsed test failures or an `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
@@ -146,6 +147,8 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
   }
 }
 ```
+
+`cause`, when there is one, is what the system or tool underneath said, such as the line of a YAML error.
 
 ## Error Codes
 

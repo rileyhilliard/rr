@@ -14,16 +14,20 @@ Each of these has upgrade steps in [docs/MIGRATION.md](docs/MIGRATION.md).
 - `ps`, `locks` and `hook` are rr commands now, so a task can't have one of those names.
 - A lock directory the host can't create, write or remove is reported as `LOCK_FAILED`. It used to be `LOCK_HELD`, which now only means that another run holds the lock.
 - A sync removes more from the host than before: see "Hosts clean up after themselves" below.
+- `setup:` on a `run` or `steps` task runs now. It used to be ignored, with a warning.
 - `rr prune` takes each host's lock. A busy host is skipped and reported, and the command exits 1. The entries in its JSON have a reason, source and last sync.
 
 ### Added
 
-- `shards: N` on a task splits its test suite over your hosts, with no subtasks to write. `rr test` runs N commands on whichever hosts are free, and `rr test path/to/file` stays one command on one host. rr adds `--shard=i/N`, which Vitest, Jest, Playwright and Bun understand, and other runners can use `{shard}` and `{shards}`. `--shards N` splits any single run and `--dry-run` shows each command.
-- `rr hook` sends coding agents to rr. List the local commands a task stands in for under `replaces:`, add `rr hook` as a `PreToolUse` hook in Claude Code or Codex, and an agent that types `npx vitest run a.test.ts` is given `rr test a.test.ts` instead. `RR_LOCAL=1` in front of a command runs it locally. It lets through anything it can't read.
+- `shards: N` on a task splits its test suite over your hosts, with no subtasks to write. `rr test` runs N commands on whichever hosts are free, and `rr test path/to/file` stays one command on one host. rr adds `--shard=i/N`, which Vitest, Jest, Playwright and Bun understand, and other runners can use `{shard}` and `{shards}`. On such a task, `--shards N` splits a run with arguments too, and `--dry-run` shows the commands.
+- `rr hook` sends coding agents to rr. List the local commands a task stands in for under `replaces:`, add `rr hook` as a `PreToolUse` hook in Claude Code or Codex, and an agent that types `npx vitest run a.test.ts` is given `rr test a.test.ts` instead. `RR_LOCAL=1` in front of a command runs it and the rest of its line locally. It lets through anything it can't read.
+- `setup:` works on `run` and `steps` tasks. It runs before the task, once per host however many shards run there, so a host can install dependencies first. `rr setup` writes one for Node projects.
+- `rr <task> --repeat N` takes the task's arguments, so you can repeat one flaky test file.
 - `rr ps` (or `rr locks`) shows who holds each host, since when, and which runs are waiting, in order. It changes nothing on the hosts.
 - Hosts clean up after themselves. After a sync, rr removes the directories next to the project's own that nothing needs: ones synced from this machine whose local directory is gone, and ones no sync or `rr exec` has used for 14 days. A directory that several checkouts or machines sync to only goes once it's idle. Before, it only removed this project's deleted worktrees. `defaults.prune_idle_days` in `~/.rr/config.yaml` sets the limit, and `sync.prune_worktrees: false` keeps a project's directories. Directories are deleted in the background, so a sync doesn't wait for a large `node_modules`.
 - A parallel run shares its hosts. After each subtask, runs from other directories that are waiting for the host go first, so a short test run waits for one subtask instead of a whole suite. The run emits a `lock` `yielded` event and takes the host back after them. A host with nothing left to do is released right away.
-- The result of a parallel or sharded run has `details.hosts`, the number of subtasks each host ran.
+- The result of a parallel or sharded run has `details.hosts`, the number of subtasks each host ran, and `details.summary`, the tests of all subtasks added up. `--pretty` prints both counts.
+- JSON errors have a `cause` when the system or a tool underneath gave one, such as the line of a YAML error.
 - Playwright, `node --test` and `bun test` runs report counts, failures and `no_tests` in the result, as pytest, Jest, Vitest and `go test` runs do. They're recognized through `npm test` and `bun run test` too.
 - A run that waits for a host records its command and directory in the queue, and a host's lock records the directory of the run that holds it.
 
@@ -33,7 +37,8 @@ Each of these has upgrade steps in [docs/MIGRATION.md](docs/MIGRATION.md).
 - A subtask's `pull:` runs as soon as that subtask ends, while its host is still locked. It used to run after the whole task, when another run could already have replaced the files.
 - Parallel tasks check `require` for each subtask. A host that's missing a tool only loses the subtasks that need it.
 - When a parallel subtask moves to another host, `details.reason` can also be `lock_failed`, `lock_lost`, `sync_failed` or `missing_requirements`. These used to be reported as a connection problem or not at all.
-- `rr setup` points to `replaces` and `rr hook` as the last step, and its guide has a section on coding agents.
+- `rr setup` suggests `shards`, `replaces` and `rr hook` when the project doesn't use them yet, and its guide has a section on coding agents. It fails when the project's `.rr.yaml` is invalid.
+- A run with `--passWithNoTests` that finds no tests reports `no_tests`. The exit code doesn't change.
 
 ### Fixed
 
@@ -72,6 +77,7 @@ Monitor, logs, install:
 
 - `rr monitor` showed a host as idle once its run was older than `lock.stale`, read macOS CPU too high, and could stop refreshing a host whose connection had dropped silently. (#298)
 - `rr monitor` showed no GPU metrics on a host with several GPUs. It now combines them. (#259)
+- `no_tests` was missing when a test-name filter was quoted (`npm test -- '-t' 'typo'`) and when Vitest or Jest, run through `npm test`, found no test files.
 - `rr logs clean` and log retention could delete directories in `logs.dir` that rr hadn't created. (#303)
 - The kubectl and AWS CLI installers downloaded a program for the wrong CPU on ARM Linux and Intel Macs. (#306)
 - `rr update` failed with a permission error on Linux. On native Windows it failed after the download, and now says up front that it isn't supported. (#260, #305)

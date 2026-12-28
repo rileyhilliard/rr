@@ -34,10 +34,9 @@ type hostWorker struct {
 	hadLock  bool // whether it ever got the host's lock in this run
 
 	// What's done on the host under the lock it holds now (see release).
-	synced   bool
-	marker   string // the sync marker our sync left, "" when it couldn't be read
-	setUp    bool
-	setupErr error
+	synced bool
+	marker string // the sync marker our sync left, "" when it couldn't be read
+	setups setupResults
 }
 
 // ensureConnection establishes an SSH connection to the host if needed, and
@@ -163,7 +162,7 @@ func (w *hostWorker) markerUnchanged() bool {
 
 // forgetSync makes the next task sync and set up again.
 func (w *hostWorker) forgetSync() {
-	w.synced, w.marker, w.setUp, w.setupErr = false, "", false, nil
+	w.synced, w.marker, w.setups = false, "", setupResults{}
 }
 
 // claimHost makes sure the host is still ours to use and names task in its
@@ -303,32 +302,14 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 	return w.orchestrator.config.SyncOptions(w.hostName)
 }
 
-// ensureSetup runs the setup command once for as long as the host stays
-// locked. Later tasks get the first one's outcome, so none runs on a host
-// whose setup failed.
-func (w *hostWorker) ensureSetup(ctx context.Context) error {
-	setup := w.orchestrator.config.Setup
-	if setup == "" || w.setUp {
-		return w.setupErr
-	}
-
-	var stdout, stderr bytes.Buffer
-	exitCode, err := w.execCommand(ctx, setup, nil, w.remoteDir(), &stdout, &stderr)
-	w.setUp = true
-	w.setupErr = setupError(exitCode, err, stdout.String()+stderr.String())
-	return w.setupErr
-}
-
-// setupError describes how a setup command failed, nil when it passed.
-func setupError(exitCode int, err error, output string) error {
-	switch {
-	case err != nil:
-		return fmt.Errorf("setup command failed: %w", err)
-	case exitCode != 0:
-		return fmt.Errorf("setup command failed with exit code %d: %s", exitCode, output)
-	default:
-		return nil
-	}
+// ensureSetup runs the setup commands task needs, each once for as long as the
+// host stays locked.
+func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
+	return w.setups.ensure(w.orchestrator.config.Setup, task, func(command string, env map[string]string) error {
+		var stdout, stderr bytes.Buffer
+		exitCode, err := w.execCommand(ctx, command, env, w.remoteDir(), &stdout, &stderr)
+		return setupError(exitCode, err, stdout.String()+stderr.String())
+	})
 }
 
 // remoteDir is the project's directory on the host, empty for none.

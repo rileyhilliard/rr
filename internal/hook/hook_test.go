@@ -136,6 +136,7 @@ tasks:
 
 	assert.Equal(t, Decision{Refusal: `Run this through rr so it uses the shared test machines:
   rr test -- apps/web/src/a.test.ts -t 'adds one'
+That replaces only 'vitest run'. Keep the rest of your command line around it.
 The 'test' task replaces 'vitest run' here (.rr.yaml). To run it on this machine anyway, put RR_LOCAL=1 in front.`}, got)
 }
 
@@ -246,6 +247,8 @@ func TestDecide_LetsOtherCommandsRun(t *testing.T) {
 		{"every package", "pnpm -r vitest run"},
 		{"another project", "cd / && vitest run"},
 		{"a file outside the project", "vitest run " + filepath.Join(outside, "x.test.ts")},
+		{"a config outside the project", "vitest run --config " + filepath.Join(outside, "x.test.ts")},
+		{"a config outside the project, after =", "vitest run --config=" + filepath.Join(outside, "x.test.ts")},
 		{"an empty command", ""},
 	}
 	for _, tt := range tests {
@@ -417,6 +420,8 @@ tasks:
 		{"a task with dependencies", "in-chain a.test.ts", "rr chain", noArgs},
 		{"a sharded task with arguments", "in-suite web", "rr suite web", ""},
 		{"variables", "B=2 A=1 env C=3 in-suite web", "rr suite web", "rr doesn't pass on the variables set in front: A, B, C."},
+		{"other commands on the line", "make lint && in-suite; echo done", "rr suite",
+			"That replaces only 'in-suite'. Keep the rest of your command line around it."},
 		{"a subdirectory", "cd web && in-suite", "rr suite",
 			"It runs in the project root, not only in web. To keep to that directory, add its path."},
 		{"a subdirectory with a path", "cd web && in-suite x.test.ts", "rr suite web/x.test.ts", ""},

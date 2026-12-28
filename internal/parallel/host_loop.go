@@ -234,7 +234,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		w.leaveWithTask(ctx, task, SyncFailed, err)
 		return false
 	}
-	setupErr := w.ensureSetup(ctx)
+	setupErr := w.ensureSetup(ctx, task.TaskInfo)
 	if ctx.Err() != nil { // the task never started
 		w.orchestrator.schedule.putBack(task)
 		return false

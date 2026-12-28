@@ -697,7 +697,7 @@ tasks:
 ```
 
 - `rr test -- tests/foo.py -k bond` runs `pytest 'tests/foo.py' '-k' 'bond' -n 4 | tail -20`
-- `rr test` with no args uses the `{args:-default}` default: `pytest tests/ -n 4 | tail -20`
+- `rr test` with no args uses the `{args:-default}` default: `pytest tests/ -n 4 | tail -20`. The default ends at the first `}`, so it can't contain one
 - Args are shell-quoted before substitution
 - Without a placeholder, args are appended (quoted) to simple commands;
   compound commands (pipes, `&&`, redirections, `$()`) reject extra args
@@ -730,7 +730,7 @@ tasks:
 | `run` | string | if no steps/parallel/depends | Command to execute (simple tasks). |
 | `steps` | list | if no run/parallel | Steps for multi-step tasks. |
 | `parallel` | list | if no run/steps | Subtask names to run concurrently across hosts. |
-| `setup` | string | no | Command to run once per host before parallel subtasks. Parallel tasks only: on any other task it never runs, and rr warns. |
+| `setup` | string | no | Command to run before the task, once per host however many shards or subtasks run there. See [Setup phase](#setup-phase-once-per-host). |
 | `depends` | list | no | Task dependencies to run before this task. |
 | `hosts` | list | no | Restrict this task to specific hosts. |
 | `env` | map | no | Environment variables for this task. See [How commands are built](#how-commands-are-built). |
@@ -744,7 +744,7 @@ tasks:
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
 | `replaces` | list | no | Local commands this task stands in for, used by `rr hook`. See [Commands a task replaces](#commands-a-task-replaces). |
 
-**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`: rr refuses the combination.
+**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`: rr refuses the combination.
 
 **`--tty`** gives the command a terminal, so a `sudo` password prompt, an `apt` confirmation, or a REPL works the way it does over `ssh -t`. It's on `rr run`, `rr exec`, and non-parallel tasks, and it's for a person at an interactive shell: rr refuses it when stdin or stdout isn't a terminal, so agents and scripts should leave it off. Each command (each step, for a `steps:` task) gets the terminal only while it runs. Connecting, sync, and the summary happen as usual, and Ctrl+C reaches the remote command. A PTY merges stdout and stderr, so a `--tty` run skips the failure hints that read stderr. The run log still records the output, so `rr logs`, `--tail`, and test summaries keep working. rr refuses `--tty` with `--repeat`, on a parallel task, on a task with `depends` (unless `--skip-deps`), on a [local host](#local-host), and on Windows (use WSL). `--local` with no local host configured runs the command in your terminal directly, with no run log.
 
@@ -781,7 +781,7 @@ Run with: `rr test`
 5. If a host can't be reached, locked or synced, its subtasks go to the others.
 6. Output is captured and shown in a summary at the end. Logs are saved to `<logs.dir>/<task>-<timestamp>/` (default `~/.rr/logs`).
 
-The result's `details.hosts` counts the subtasks each host ran. If one host ran everything, look there first.
+The result's `details.hosts` counts the subtasks each host ran. If one host ran everything, look there first. `passed` and `failed` count subtasks; `details.summary` adds up the tests of the subtasks whose output rr could [parse](#test-output-parsing).
 
 Times are kept in `~/.rr/history/<project>.json` on your machine, for subtasks that passed in a run without arguments. They only affect the order. You can delete the file at any time.
 
@@ -806,7 +806,13 @@ tasks:
   test-api:
     run: uv run pytest --splits {shards} --group {shard} {args}   # pytest-split
     shards: 4
+
+  test-node:
+    run: node --test --test-shard={shard}/{shards} {args}
+    shards: 4
 ```
+
+Runners split by test file, so a suite with fewer files than shards leaves some shards empty. They're listed in `details.no_tests_tasks`.
 
 npm passes options to a script only after a `--`, so write `npm test -- {args}`. rr refuses a sharded `npm test` without it, because every shard would run the whole suite.
 
@@ -815,16 +821,28 @@ Use more shards than you have hosts, about twice as many, so that a fast host ta
 | Flag | Description |
 |------|-------------|
 | `--shards N` | Split into N shards, with or without arguments. `--shards 1` runs the suite whole on one host |
-| `--dry-run` | Show each shard's command without running anything |
+| `--dry-run` | Show the commands without running anything, for a run with arguments too |
 | `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs` | As for a parallel task. They only apply to a run that's split |
 
-The shards share the task's `hosts`, `env`, `require`, `timeout` and `pull`; `timeout` counts per shard. They're named `test-1-of-6` and so on in the results and logs. Shards on the same host run one after another in the same directory, so a file each one writes (a coverage or junit report) needs `{shard}` in its name.
+The shards share the task's `hosts`, `env`, `require`, `timeout` and `pull`; `timeout` counts per shard. A `setup` runs once per host before its first shard. They're named `test-1-of-6` and so on in the results and logs. Shards on the same host run one after another in the same directory, so a file each one writes (a coverage or junit report) needs `{shard}` in its name.
 
 A sharded task works as a subtask of a parallel task too: its shards join the other subtasks. With `--local`, or when no host can be reached and `local_fallback` applies, the suite runs whole on this machine. A task with `depends` or `steps` can't have shards.
 
 #### Setup phase (once per host)
 
-When subtasks need shared setup (dependency installation, database migrations, etc.), use `setup` to avoid redundant work:
+Installed dependencies usually aren't synced (`node_modules` and `.venv` are excluded by default), so a host needs them before the first run. `setup` on a task runs before its command:
+
+```yaml
+tasks:
+  test:
+    setup: "[ -f node_modules/.package-lock.json ] || npm ci"
+    run: npx vitest run {args}
+    shards: 6
+```
+
+It runs once per host before the shards, and once before a run with arguments, so make it quick when there's nothing to do. `npm ci` always starts over, hence the check for the file it writes last. `pnpm install --frozen-lockfile`, `bun install --frozen-lockfile` and `uv sync` return at once by themselves. When a lockfile changes, rr [deletes the old install](#lockfile-invalidations), so the setup runs again in full.
+
+A parallel task's `setup` runs before its subtasks:
 
 ```yaml
 tasks:
@@ -844,10 +862,12 @@ tasks:
 ```
 
 Setup behavior:
-- Runs exactly once per host, after file sync but before any subtasks
-- If a host runs 3 subtasks, setup runs once (not 3 times)
-- Setup failure aborts all subtasks on that host
-- Works with both remote and local execution
+- Runs once per host, after file sync but before the task's command. If a host runs 3 subtasks or shards, setup runs once (not 3 times). Subtasks with the same `setup` and `env` share one run.
+- A parallel task's `setup` runs before the ones of its subtasks.
+- A task's own `setup` gets the task's `env`. In a run that isn't split, it counts toward the task's `timeout`.
+- If it fails, nothing that needs it runs on that host. The result has the reason: `details.error` for a single run, `error` under `failures` for a parallel one.
+- Works with both remote and local execution. `rr run` and `rr exec` don't run it.
+- On a task that only has `depends`, it never runs, and rr warns.
 
 #### Subtask environment and working directory
 
@@ -1172,7 +1192,7 @@ The 'test' task replaces 'vitest run' here (.rr.yaml). To run it on this machine
 - With `in`, the task's path arguments are relative to that directory, as in the example. Without it they're relative to the project root. rr rewrites the paths the agent typed to fit.
 - Two tasks can't claim the same command in the same directory. An entry has to be a single command, so no pipes or `&&`, and it starts with the command itself: no variables and no options like `npx -y` in front.
 
-`rr hook` lets everything else through: help, version and list flags, options that need your machine (updating snapshots, `--ui`, `--debug`, `--watch`), `RR_LOCAL=1`, `CI`, a machine with no hosts configured, and any command it can't read. Setup for Claude Code and Codex is in [Coding agents](claude-code.md#send-local-test-commands-to-rr).
+`rr hook` lets everything else through: help, version and list flags, options that need your machine (updating snapshots, `--ui`, `--debug`, `--watch`), a config file outside the project, `CI`, a machine with no hosts configured, and any command it can't read. `RR_LOCAL=1` in front of a command covers it and everything after it on that line, so in `RR_LOCAL=1 npm test && npx vitest run` both run on your machine. Setup for Claude Code and Codex is in [Coding agents](claude-code.md#send-local-test-commands-to-rr).
 
 ### Reserved task names
 
@@ -1270,7 +1290,7 @@ Output is controlled by CLI flags. The old `output:` config section was never re
 | `--no-phases` | Suppress intermediate phase events (connect, sync, exec). The final result event is still emitted. |
 | `--machine`, `-m` | No-op, kept for compatibility (JSON is already the default). |
 
-The result event's `details` can include `summary` (test counts), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `log_file`, `hint`, `remote_cwd`, and `path_rewrites`.
+The result event's `details` can include `summary` (test counts), `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `log_file`, `hint`, `remote_cwd`, and `path_rewrites`.
 
 ### Test output parsing
 

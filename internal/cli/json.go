@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -74,6 +75,7 @@ type JSONEnvelope struct {
 type JSONError struct {
 	Code       string      `json:"code"`
 	Message    string      `json:"message"`
+	Cause      string      `json:"cause,omitempty"` // what the system or tool underneath said
 	Suggestion string      `json:"suggestion,omitempty"`
 	Details    interface{} `json:"details,omitempty"`
 }
@@ -154,6 +156,7 @@ func ErrorToJSON(err error) *JSONError {
 		return &JSONError{
 			Code:       mapErrorCode(rrErr.Code),
 			Message:    rrErr.Message,
+			Cause:      causeText(rrErr),
 			Suggestion: rrErr.Suggestion,
 		}
 	}
@@ -169,6 +172,26 @@ func ErrorToJSON(err error) *JSONError {
 		Code:    ErrCodeUnknown,
 		Message: err.Error(),
 	}
+}
+
+// causeText is what's underneath err, for a reader who has its message. Empty
+// when that says nothing more.
+func causeText(err *errors.Error) string {
+	if err.Cause == nil {
+		return ""
+	}
+	text := err.Cause.Error()
+	var inner *errors.Error
+	if stderrors.As(err.Cause, &inner) { // its Error() is laid out for a terminal
+		text = inner.Message
+		if deeper := causeText(inner); deeper != "" {
+			text += ": " + deeper
+		}
+	}
+	if strings.Contains(err.Message, text) {
+		return ""
+	}
+	return text
 }
 
 // internalToPublicCode maps each internal error code to its machine-readable

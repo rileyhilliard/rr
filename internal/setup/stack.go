@@ -14,6 +14,7 @@ import (
 type Task struct {
 	Name        string `json:"name"`
 	Run         string `json:"run"`
+	Setup       string `json:"setup,omitempty"` // installs what Run needs, when the host doesn't have it
 	Description string `json:"description"`
 }
 
@@ -73,16 +74,25 @@ func DetectStack(dir string) (Stack, error) {
 			s.Require = append(s.Require, pm)
 		}
 		var pkg struct {
-			Scripts map[string]string `json:"scripts"`
+			Scripts         map[string]string `json:"scripts"`
+			Dependencies    map[string]string `json:"dependencies"`
+			DevDependencies map[string]string `json:"devDependencies"`
 		}
 		if err := json.Unmarshal(data, &pkg); err != nil {
 			return Stack{}, errors.WrapWithCode(err, errors.ErrConfig,
 				"Couldn't parse package.json to look for test, build and lint scripts",
 				"Fix the JSON syntax in package.json, then run rr setup again.")
 		}
+		install := ""
+		if len(pkg.Dependencies)+len(pkg.DevDependencies) > 0 {
+			install = nodeInstall(pm, has)
+		}
 		for _, script := range []string{"test", "build", "lint"} {
 			if _, ok := pkg.Scripts[script]; ok {
 				addTask(script, pm+" run "+script, "Run the "+script+" script")
+				task := tasks[script]
+				task.Setup = install
+				tasks[script] = task
 			}
 		}
 	}
@@ -127,7 +137,7 @@ func (s *Stack) add(language, tool string) {
 
 // markerFiles are the files DetectStack looks at.
 var markerFiles = []string{
-	"go.mod", "Cargo.toml", "package.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml",
+	"go.mod", "Cargo.toml", "package.json", "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml",
 	"yarn.lock", "pyproject.toml", "requirements.txt", "requirements-dev.txt", "uv.lock", "Makefile",
 }
 
@@ -162,6 +172,23 @@ func nodePackageManager(has func(...string) bool) string {
 		return "yarn"
 	default:
 		return "npm"
+	}
+}
+
+// nodeInstall is the command that installs the locked dependencies on a host,
+// or "" without a lockfile to install from. node_modules isn't synced, so a
+// host starts without it. bun, pnpm and yarn return at once when everything is
+// there. npm ci starts over each time, so it only runs until it has finished
+// once: npm writes .package-lock.json last. When the lockfile changes, the sync
+// deletes node_modules.
+func nodeInstall(pm string, has func(...string) bool) string {
+	switch {
+	case pm != "npm":
+		return pm + " install --frozen-lockfile"
+	case has("package-lock.json"):
+		return "[ -f node_modules/.package-lock.json ] || npm ci"
+	default:
+		return ""
 	}
 }
 
