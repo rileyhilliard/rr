@@ -116,7 +116,7 @@ hosts:
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `ssh` | list | yes, unless `local` | SSH connection strings, tried in order. |
-| `dir` | string | yes, unless `local` | Working directory on remote. Supports variable expansion. |
+| `dir` | string | yes, unless `local` | Working directory on remote. Supports variable expansion. Sync deletes whatever in it isn't in the project, so `rr` won't sync to a home directory, a parent of one, or `/`. Use a directory just for the project, like `~/rr/${PROJECT}`. |
 | `local` | bool | no | Make this host the machine `rr` runs on. Can't be combined with `ssh` or `dir`. See [Local host](#local-host). |
 | `tags` | list | no | Tags for filtering with `--tag` flag. |
 | `env` | map | no | Environment variables for commands on this host. See [How commands are built](#how-commands-are-built). |
