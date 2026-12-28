@@ -90,6 +90,7 @@ const (
 	ErrCodeSSHConnectionFail = "SSH_CONNECTION_FAILED"
 	ErrCodeRsyncFailed       = "RSYNC_FAILED"
 	ErrCodeLockHeld          = "LOCK_HELD"
+	ErrCodeLockFailed        = "LOCK_FAILED"
 	ErrCodeCommandFailed     = "COMMAND_FAILED"
 	ErrCodeDependencyMissing = "DEPENDENCY_MISSING"
 	ErrCodeInterrupted       = "INTERRUPTED"
@@ -181,6 +182,7 @@ var internalToPublicCode = map[string]string{
 	errors.ErrSSH:            ErrCodeSSHConnectionFail,
 	errors.ErrSync:           ErrCodeRsyncFailed,
 	errors.ErrLock:           ErrCodeLockHeld,
+	errors.ErrLockFailed:     ErrCodeLockFailed,
 	errors.ErrExec:           ErrCodeCommandFailed,
 	errors.ErrInterrupted:    ErrCodeInterrupted,
 }

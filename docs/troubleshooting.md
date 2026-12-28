@@ -394,9 +394,9 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 
 ### "Couldn't create the lock directory"
 
-**Symptom:** The command fails at once with `LOCK_HELD` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When `lock.dir` itself is missing and can't be made, the message is `Couldn't create lock directory at <lock.dir>`.
+**Symptom:** The command fails at once with `LOCK_FAILED` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When `lock.dir` itself is missing and can't be made, the message is `Couldn't create lock directory at <lock.dir>`. When the directory can be made but not written to, it's `Couldn't write the lock info file`.
 
-No other run holds the lock, so waiting or `rr unlock` won't help. The host refused to create the directory, and the message ends with its own reason. Make `lock.dir` writable for the user rr connects as, free some disk space, or set `lock.dir` to another directory. Everyone who shares the host needs the same `lock.dir`, or their runs won't see each other's locks.
+No other run holds the lock, so waiting or `rr unlock` won't help. The host refused to create or write it, and the error includes its own reason. Make `lock.dir` writable for the user rr connects as, free some disk space, or set `lock.dir` to another directory. Everyone who shares the host needs the same `lock.dir`, or their runs won't see each other's locks.
 
 With several hosts, rr skips a host like this with a `connect` `warn` event and uses the others. It fails with this error only when no other host is left.
 

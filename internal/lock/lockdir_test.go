@@ -77,7 +77,7 @@ func TestLockDirCannotBeCreated(t *testing.T) {
 				assert.NotErrorIs(t, err, ErrLocked)
 				var rrErr *rrerrors.Error
 				require.ErrorAs(t, err, &rrErr)
-				assert.Equal(t, rrerrors.ErrLock, rrErr.Code)
+				assert.Equal(t, rrerrors.ErrLockFailed, rrErr.Code)
 				assert.Contains(t, rrErr.Message, "Couldn't create the lock directory "+LockDir(cfg)+" on dev")
 				assert.Contains(t, rrErr.Message, tt.wantStderr, "the host's own message")
 				assert.Contains(t, rrErr.Suggestion, "writable")
@@ -144,7 +144,7 @@ exit 1`)
 
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, ErrLocked)
-			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
 			assert.Contains(t, err.Error(), "No space left on device")
 			assert.NoDirExists(t, LockDir(cfg))
 		})

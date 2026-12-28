@@ -157,7 +157,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	// Create our lock info
 	info, err := NewLockInfo(command)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
+		return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 			"Couldn't create lock info",
 			"Check your hostname and user environment variables.")
 	}
@@ -169,12 +169,12 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		log.Debug("ensuring parent directory exists: %s", mkdirParentCmd)
 		_, stderr, exitCode, err := conn.Client.Exec(mkdirParentCmd)
 		if err != nil {
-			return nil, errors.WrapWithCode(err, errors.ErrLock,
+			return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 				"Couldn't create the lock directory",
 				"Check your SSH connection.")
 		}
 		if exitCode != 0 {
-			return nil, errors.New(errors.ErrLock,
+			return nil, errors.New(errors.ErrLockFailed,
 				fmt.Sprintf("Couldn't create lock directory at %s", baseDir),
 				fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
 		}
@@ -252,7 +252,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 			if err != nil {
 				// Clean up the lock dir if we can't write info
 				forceRemove(conn.Client, lockDir)
-				return nil, errors.WrapWithCode(err, errors.ErrLock,
+				return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 					"Couldn't serialize lock info",
 					"This is unexpected - please report this bug!")
 			}
@@ -261,7 +261,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 			if claimErr != nil {
 				// Clean up and report error
 				forceRemove(conn.Client, lockDir)
-				return nil, errors.New(errors.ErrLock,
+				return nil, errors.New(errors.ErrLockFailed,
 					"Couldn't write the lock info file",
 					fmt.Sprintf("Check disk space and permissions in the lock dir on that host. Error: %v", claimErr))
 			}
@@ -391,7 +391,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	// Create our lock info
 	info, err := NewLockInfo(command)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
+		return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 			"Couldn't create lock info",
 			"Check your hostname and user environment variables.")
 	}
@@ -402,12 +402,12 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		log.Debug("TryAcquire: ensuring parent directory exists: %s", mkdirParentCmd)
 		_, stderr, exitCode, err := conn.Client.Exec(mkdirParentCmd)
 		if err != nil {
-			return nil, errors.WrapWithCode(err, errors.ErrLock,
+			return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 				"Couldn't create the lock directory",
 				"Check your SSH connection.")
 		}
 		if exitCode != 0 {
-			return nil, errors.New(errors.ErrLock,
+			return nil, errors.New(errors.ErrLockFailed,
 				fmt.Sprintf("Couldn't create lock directory at %s", baseDir),
 				fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
 		}
@@ -462,7 +462,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	if err != nil {
 		// Clean up the lock dir if we can't write info
 		forceRemove(conn.Client, lockDir)
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
+		return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 			"Couldn't serialize lock info",
 			"This is unexpected - please report this bug!")
 	}
@@ -471,7 +471,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	if claimErr != nil {
 		// Clean up and report error
 		forceRemove(conn.Client, lockDir)
-		return nil, errors.New(errors.ErrLock,
+		return nil, errors.New(errors.ErrLockFailed,
 			"Couldn't write the lock info file",
 			fmt.Sprintf("Check disk space and permissions in the lock dir on that host. Error: %v", claimErr))
 	}
@@ -829,8 +829,8 @@ const (
 
 // createLockDir makes the lock directory and reports whether this run did.
 // It returns false with no error when the directory already exists, meaning
-// another run holds the lock, and an ErrLock error with the host's own
-// message when the directory can't be created.
+// another run holds the lock, and an ErrLockFailed error with the
+// host's own message when the directory can't be created.
 func createLockDir(conn *host.Connection, lockDir string, log logger.Logger) (bool, error) {
 	for attempt := 1; ; attempt++ {
 		_, stderr, mkdirCode, err := conn.Client.Exec(fmt.Sprintf("mkdir %q", lockDir))
@@ -858,7 +858,7 @@ func createLockDir(conn *host.Connection, lockDir string, log logger.Logger) (bo
 
 // lockCommandError is the error for a lock command that never ran on the host.
 func lockCommandError(cause error) error {
-	return errors.WrapWithCode(cause, errors.ErrLock,
+	return errors.WrapWithCode(cause, errors.ErrLockFailed,
 		"Lock command failed",
 		"Check your SSH connection.")
 }
@@ -870,7 +870,7 @@ func lockDirError(hostName, lockDir string, exitCode int, stderr []byte) error {
 	if reason == "" {
 		reason = fmt.Sprintf("mkdir exited %d", exitCode)
 	}
-	return errors.New(errors.ErrLock,
+	return errors.New(errors.ErrLockFailed,
 		fmt.Sprintf("Couldn't create the lock directory %s on %s: %s", lockDir, hostName, reason),
 		fmt.Sprintf("No other run holds this lock. Check that %s is writable and its disk has space, or set lock.dir to another directory.",
 			filepath.Dir(lockDir)))
@@ -920,7 +920,7 @@ func readLockInfo(client sshutil.SSHClient, infoFile string) (*LockInfo, error) 
 		return nil, err
 	}
 	if exitCode != 0 {
-		return nil, errors.New(errors.ErrLock, "lock info file not readable", "")
+		return nil, errors.New(errors.ErrLockFailed, "lock info file not readable", "")
 	}
 	return ParseLockInfo(stdout)
 }
@@ -980,12 +980,12 @@ func forceRemove(client sshutil.SSHClient, dir string) error {
 	_, stderr, exitCode, err := client.Exec(rmCmd)
 	debugf("forceRemove: exitCode=%d, stderr=%q, err=%v", exitCode, string(stderr), err)
 	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrLock,
+		return errors.WrapWithCode(err, errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
 			"Check your SSH connection.")
 	}
 	if exitCode != 0 {
-		return errors.New(errors.ErrLock,
+		return errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
 			fmt.Sprintf("Remote error: %s", string(stderr)))
 	}

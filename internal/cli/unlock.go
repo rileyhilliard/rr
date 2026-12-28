@@ -156,7 +156,7 @@ func unlockCommand(opts UnlockOptions) error {
 	}
 
 	if failCount > 0 {
-		return errors.New(errors.ErrLock,
+		return errors.New(errors.ErrLockFailed,
 			"Some hosts failed to unlock",
 			"Check the SSH connection and try again.")
 	}

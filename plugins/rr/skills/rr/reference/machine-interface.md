@@ -147,6 +147,7 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
 | `SSH_CONNECTION_FAILED` | SSH connection error | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
 | `LOCK_HELD` | Another process has lock | Run `rr unlock` |
+| `LOCK_FAILED` | The lock couldn't be taken or released, and not because another run holds it: `lock.dir` isn't writable, the disk is full, or the lock command didn't run. `message` and `suggestion` say which | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir` |
 | `COMMAND_FAILED` | Remote command failed | Check command output |
 | `DEPENDENCY_MISSING` | A required tool is missing: local or remote `rsync`, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
 | `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several; nothing ran. rr exits 130 | Don't retry on your own; the user stopped it |
@@ -216,6 +217,10 @@ rr init --non-interactive --host dev-box
      -> Message names the holder; wait if it's a live run
      -> Run: rr unlock <host>  (or rr unlock --all)
      -> Retry original command
+
+   LOCK_FAILED:
+     -> No other run holds the lock; don't wait or run rr unlock
+     -> Fix permissions or disk space on the host (message has its own error), or set lock.dir
 
    INTERRUPTED:
      -> The user stopped rr while it waited for a lock; don't retry

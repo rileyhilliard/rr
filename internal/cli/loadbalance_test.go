@@ -219,7 +219,7 @@ func waitedOnHost(t *testing.T, name, state string) hostAttempt {
 // warning. The others are still waited on, and with none left the run fails
 // for the reason the hosts gave.
 func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
-	diskFull := errors.New(errors.ErrLock, "Couldn't create the lock directory on zero: No space left on device", "Free some space.")
+	diskFull := errors.New(errors.ErrLockFailed, "Couldn't create the lock directory on zero: No space left on device", "Free some space.")
 	tests := []struct {
 		name        string
 		states      []string // of hosts "one", "two"
@@ -247,7 +247,7 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 		{
 			name:        "no host left",
 			states:      []string{"full disk", "full disk"},
-			wantCode:    errors.ErrLock,
+			wantCode:    errors.ErrLockFailed,
 			wantErr:     "No space left on device",
 			notInErr:    "connections lost",
 			wantSkipped: []string{"one", "two"},
@@ -255,7 +255,7 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 		{
 			name:        "the other host disconnects",
 			states:      []string{"disconnected", "full disk"},
-			wantCode:    errors.ErrLock,
+			wantCode:    errors.ErrLockFailed,
 			wantErr:     "on two: mkdir: No space left on device",
 			wantSkipped: []string{"one", "two"},
 		},
@@ -270,7 +270,7 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 			name:        "every host waited on disconnects, one failed before the wait",
 			states:      []string{"disconnected", "disconnected"},
 			firstPass:   []hostAttempt{{hostName: "zero", lockErr: diskFull}},
-			wantCode:    errors.ErrLock,
+			wantCode:    errors.ErrLockFailed,
 			wantErr:     "on zero: No space left on device",
 			wantSkipped: []string{"one", "two"},
 		},
@@ -377,6 +377,47 @@ func TestFindAvailableHost_SkipsHostThatCannotBeLocked(t *testing.T) {
 			require.Len(t, warned, 1)
 			assert.Equal(t, "one", warned[0].Host)
 			assert.Contains(t, warned[0].Details["message"], "No space left on device")
+		})
+	}
+}
+
+// The public code tells an agent whether waiting can help. LOCK_FAILED means
+// no other run holds the lock, on the only host or on every host in the pool;
+// LOCK_HELD means one does.
+func TestRun_LockErrorCodes(t *testing.T) {
+	lockDirBlocked := func(t *testing.T, cfg config.LockConfig) {
+		// A file where the lock directory goes, so mkdir fails even for root.
+		require.NoError(t, os.MkdirAll(cfg.Dir, 0o755))
+		require.NoError(t, os.WriteFile(lock.LockDir(cfg), nil, 0o644))
+	}
+	tests := []struct {
+		name     string
+		hosts    string
+		setup    func(t *testing.T, cfg config.LockConfig)
+		wantCode string
+	}{
+		{"one host, lock dir can't be created", "[dev]", lockDirBlocked, "LOCK_FAILED"},
+		{"several hosts, none left", "[box, dev]", lockDirBlocked, "LOCK_FAILED"},
+		{"one host, held", "[dev]", holdMachineLock, "LOCK_HELD"},
+		{"several hosts, held", "[box, dev]", holdMachineLock, "LOCK_HELD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			projectDir, lockCfg := writeMachineLockConfigs(t, tt.hosts)
+			t.Chdir(projectDir)
+			tt.setup(t, lockCfg)
+
+			marker := filepath.Join(projectDir, "ran")
+			_, _, err := runQuietly(t, RunOptions{Command: "touch " + marker})
+			require.Error(t, err)
+			envelope := captureStderr(t, func() { reportCommandError(err) })
+
+			var got JSONEnvelope
+			require.NoError(t, json.Unmarshal([]byte(envelope), &got), envelope)
+			require.NotNil(t, got.Error)
+			assert.Equal(t, tt.wantCode, got.Error.Code, envelope)
+			assert.NoFileExists(t, marker)
 		})
 	}
 }

@@ -44,7 +44,7 @@ func ValidateConnectionForSync(conn *Connection) error {
 // Returns a lock-specific error message.
 func ValidateConnectionForLock(conn *Connection) error {
 	if conn == nil || conn.Client == nil {
-		return errors.New(errors.ErrLock,
+		return errors.New(errors.ErrLockFailed,
 			"Can't grab the lock without a connection",
 			"Connect to the remote host first.")
 	}

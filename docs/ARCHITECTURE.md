@@ -1134,7 +1134,9 @@ stateDiagram-v2
     RemoveLock --> CheckDeadHolder: Lock removed (warning emitted)
 
     CreateLock --> LockAcquired: mkdir succeeds
-    CreateLock --> Wait: mkdir fails (held)
+    CreateLock --> Wait: mkdir fails, lock dir exists (held)
+    CreateLock --> CreateLock: mkdir fails, no lock dir (just released), up to 3 tries
+    CreateLock --> Failed: still no lock dir, or info.json can't be written
 
     Wait --> CheckDeadHolder: 2s elapsed
     Wait --> Timeout: lock.timeout exceeded
@@ -1145,10 +1147,14 @@ stateDiagram-v2
     Heartbeat --> [*]: Release() stops heartbeat, rm -rf lock dir
     Timeout --> [*]: Error names the holder and suggests rr unlock
     Interrupted --> [*]: ErrInterrupted, nothing ran
+    Failed --> [*]: ErrLockFailed with the host's own message
 
     style LockAcquired fill:#dcfce7,stroke:#10b981,stroke-width:2px
     style Timeout fill:#fee2e2,stroke:#ef4444,stroke-width:2px
+    style Failed fill:#fee2e2,stroke:#ef4444,stroke-width:2px
 ```
+
+A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. Any other failure to take or manage the lock is `ErrLockFailed` (`LOCK_FAILED`), where neither does.
 
 **Lock file structure:**
 
