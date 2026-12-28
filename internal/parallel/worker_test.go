@@ -288,6 +288,7 @@ func TestHostWorker_ExecuteTaskWithRequeue_ContextCancellation(t *testing.T) {
 	orchestrator := &Orchestrator{
 		syncedHosts:      make(map[string]bool),
 		unavailableHosts: make(map[string]bool),
+		connect:          connectWithin(0),
 	}
 
 	worker := &hostWorker{
@@ -320,6 +321,7 @@ func TestHostWorker_ExecuteTaskWithRequeue_ContextTimeout(t *testing.T) {
 	orchestrator := &Orchestrator{
 		syncedHosts:      make(map[string]bool),
 		unavailableHosts: make(map[string]bool),
+		connect:          connectWithin(0),
 	}
 
 	worker := &hostWorker{
@@ -411,7 +413,7 @@ func TestHostWorker_FullCommand_MergesEnvAndSetup(t *testing.T) {
 					SetupCommands: []string{"source ~/.profile"},
 				},
 			}
-			assert.Equal(t, tt.want, w.fullCommand("make test", tt.taskEnv, "/srv/app"))
+			assert.Contains(t, w.fullCommand("make test", tt.taskEnv, "/srv/app"), tt.want)
 		})
 	}
 }

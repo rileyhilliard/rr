@@ -390,6 +390,19 @@ func TestOutputManager_TaskRequeued_QuietMode(t *testing.T) {
 	assert.Contains(t, output, "unavailable")
 }
 
+func TestOutputManager_WarnShowsInEveryPrettyMode(t *testing.T) {
+	for _, mode := range []OutputMode{OutputProgress, OutputStream, OutputVerbose, OutputQuiet} {
+		t.Run(string(mode), func(t *testing.T) {
+			var buf bytes.Buffer
+			mgr := NewOutputManager(mode, true)
+			mgr.SetWriter(&buf)
+			mgr.Warn("m1 is locked")
+			mgr.Close() // stops the live display, so buf is safe to read
+			assert.Contains(t, buf.String(), "m1 is locked\n")
+		})
+	}
+}
+
 // TestOutputManager_NoneModePrintsNothing - structured mode's stdout carries
 // only the subtasks' output, so even a requeue warning stays off it.
 func TestOutputManager_NoneModePrintsNothing(t *testing.T) {
@@ -401,6 +414,7 @@ func TestOutputManager_NoneModePrintsNothing(t *testing.T) {
 	mgr.TaskExecuting("test-task", 0)
 	mgr.TaskOutput("test-task", 0, []byte("line"), false)
 	mgr.TaskRequeued("test-task", 0, "bad-host")
+	mgr.Warn("bad-host is locked")
 	mgr.TaskCompleted(TaskResult{TaskName: "test-task", Host: "good-host"})
 
 	assert.Empty(t, buf.String())

@@ -80,21 +80,13 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 0, nil
 	}
 
-	// Structured mode prints no human progress: stdout carries only the
-	// subtasks' output, and progress goes out as events on stderr. An explicit
-	// stream or verbose mode still prints task output.
-	outputMode := determineOutputMode(opts, task)
-	if !PrettyMode() && (outputMode == parallel.OutputProgress || outputMode == parallel.OutputQuiet) {
-		outputMode = parallel.OutputNone
-	}
-
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
 		MaxParallel: task.MaxParallel,
 		FailFast:    task.FailFast,
-		OutputMode:  outputMode,
+		OutputMode:  determineOutputMode(opts, task),
 		SaveLogs:    !opts.NoLogs,
 		Setup:       task.Setup,
 		SyncOptions: syncNotices.optionsFor,
@@ -149,32 +141,12 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	// Create orchestrator with host priority order preserved
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
-	// Create context with signal handling for graceful cancellation
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Handle SIGINT/SIGTERM to cancel running tasks
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		cancel()
-	}()
-
-	// Execute
-	result, err := orchestrator.Run(ctx)
-	syncNotices.flush()
+	result, stopped, err := executeParallel(orchestrator, syncNotices, logWriter, opts.TaskName)
 	if err != nil {
-		return 1, err
-	}
-	if stopErr := interruptedBeforeRunning(ctx, result); stopErr != nil {
-		if logWriter != nil {
-			writeTaskLogs(logWriter, result, opts.TaskName)
-		}
-		return 130, stopErr
+		return errorExitCode(err), err
 	}
 
-	if sharded && ctx.Err() == nil && noHostReached(result) {
+	if sharded && !stopped && noHostReached(result) {
 		if logWriter != nil {
 			writeTaskLogs(logWriter, result, opts.TaskName)
 		}
@@ -183,11 +155,40 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 	// Pull every subtask's files, pass or fail: a failed shard's junit and
 	// coverage files are what you need to debug it. Skipped on Ctrl+C.
-	if ctx.Err() == nil {
+	if !stopped {
 		pullSubtaskFiles(tasks, result, hosts, resolved.ProjectRoot, rrsync.Pull)
 	}
 
 	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
+}
+
+// executeParallel runs the orchestrator until it finishes or Ctrl+C or SIGTERM
+// stops it, which stopped reports. When it was stopped before any subtask
+// started, it saves the logs and returns the INTERRUPTED error.
+func executeParallel(orchestrator *parallel.Orchestrator, syncNotices *parallelSyncNotices, logWriter *logs.LogWriter, taskName string) (result *parallel.Result, stopped bool, err error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigChan
+		cancel()
+	}()
+
+	result, err = orchestrator.Run(ctx)
+	syncNotices.flush()
+	if err != nil {
+		return nil, false, err
+	}
+	stopped = ctx.Err() != nil
+	if stopErr := interruptedBeforeRunning(ctx, result); stopErr != nil {
+		if logWriter != nil {
+			writeTaskLogs(logWriter, result, taskName)
+		}
+		return result, stopped, stopErr
+	}
+	return result, stopped, nil
 }
 
 // parallelHosts returns the hosts the run may use, in config priority order
@@ -242,27 +243,32 @@ func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *Para
 	return task, names, infos, nil
 }
 
-// setParallelEventHooks makes workers report re-queues, lock waits and lock
-// warnings the way a single run does. Re-queues and lock waits are events
-// in structured mode only: pretty mode shows a re-queued or waiting subtask
-// in the live display, which has no line for the holder. lockTimeout is how
-// long a worker waits for a host's lock.
+// setParallelEventHooks makes structured mode report re-queues, lock waits and
+// lock warnings as events, the way a single run does, and turns off human
+// progress: stdout then carries only the subtasks' output. An explicit stream
+// or verbose mode still prints task output. Pretty mode needs no hooks, since
+// the output manager prints these as warning lines above its live display.
+// lockTimeout is how long a worker waits for a host's lock.
 func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
-	if !PrettyMode() {
-		cfg.OnRequeue = requeuedEvent
-		cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
-			lockWaitingEvent(hostName, holder, lockTimeout)
-		}
+	if PrettyMode() {
+		return
+	}
+	if cfg.OutputMode == parallel.OutputProgress || cfg.OutputMode == parallel.OutputQuiet {
+		cfg.OutputMode = parallel.OutputNone
+	}
+	cfg.OnRequeue = requeuedEvent
+	cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
+		lockWaitingEvent(hostName, holder, lockTimeout)
 	}
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
 }
 
-// interruptedBeforeRunning returns the lock wait's INTERRUPTED error when
-// the user stopped the run (ctx cancelled) while every subtask was still
-// waiting for its host's lock, so none ran: the run then fails the way a
-// single run's interrupted wait does, exit 130, rather than as failed
-// subtasks an agent would retry. It returns nil when any subtask ended
-// another way (ran, failed to connect), and the result is reported as usual.
+// interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
+// the run (ctx cancelled) before any subtask started, usually while every host
+// was locked: the run then fails the way a single run's interrupted lock wait
+// does, exit 130, rather than as failed subtasks an agent would retry. It
+// returns nil when any subtask ended another way (ran, failed to connect), and
+// the result is reported as usual.
 func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) error {
 	if ctx.Err() == nil || len(result.TaskResults) == 0 {
 		return nil
@@ -525,7 +531,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 // requeuedEvent reports a subtask moved off a host that became unavailable;
 // the host is dropped for the rest of the run. The reason is connection_lost
 // when the host's connection died mid-run, connect_failed when the host was
-// never reached.
+// never reached. taskName is empty when that host left no subtask to move.
 func requeuedEvent(taskName, hostName string, cause error) {
 	reason := "connect_failed"
 	if sshutil.IsConnectionLost(cause) {
@@ -533,9 +539,9 @@ func requeuedEvent(taskName, hostName string, cause error) {
 	} else if errors.IsCode(cause, errors.ErrDependency) {
 		reason = "missing_requirements"
 	}
-	details := map[string]interface{}{
-		"reason": reason,
-		"task":   taskName,
+	details := map[string]interface{}{"reason": reason}
+	if taskName != "" {
+		details["task"] = taskName
 	}
 	if cause != nil {
 		details["error"] = ErrorToJSON(cause)

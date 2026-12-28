@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -788,4 +789,67 @@ hosts:
 	events := parseEvents(t, stderr)
 	assert.Len(t, eventsWith(events, "connect", "started"), 1)
 	assert.Len(t, eventsWith(events, "connect", "failed"), 1)
+}
+
+// TestLocalWorkDir checks which local directory rr sync sends: the project
+// root from any subdirectory, unless an explicit working directory is given.
+func TestLocalWorkDir(t *testing.T) {
+	root := inProject(t, "version: 1\n")
+	sub := filepath.Join(root, "docs")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	override := t.TempDir()
+
+	resolveFrom := func(t *testing.T, dir string) *config.ResolvedConfig {
+		t.Helper()
+		t.Chdir(dir)
+		resolved, err := config.LoadResolved("")
+		require.NoError(t, err)
+		return resolved
+	}
+	sameDir := func(t *testing.T, want, got string) {
+		t.Helper()
+		wantReal, err := filepath.EvalSymlinks(want)
+		require.NoError(t, err)
+		gotReal, err := filepath.EvalSymlinks(got)
+		require.NoError(t, err)
+		assert.Equal(t, wantReal, gotReal)
+	}
+
+	t.Run("from a subdirectory it sends the project root", func(t *testing.T) {
+		got, err := localWorkDir(resolveFrom(t, sub), "")
+		require.NoError(t, err)
+		sameDir(t, root, got)
+	})
+
+	t.Run("an explicit working dir wins over the project root", func(t *testing.T) {
+		got, err := localWorkDir(resolveFrom(t, sub), override)
+		require.NoError(t, err)
+		assert.Equal(t, override, got)
+	})
+
+	t.Run("without a project config it keeps the current directory", func(t *testing.T) {
+		bare := t.TempDir()
+		t.Chdir(bare)
+		got, err := localWorkDir(&config.ResolvedConfig{}, "")
+		require.NoError(t, err)
+		sameDir(t, bare, got)
+	})
+}
+
+// TestLocalWorkDir_RelativeConfigPath checks an explicit relative --config
+// still yields an absolute project root, so the source marker never records ".".
+func TestLocalWorkDir_RelativeConfigPath(t *testing.T) {
+	root := inProject(t, "version: 1\n")
+	resolved, err := config.LoadResolved(".rr.yaml")
+	require.NoError(t, err)
+
+	got, err := localWorkDir(resolved, "")
+	require.NoError(t, err)
+
+	assert.True(t, filepath.IsAbs(got), "got %q", got)
+	wantReal, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	gotReal, err := filepath.EvalSymlinks(got)
+	require.NoError(t, err)
+	assert.Equal(t, wantReal, gotReal)
 }

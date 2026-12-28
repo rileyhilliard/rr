@@ -122,7 +122,7 @@ func (m *OutputManager) InitTasks(tasks []TaskInfo) {
 }
 
 // TaskSyncing is called when a worker picks up a task and begins syncing.
-// The task is assigned to a host but not yet executing (connecting, syncing, waiting for lock).
+// The task is assigned to a host but not yet executing (syncing, running setup).
 func (m *OutputManager) TaskSyncing(taskName string, taskIndex int, host string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -246,6 +246,24 @@ func (m *OutputManager) TaskRequeued(taskName string, taskIndex int, unavailable
 			ui.SymbolWarning, unavailableHost, taskName)
 	case OutputNone:
 		// Structured mode: the caller reports the re-queue as an event.
+	}
+}
+
+// Warn prints a warning line that isn't about one task, such as a host that's
+// locked. Like a re-queue warning it shows in every mode but none, where the
+// caller reports it as an event.
+func (m *OutputManager) Warn(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	switch m.mode {
+	case OutputProgress:
+		if m.progress != nil {
+			m.progress.Warn(msg)
+		}
+	case OutputStream, OutputVerbose, OutputQuiet:
+		fmt.Fprintf(m.w, "%s %s\n", ui.SymbolWarning, msg)
+	case OutputNone:
 	}
 }
 

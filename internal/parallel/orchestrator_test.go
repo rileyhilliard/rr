@@ -723,7 +723,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 		markUnavailable   []string
 		checkHost         string
 		expectUnavailable bool
-		expectAllDown     bool
 	}{
 		{
 			name:              "no hosts marked unavailable",
@@ -731,7 +730,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 			markUnavailable:   []string{},
 			checkHost:         "host1",
 			expectUnavailable: false,
-			expectAllDown:     false,
 		},
 		{
 			name:              "one host marked unavailable",
@@ -739,7 +737,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 			markUnavailable:   []string{"host1"},
 			checkHost:         "host1",
 			expectUnavailable: true,
-			expectAllDown:     false,
 		},
 		{
 			name:              "check available host when one is down",
@@ -747,7 +744,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 			markUnavailable:   []string{"host1"},
 			checkHost:         "host2",
 			expectUnavailable: false,
-			expectAllDown:     false,
 		},
 		{
 			name:              "all hosts marked unavailable",
@@ -755,7 +751,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 			markUnavailable:   []string{"host1", "host2"},
 			checkHost:         "host1",
 			expectUnavailable: true,
-			expectAllDown:     true,
 		},
 		{
 			name:              "single host marked unavailable",
@@ -763,7 +758,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 			markUnavailable:   []string{"only-host"},
 			checkHost:         "only-host",
 			expectUnavailable: true,
-			expectAllDown:     true,
 		},
 	}
 
@@ -782,10 +776,6 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 			// Check individual host
 			assert.Equal(t, tt.expectUnavailable, orch.isHostUnavailable(tt.checkHost),
 				"isHostUnavailable(%s)", tt.checkHost)
-
-			// Check if all hosts are down
-			assert.Equal(t, tt.expectAllDown, orch.allHostsUnavailable(),
-				"allHostsUnavailable()")
 		})
 	}
 }
@@ -793,10 +783,10 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 // TestOrchestrator_RemotePath_CompletesWithoutDeadlock is a regression test for
 // issue #177: the orchestrator would deadlock when all tasks completed because
 // the dispatcher blocked on requeueChan while workers blocked on taskQueue.
-// The fix added an allDone signal channel that breaks this circular dependency.
+// The run's context now ends once every task has a result, which stops both.
 //
 // Uses unreachable hosts to exercise the full remote code path (dispatcher,
-// workers, requeue channel, result channel, allDone signal) without needing SSH.
+// workers, requeue channel, result channel) without needing SSH.
 func TestOrchestrator_RemotePath_CompletesWithoutDeadlock(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -899,7 +889,6 @@ func TestOrchestrator_UnavailableHostConcurrency(t *testing.T) {
 		go func(h string) {
 			defer wg.Done()
 			_ = orch.isHostUnavailable(h)
-			_ = orch.allHostsUnavailable()
 		}(hostName)
 	}
 

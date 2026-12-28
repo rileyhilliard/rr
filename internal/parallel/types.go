@@ -61,11 +61,13 @@ type Config struct {
 	// because its host became unavailable, with the reason
 	// (sshutil.IsConnectionLost when the host's connection died after the
 	// worker connected), so the CLI can report it as a structured event.
+	// taskName is empty when a host was never reached and no task was queued.
 	OnRequeue func(taskName, hostName string, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
-	// dead-holder lock was stolen) so the CLI can report them. The lock
-	// package doesn't print them itself.
+	// dead-holder lock was stolen, or the host dropped out of the run because
+	// it didn't get its lock) so the CLI can report them as
+	// events. The output manager shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
 	// OnLockWait, if set, is called once per host when its worker finds the
@@ -134,7 +136,7 @@ type TaskStatus int
 
 const (
 	TaskPending TaskStatus = iota
-	TaskSyncing            // Assigned to host, connecting/syncing/waiting for lock
+	TaskSyncing            // Assigned to host, syncing or running setup
 	TaskRunning            // Actually executing the command
 	TaskPassed
 	TaskFailed

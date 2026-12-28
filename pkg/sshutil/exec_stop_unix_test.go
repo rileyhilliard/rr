@@ -54,8 +54,8 @@ func startExecServer(t *testing.T) *Client {
 
 // A command whose deadline passes leaves nothing running on the host, even
 // when it ignores SIGINT or left a process in the background, which a shell
-// starts with SIGINT ignored. A cancel (Ctrl+C) only interrupts it, so its
-// cleanup can finish.
+// starts with SIGINT ignored. A cancel (Ctrl+C) only interrupts the command,
+// so its cleanup can finish, but clears what it left behind if it exits in time.
 func TestExecStreamContext_StopsCommand(t *testing.T) {
 	old := interruptGrace
 	interruptGrace = 500 * time.Millisecond
@@ -72,6 +72,9 @@ func TestExecStreamContext_StopsCommand(t *testing.T) {
 		{name: "deadline, detached background process", command: `sleep 60 >/dev/null 2>&1 & echo $!; wait`},
 		{name: "deadline, background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo \$!; wait"`},
 		{name: "cancel, ignores SIGINT", command: `trap "" INT; echo $$; sleep 60`, cancel: true, running: true},
+		{name: "cancel, background process holding the output", command: `sleep 60 & echo $!; wait`, cancel: true},
+		{name: "cancel, detached background process", command: `sleep 60 >/dev/null 2>&1 & echo $!; wait`, cancel: true},
+		{name: "cancel, background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo \$!; wait"`, cancel: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
