@@ -6,10 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 )
@@ -28,6 +30,14 @@ type SourceMarker struct {
 	Head       string    `json:"head,omitempty"`
 	Worktree   string    `json:"worktree,omitempty"`
 	SyncedAt   time.Time `json:"synced_at"`
+	// RemoteDir is the name of the remote directory this sync wrote to. A copy
+	// or a rename made on the host carries the marker along, but not the name.
+	// Empty means an older rr wrote the marker.
+	RemoteDir string `json:"remote_dir,omitempty"`
+	// AutoPrune is the project's sync.prune_worktrees at the time of the sync:
+	// whether rr may remove this directory once nothing needs it. Nil means an
+	// rr from before the field wrote the marker, so the choice isn't known.
+	AutoPrune *bool `json:"auto_prune,omitempty"`
 }
 
 // SyncWarning is a non-fatal condition surfaced during sync.
@@ -41,7 +51,7 @@ type SyncWarning struct {
 type SyncOptions struct {
 	// DryRun previews the sync without changing the remote tree: rsync runs
 	// with --dry-run, stale directories are reported through Invalidated but
-	// not deleted, and the provenance marker and worktree pruning are
+	// not deleted, and the provenance marker and the prune pass are
 	// skipped. The remote sync dir is still created if missing, since rsync
 	// needs it to exist.
 	DryRun bool
@@ -61,12 +71,13 @@ type SyncOptions struct {
 type machine struct {
 	Hostname string
 	ID       string // util.MachineID(); "" when the platform has none
+	OS       string // runtime.GOOS
 }
 
 // localMachine describes the machine running rr.
 func localMachine() machine {
 	hostname, _ := os.Hostname()
-	return machine{Hostname: hostname, ID: util.MachineID()}
+	return machine{Hostname: hostname, ID: util.MachineID(), OS: runtime.GOOS}
 }
 
 // syncedBy reports whether the marker was written from machine m. The
@@ -78,6 +89,18 @@ func (s SourceMarker) syncedBy(m machine) bool {
 		return s.MachineID == m.ID
 	}
 	return s.Hostname == m.Hostname
+}
+
+// provablySyncedBy is the stricter form of syncedBy for deciding to delete
+// something because of what this machine's disk looks like. Both machine IDs
+// have to be known and equal. Containers can share the ID of their host or
+// image, so the hostname has to match too, except on macOS: there the hostname
+// changes with the network and the ID belongs to the hardware.
+func (s SourceMarker) provablySyncedBy(m machine) bool {
+	if s.MachineID == "" || s.MachineID != m.ID {
+		return false
+	}
+	return m.OS == "darwin" || (s.Hostname != "" && s.Hostname == m.Hostname)
 }
 
 // markerRemotePath returns the remote path of the provenance marker.
@@ -135,14 +158,41 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 	})
 }
 
-// writeSourceMarker records this sync's provenance on the remote.
+// MarkerStamp returns the raw text of the remote directory's provenance
+// marker, or "" when there is none. Every sync writes a different one, so two
+// equal stamps mean nobody synced to the directory in between.
+//
+// It returns an ErrSync error when the marker exists but can't be read, and
+// when the host can't be asked. A connection that runs in place has no marker.
+func MarkerStamp(conn *host.Connection) (string, error) {
+	if conn == nil || conn.InPlace() || conn.Client == nil {
+		return "", nil
+	}
+	marker := markerRemotePath(conn)
+	msg := "Couldn't read the sync marker " + marker
+	quoted := util.ShellQuotePreserveTilde(marker)
+	stdout, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("if [ -e %s ]; then cat %s; fi", quoted, quoted))
+	if err != nil {
+		return "", errors.WrapWithCode(err, errors.ErrSync, msg, "Check the SSH connection to the host.")
+	}
+	if exitCode != 0 {
+		return "", errors.New(errors.ErrSync, msg,
+			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+	}
+	return string(stdout), nil
+}
+
+// writeSourceMarker records this sync's provenance on the remote. autoPrune is
+// the project's sync.prune_worktrees setting.
 // Best-effort: failures never fail the sync.
-func writeSourceMarker(conn *host.Connection, localDir string) {
+func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool) {
 	if conn == nil || conn.Client == nil {
 		return
 	}
 
 	marker := buildSourceMarker(localDir)
+	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
+	marker.AutoPrune = &autoPrune
 	data, err := json.Marshal(marker)
 	if err != nil {
 		return

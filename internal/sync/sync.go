@@ -73,7 +73,7 @@ func Sync(conn *host.Connection, localDir string, cfg config.SyncConfig, progres
 // for provenance mismatches).
 //
 // Steps, in order: lockfile invalidation (cfg.Invalidations), rsync, the
-// provenance marker, then worktree pruning. Notices from each step go through
+// provenance marker, then a prune pass (see Prune). Notices from each step go through
 // the callbacks on opts; see SyncOptions for the nil defaults and for what
 // DryRun skips.
 func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer, opts *SyncOptions) error {
@@ -167,21 +167,28 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	}
 
 	// Record where this sync came from (best-effort)
-	writeSourceMarker(conn, localDir)
+	writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled())
 
-	// Remove per-worktree remote copies whose worktree is gone (best-effort:
-	// a prune failure never fails the sync that just succeeded).
 	if cfg.PruneWorktreesEnabled() {
-		if _, err := PruneStaleWorktrees(conn, localDir, PruneOptions{Pruned: opts.Pruned}); err != nil && opts.Warn != nil {
-			opts.Warn(SyncWarning{
-				Code:    "prune_failed",
-				Message: fmt.Sprintf("couldn't prune stale worktree directories on %s: %v", conn.Name, err),
-				Details: map[string]interface{}{"code": "prune_failed", "error": err.Error()},
-			})
-		}
+		pruneAfterSync(conn, localDir, opts)
 	}
 
 	return nil
+}
+
+// pruneAfterSync removes the directories on the host that nothing needs any
+// more. A failure is a prune_failed warning: it never fails the sync that just
+// succeeded.
+func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) {
+	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, Pruned: opts.Pruned})
+	if err == nil || opts.Warn == nil {
+		return
+	}
+	opts.Warn(SyncWarning{
+		Code:    "prune_failed",
+		Message: fmt.Sprintf("couldn't clean up old synced directories on %s: %v", conn.Name, err),
+		Details: map[string]interface{}{"code": "prune_failed", "error": err.Error()},
+	})
 }
 
 // BuildArgs constructs the rsync command arguments.

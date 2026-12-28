@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
@@ -44,7 +45,7 @@ func TestWriteSourceMarker(t *testing.T) {
 	conn := markerTestConn(mock)
 	localDir := t.TempDir()
 
-	writeSourceMarker(conn, localDir)
+	writeSourceMarker(conn, localDir, true)
 
 	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
 	require.NoError(t, err)
@@ -58,10 +59,86 @@ func TestWriteSourceMarker(t *testing.T) {
 	assert.False(t, marker.SyncedAt.IsZero())
 }
 
+// Another project's prune pass goes by these. "Off" has to be written out: left
+// unset, it would read as an older rr's marker.
+func TestWriteSourceMarker_RecordsWhatPruningNeeds(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		mock := sshtesting.NewMockClient("test-host")
+		writeSourceMarker(markerTestConn(mock), t.TempDir(), allowed)
+
+		data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(data, &fields))
+		assert.Equal(t, allowed, fields["auto_prune"])
+		assert.Equal(t, "myapp", fields["remote_dir"])
+	}
+}
+
+func TestMarkerStamp(t *testing.T) {
+	t.Run("changes with every sync and only then", func(t *testing.T) {
+		conn := shellHostConn(t, "sh", "myapp")
+		stamp := func() string {
+			t.Helper()
+			text, err := MarkerStamp(conn)
+			require.NoError(t, err)
+			return text
+		}
+		assert.Empty(t, stamp(), "nothing synced yet")
+
+		localDir := t.TempDir()
+		writeSourceMarker(conn, localDir, true)
+		first := stamp()
+		assert.Contains(t, first, localDir)
+		assert.Equal(t, first, stamp())
+
+		writeSourceMarker(conn, localDir, true)
+		assert.NotEqual(t, first, stamp())
+	})
+
+	t.Run("a marker that can't be read is an error, not a missing one", func(t *testing.T) {
+		conn := shellHostConn(t, "sh", "myapp")
+		require.NoError(t, os.Mkdir(filepath.Join(conn.Host.Dir, sourceMarkerFile), 0o755))
+		stamp, err := MarkerStamp(conn)
+		assert.Empty(t, stamp)
+		assert.True(t, errors.IsCode(err, errors.ErrSync), "got %v", err)
+	})
+
+	t.Run("a connection that runs in place has none", func(t *testing.T) {
+		stamp, err := MarkerStamp(&host.Connection{IsLocal: true})
+		require.NoError(t, err)
+		assert.Empty(t, stamp)
+	})
+}
+
+func TestProvablySyncedBy(t *testing.T) {
+	mac := machine{Hostname: "laptop", ID: "id-1", OS: "darwin"}
+	linux := machine{Hostname: "laptop", ID: "id-1", OS: "linux"}
+	tests := []struct {
+		name   string
+		marker SourceMarker
+		self   machine
+		want   bool
+	}{
+		{"same ID and hostname", SourceMarker{Hostname: "laptop", MachineID: "id-1"}, linux, true},
+		{"macOS under another hostname", SourceMarker{Hostname: "laptop.lan", MachineID: "id-1"}, mac, true},
+		{"a container that shares the ID", SourceMarker{Hostname: "3f2a", MachineID: "id-1"}, linux, false},
+		{"another machine with the same hostname", SourceMarker{Hostname: "laptop", MachineID: "id-2"}, mac, false},
+		{"a marker without an ID", SourceMarker{Hostname: "laptop"}, linux, false},
+		{"neither side has an ID", SourceMarker{Hostname: "laptop"}, machine{Hostname: "laptop", OS: "linux"}, false},
+		{"no hostname on either side", SourceMarker{MachineID: "id-1"}, machine{ID: "id-1", OS: "linux"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.marker.provablySyncedBy(tt.self))
+		})
+	}
+}
+
 func TestWriteSourceMarker_NilSafe(t *testing.T) {
 	assert.NotPanics(t, func() {
-		writeSourceMarker(nil, "/tmp/x")
-		writeSourceMarker(&host.Connection{}, "/tmp/x")
+		writeSourceMarker(nil, "/tmp/x", true)
+		writeSourceMarker(&host.Connection{}, "/tmp/x", true)
 	})
 }
 
@@ -84,7 +161,7 @@ func TestCheckSourceMarker(t *testing.T) {
 		conn := markerTestConn(mock)
 		localDir := t.TempDir()
 
-		writeSourceMarker(conn, localDir)
+		writeSourceMarker(conn, localDir, true)
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, localDir, opts)

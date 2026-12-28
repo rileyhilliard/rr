@@ -551,10 +551,27 @@ func structuredSyncOptions(hostName string, idleAfter time.Duration) *rrsync.Syn
 				Phase:   "sync",
 				Status:  "pruned",
 				Host:    hostName,
-				Details: map[string]interface{}{"dir": p.Dir, "reason": p.Reason},
+				Details: prunedDetails(p),
 			})
 		},
 	}
+}
+
+// prunedDetails is the payload of a sync's pruned event.
+func prunedDetails(p rrsync.PrunedDir) map[string]interface{} {
+	details := map[string]interface{}{"dir": p.Dir, "reason": p.Reason}
+	if p.Source != "" {
+		details["source"] = p.Source
+	}
+	return details
+}
+
+// prunedLine is what --pretty prints for a directory a sync removed.
+func prunedLine(p rrsync.PrunedDir) string {
+	if p.Reason == rrsync.PruneWorktreeGone {
+		return "Pruned stale worktree dir " + p.Dir
+	}
+	return fmt.Sprintf("Pruned %s (%s)", p.Dir, describePrunedDir(p))
 }
 
 // invalidatedEvent is the sync phase event for a remote directory removed
@@ -584,7 +601,7 @@ func prettySyncOptions(idleAfter time.Duration) *rrsync.SyncOptions {
 		},
 		Pruned: func(p rrsync.PrunedDir) {
 			muted := lipgloss.NewStyle().Foreground(ui.ColorMuted)
-			fmt.Println(muted.Render("Pruned stale worktree dir " + p.Dir))
+			fmt.Println(muted.Render(prunedLine(p)))
 		},
 	}
 }
