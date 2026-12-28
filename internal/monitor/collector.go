@@ -1121,15 +1121,6 @@ func parseNvidiaSMI(output string) (*GPUMetrics, error) {
 		return nil, nil
 	}
 
-	lowerOutput := strings.ToLower(output)
-	if strings.Contains(lowerOutput, "no devices") ||
-		strings.Contains(lowerOutput, "not found") ||
-		strings.Contains(lowerOutput, "failed") ||
-		strings.Contains(lowerOutput, "error") ||
-		strings.Contains(lowerOutput, "command not found") {
-		return nil, nil
-	}
-
 	var rows []gpuRow
 	var firstErr error
 	for _, line := range strings.Split(output, "\n") {
@@ -1148,9 +1139,26 @@ func parseNvidiaSMI(output string) (*GPUMetrics, error) {
 	}
 
 	if len(rows) == 0 {
+		if isNvidiaSMIUnavailable(output) {
+			return nil, nil
+		}
 		return nil, firstErr
 	}
 	return combineGPURows(rows), nil
+}
+
+// isNvidiaSMIUnavailable reports whether output with no GPU rows is nvidia-smi
+// saying there is nothing to show (no driver, no devices, a failed query)
+// rather than malformed CSV. It is checked only when no row parsed, so an error
+// message about one GPU can't hide the healthy ones.
+func isNvidiaSMIUnavailable(output string) bool {
+	lowerOutput := strings.ToLower(output)
+	for _, phrase := range []string{"no devices", "not found", "failed", "error"} {
+		if strings.Contains(lowerOutput, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseNvidiaSMIRow parses one nvidia-smi CSV line. The five numeric columns are
@@ -1192,7 +1200,7 @@ func parseNvidiaSMIRow(line string) (gpuRow, error) {
 // values such as [N/A] or [Not Supported] report ok=false with no error.
 func parseGPUNumber(raw, what string) (value float64, ok bool, err error) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || (strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")) {
+	if raw == "" || strings.EqualFold(raw, "N/A") || (strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")) {
 		return 0, false, nil
 	}
 	value, err = strconv.ParseFloat(raw, 64)
@@ -1203,7 +1211,8 @@ func parseGPUNumber(raw, what string) (value float64, ok bool, err error) {
 }
 
 // combineGPURows folds per-GPU rows into one GPUMetrics. Missing values are left
-// out of the mean and the sums rather than counted as zero.
+// out of the mean and the sums rather than counted as zero. A GPU adds to the
+// memory sums only when it reports both used and total, so the ratio stays right.
 func combineGPURows(rows []gpuRow) *GPUMetrics {
 	var (
 		utilSum, powerSum float64
@@ -1216,10 +1225,8 @@ func combineGPURows(rows []gpuRow) *GPUMetrics {
 			utilSum += row.util
 			utilCount++
 		}
-		if row.hasMemUsed {
+		if row.hasMemUsed && row.hasMemTotal {
 			metrics.MemoryUsed += row.memUsedMiB * 1024 * 1024
-		}
-		if row.hasMemTotal {
 			metrics.MemoryTotal += row.memTotalMiB * 1024 * 1024
 		}
 		if row.hasTemp && row.temp > maxTemp {

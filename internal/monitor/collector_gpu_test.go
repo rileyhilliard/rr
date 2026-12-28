@@ -120,3 +120,81 @@ func TestParseNvidiaSMI_NoRowParses(t *testing.T) {
 	_, err := parseNvidiaSMI("GPU, oops, 1000, 24564, 40, 100\nshort row")
 	require.Error(t, err)
 }
+
+func TestParseNvidiaSMI_ErrorTextDoesNotHideHealthyGPUs(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		want   GPUMetrics
+	}{
+		{
+			name: "[Unknown Error] in one value",
+			output: "NVIDIA GeForce RTX 4090, 10, 1000, 24564, 34, 100.50\n" +
+				"NVIDIA GeForce RTX 4090, 30, 2000, 24564, 40, [Unknown Error]\n",
+			want: GPUMetrics{
+				Name:        "2x NVIDIA GeForce RTX 4090",
+				Percent:     20,
+				MemoryUsed:  3000 * mib,
+				MemoryTotal: 2 * 24564 * mib,
+				Temperature: 40,
+				PowerWatts:  100,
+			},
+		},
+		{
+			name: "a GPU nvidia-smi could not query",
+			output: "NVIDIA GeForce RTX 4090, 10, 1000, 24564, 34, 100.50\n" +
+				"Unable to determine the device handle for GPU0000:02:00.0: Unknown Error\n",
+			want: GPUMetrics{
+				Name:        "NVIDIA GeForce RTX 4090",
+				Percent:     10,
+				MemoryUsed:  1000 * mib,
+				MemoryTotal: 24564 * mib,
+				Temperature: 34,
+				PowerWatts:  100,
+			},
+		},
+		{
+			name:   "a single GPU with [Unknown Error] power still shows",
+			output: "NVIDIA GeForce RTX 4090, 10, 1000, 24564, 34, [Unknown Error]",
+			want: GPUMetrics{
+				Name:        "NVIDIA GeForce RTX 4090",
+				Percent:     10,
+				MemoryUsed:  1000 * mib,
+				MemoryTotal: 24564 * mib,
+				Temperature: 34,
+			},
+		},
+		{
+			name:   "a bare N/A in any case is missing",
+			output: "NVIDIA A100, n/a, 1000, 40960, N/A, 100",
+			want: GPUMetrics{
+				Name:        "NVIDIA A100",
+				MemoryUsed:  1000 * mib,
+				MemoryTotal: 40960 * mib,
+				PowerWatts:  100,
+			},
+		},
+		{
+			name: "memory is summed only for GPUs that report both used and total",
+			output: "NVIDIA A100, 10, 1000, 40960, 40, 100\n" +
+				"NVIDIA A100, 10, [N/A], 40960, 40, 100\n",
+			want: GPUMetrics{
+				Name:        "2x NVIDIA A100",
+				Percent:     10,
+				MemoryUsed:  1000 * mib,
+				MemoryTotal: 40960 * mib,
+				Temperature: 40,
+				PowerWatts:  200,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseNvidiaSMI(tt.output)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tt.want, *got)
+		})
+	}
+}
