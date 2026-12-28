@@ -28,6 +28,8 @@ type hostUnlockOutcome struct {
 	Status string `json:"status"` // released | not_locked | failed
 	Holder string `json:"holder,omitempty"`
 	Error  string `json:"error,omitempty"`
+
+	failure string // error code of a failed unlock
 }
 
 // unlockCommand releases the lock on one or more remote hosts.
@@ -155,12 +157,29 @@ func unlockCommand(opts UnlockOptions) error {
 		})
 	}
 
-	if failCount > 0 {
-		return errors.New(errors.ErrLock,
+	return unlockFailure(outcomes)
+}
+
+// unlockFailure returns the error for the hosts that failed to unlock, or nil
+// when none did. A lock that couldn't be removed decides the code over a host
+// that couldn't be reached.
+func unlockFailure(outcomes []hostUnlockOutcome) error {
+	unreachable := false
+	for _, o := range outcomes {
+		switch o.failure {
+		case errors.ErrLockFailed:
+			return errors.New(errors.ErrLockFailed,
+				"Some hosts failed to unlock",
+				"Check that the user rr connects as can remove the lock directory on those hosts.")
+		case errors.ErrSSH:
+			unreachable = true
+		}
+	}
+	if unreachable {
+		return errors.New(errors.ErrSSH,
 			"Some hosts failed to unlock",
 			"Check the SSH connection and try again.")
 	}
-
 	return nil
 }
 
@@ -196,6 +215,7 @@ func unlockHost(hostName string, hostCfg config.Host, lockCfg config.LockConfig,
 	if len(hostCfg.SSH) == 0 {
 		outcome.Status = "failed"
 		outcome.Error = "no SSH connections configured"
+		outcome.failure = errors.ErrSSH
 		return outcome
 	}
 
@@ -229,6 +249,7 @@ func unlockHost(hostName string, hostCfg config.Host, lockCfg config.LockConfig,
 		}
 		outcome.Status = "failed"
 		outcome.Error = fmt.Sprintf("could not connect: %v", connErr)
+		outcome.failure = errors.ErrSSH
 		return outcome
 	}
 	defer conn.Close()
@@ -261,6 +282,10 @@ func releaseHostLock(conn *host.Connection, lockCfg config.LockConfig, outcome h
 	if err := lock.ForceRelease(conn, lockDir); err != nil {
 		outcome.Status = "failed"
 		outcome.Error = fmt.Sprintf("failed to release lock: %v", err)
+		outcome.failure = errors.ErrLockFailed
+		if errors.IsCode(err, errors.ErrSSH) {
+			outcome.failure = errors.ErrSSH
+		}
 		return outcome
 	}
 

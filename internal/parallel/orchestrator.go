@@ -61,9 +61,12 @@ type Orchestrator struct {
 	// Output management
 	outputMgr *OutputManager
 
-	// Results collection
-	results   []TaskResult
-	resultsMu sync.Mutex
+	// Results collection. handedBack has the index of each task reported as
+	// moving off a host that dropped out, which gets a result even when the
+	// run stops before another host takes it.
+	results    []TaskResult
+	handedBack map[int]bool
+	resultsMu  sync.Mutex
 
 	// Cancellation
 	cancelOnce sync.Once
@@ -97,6 +100,7 @@ func NewOrchestrator(tasks []TaskInfo, hosts map[string]config.Host, hostOrder [
 		lockErrs:          make(map[string]error),
 		connect:           hostConnector(resolved),
 		results:           make([]TaskResult, 0, len(tasks)),
+		handedBack:        make(map[int]bool),
 	}
 }
 
@@ -113,7 +117,7 @@ func NewOrchestrator(tasks []TaskInfo, hosts map[string]config.Host, hostOrder [
 // host locked by another run holds nothing: it joins if the lock frees while
 // tasks are queued, and stops waiting once every task has a result.
 //
-// Graceful host failover: a host whose connection or lock wait fails drops
+// Graceful host failover: a host whose connection or lock fails drops
 // out, and queued tasks go to the others. A task fails only when no remaining
 // host may run it.
 //
@@ -234,10 +238,11 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 	}
 
 	// Tasks left without a result: the caller stopped the run, or no host
-	// was left to take them. Fail-fast leaves them out on purpose.
-	if !failedFast {
-		for _, task := range o.tasksWithoutResult() {
-			collect(o.failUnstarted(task, callerCtx.Err()))
+	// was left to take them. Fail-fast leaves them out on purpose, except one
+	// already reported as moving to another host.
+	for _, task := range o.tasksWithoutResult() {
+		if !failedFast || o.handedBack[task.Index] {
+			collect(o.failUnstarted(task, ctx.Err()))
 		}
 	}
 
@@ -255,8 +260,8 @@ func (o *Orchestrator) dispatchRequeued(ctx context.Context, taskQueue chan<- Ta
 		case <-ctx.Done():
 			return
 		case task, ok := <-requeueChan:
-			if !ok {
-				return
+			if !ok || ctx.Err() != nil {
+				return // Run collects a task left here
 			}
 			o.requeueMu.Lock()
 			if o.hasAvailableHostFor(task) {
@@ -381,17 +386,7 @@ func (o *Orchestrator) joinRun(ctx context.Context, worker *hostWorker, taskQueu
 		return false
 	}
 	if err := worker.ensureConnection(ctx); err != nil {
-		// The report names the subtask this host would have run next.
-		queued := o.dropHost(worker.hostName, taskQueue)
-		var next *TaskInfo
-		for i := range queued {
-			if queued[i].AllowsHost(worker.hostName) {
-				next = &queued[i]
-				break
-			}
-		}
-		o.reportUnavailable(worker.hostName, err, next)
-		requeueAll(queued, requeueChan)
+		o.leaveRun(worker.hostName, err, taskQueue, requeueChan)
 		return false
 	}
 	err := worker.acquireLock(ctx)
@@ -399,13 +394,34 @@ func (o *Orchestrator) joinRun(ctx context.Context, worker *hostWorker, taskQueu
 		return true
 	}
 	o.recordLockError(worker.hostName, err)
-	if errors.IsCode(err, errors.ErrInterrupted) {
+	if ctx.Err() != nil {
+		return false
+	}
+	if !errors.IsCode(err, errors.ErrLock) {
+		// The host refused the lock, or the connection dropped while taking
+		// it: nothing can run there, as when it can't be reached.
+		o.leaveRun(worker.hostName, err, taskQueue, requeueChan)
 		return false
 	}
 	queued := o.dropHost(worker.hostName, taskQueue)
 	worker.reportLockWarning(fmt.Sprintf("Warning: %s takes no subtasks in this run: %s", worker.hostName, errorMessage(err)))
 	requeueAll(queued, requeueChan)
 	return false
+}
+
+// leaveRun drops a host that can't run anything and reports it as
+// unavailable, naming the subtask it would have run next.
+func (o *Orchestrator) leaveRun(hostName string, cause error, taskQueue <-chan TaskInfo, requeueChan chan<- TaskInfo) {
+	queued := o.dropHost(hostName, taskQueue)
+	var next *TaskInfo
+	for i := range queued {
+		if queued[i].AllowsHost(hostName) {
+			next = &queued[i]
+			break
+		}
+	}
+	o.reportUnavailable(hostName, cause, next)
+	requeueAll(queued, requeueChan)
 }
 
 // dropHost takes a host out of the run and empties the queue. The caller
@@ -437,12 +453,15 @@ func requeueAll(tasks []TaskInfo, requeueChan chan<- TaskInfo) {
 	}
 }
 
-// reportUnavailable tells the user a host's connection failed. task is the
+// reportUnavailable tells the user a host can't be used. task is the
 // one that moves to another host because of it, nil when there is none.
 func (o *Orchestrator) reportUnavailable(hostName string, cause error, task *TaskInfo) {
 	taskName := ""
 	if task != nil {
 		taskName = task.Name
+		o.resultsMu.Lock()
+		o.handedBack[task.Index] = true
+		o.resultsMu.Unlock()
 	}
 	if o.outputMgr != nil {
 		if task != nil {
