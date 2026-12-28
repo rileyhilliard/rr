@@ -281,7 +281,7 @@ func handlePullError(err error, hostName string, stderrOutput string) error {
 	tail := lastLines(stderrOutput, pullErrorTailLines)
 	cause := err
 	if tail != "" {
-		cause = fmt.Errorf("%w\n  %s", err, strings.ReplaceAll(tail, "\n", "\n  "))
+		cause = fmt.Errorf("%w:\n  %s", err, strings.ReplaceAll(tail, "\n", "\n  "))
 	}
 
 	if strings.Contains(stderrOutput, "No such file or directory") {
