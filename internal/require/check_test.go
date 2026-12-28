@@ -2,7 +2,7 @@ package require
 
 import (
 	"bytes"
-	"io"
+	"errors"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -147,17 +147,25 @@ func TestCheckRequirement_RelativePathFromProjectDir(t *testing.T) {
 	assert.True(t, got.Satisfied)
 }
 
-type lostClient struct{ sshutil.SSHClient }
+type brokenClient struct {
+	sshutil.SSHClient
+	err error
+}
 
-func (lostClient) Exec(string) ([]byte, []byte, int, error) { return nil, nil, -1, io.EOF }
+func (c brokenClient) Exec(string) ([]byte, []byte, int, error) { return nil, nil, -1, c.err }
 
-// A connection that drops says nothing about the tool, so it isn't missing.
-func TestCheckAll_LostConnectionIsAnError(t *testing.T) {
-	cache := NewCache()
-	_, err := CheckAll(lostClient{}, nil, []string{"jq"}, cache, "mini")
-	require.ErrorIs(t, err, io.EOF)
-	assert.Contains(t, err.Error(), "Lost the connection while checking for jq")
+// A check that couldn't run says nothing about the tool, so it isn't missing.
+func TestCheckAll_CheckThatCannotRunIsAnError(t *testing.T) {
+	for want, execErr := range map[string]error{
+		"Lost the connection while checking for jq": sshutil.ErrConnectionLost,
+		"Couldn't check for jq on the host":         errors.New("too many sessions"),
+	} {
+		cache := NewCache()
+		_, err := CheckAll(brokenClient{err: execErr}, nil, []string{"jq"}, cache, "mini")
+		require.ErrorIs(t, err, execErr)
+		assert.Contains(t, err.Error(), want)
 
-	_, cached := cache.Get("mini", "jq")
-	assert.False(t, cached)
+		_, cached := cache.Get("mini", "jq")
+		assert.False(t, cached)
+	}
 }

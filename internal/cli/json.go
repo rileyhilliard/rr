@@ -12,6 +12,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/output/formatters"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // Machine mode flag - kept for backward compatibility (now a no-op since structured is default)
@@ -287,11 +288,11 @@ func probeErrorToJSON(probeErr *host.ProbeError) *JSONError {
 	case host.ProbeFailTimeout:
 		suggestion = "Check if host is reachable: ping the hostname"
 	case host.ProbeFailAuth:
-		suggestion = "Deploy SSH key: ssh-copy-id " + probeErr.SSHAlias
+		suggestion = "Deploy SSH key: ssh-copy-id " + sshutil.SSHCommandTarget(probeErr.SSHAlias)
 	case host.ProbeFailHostKey:
 		// Only reached without a structured cause from the dial, so this
 		// can't know the host's known_hosts settings: point at the check.
-		suggestion = "See why the host key isn't trusted: ssh -v " + probeErr.SSHAlias + ". rr follows StrictHostKeyChecking and UserKnownHostsFile for the host in ~/.ssh/config"
+		suggestion = "See why the host key isn't trusted: ssh -v " + sshutil.SSHCommandTarget(probeErr.SSHAlias) + ". rr follows StrictHostKeyChecking and UserKnownHostsFile for the host in ~/.ssh/config"
 	case host.ProbeFailDNS:
 		suggestion = "Check hostname spelling and SSH config"
 	case host.ProbeFailRefused, host.ProbeFailConnReset, host.ProbeFailUnreachable:

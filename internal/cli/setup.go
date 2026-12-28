@@ -3,7 +3,6 @@ package cli
 import (
 	stderrors "errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/charmbracelet/huh"
@@ -247,7 +246,7 @@ func copyKeyAndTest(target string, key *setup.KeyInfo) error {
 		spinner.Fail()
 		return errors.WrapWithCode(keyRefused(target), errors.ErrSSH,
 			fmt.Sprintf("Copied the key, but %s still doesn't accept it", target),
-			"The server may not allow keys (PubkeyAuthentication). See why: ssh -v "+strings.Join(setup.SSHArgs(target), " "))
+			"The server may not allow keys (PubkeyAuthentication). See why: ssh -v "+sshutil.SSHCommandTarget(target))
 	}
 
 	spinner.Success()

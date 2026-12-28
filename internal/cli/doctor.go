@@ -611,32 +611,29 @@ func formatProbeError(err error) string {
 
 // getSSHErrorSuggestion returns an actionable suggestion for an SSH error.
 func getSSHErrorSuggestion(err error, alias string) string {
-	// Extract host from alias (remove user@ prefix if present)
-	hostPart := alias
-	if idx := strings.Index(alias, "@"); idx != -1 {
-		hostPart = alias[idx+1:]
-	}
+	hostPart := sshutil.ParseTarget(alias).Host
+	target := sshutil.SSHCommandTarget(alias)
 
 	probeErr, ok := err.(*host.ProbeError)
 	if !ok {
-		return fmt.Sprintf("Try connecting directly: ssh %s", alias)
+		return fmt.Sprintf("Try connecting directly: ssh %s", target)
 	}
 
 	// The reason is about the jump host or ProxyCommand, not the alias, so
 	// the advice below would point at the wrong machine
 	if probeErr.Via != "" {
-		return fmt.Sprintf("The failure was in its %s. Check that first, then try: ssh -v %s", probeErr.Via, alias)
+		return fmt.Sprintf("The failure was in its %s. Check that first, then try: ssh -v %s", probeErr.Via, target)
 	}
 
 	switch probeErr.Reason {
 	case host.ProbeFailDNS:
-		return fmt.Sprintf("Hostname '%s' not found. Check spelling or SSH config:\n  grep -A3 'Host %s' ~/.ssh/config", hostPart, alias)
+		return fmt.Sprintf("Hostname '%s' not found. Check spelling or SSH config:\n  grep -A3 'Host %s' ~/.ssh/config", hostPart, hostPart)
 	case host.ProbeFailRefused:
-		return fmt.Sprintf("SSH server may not be running. Try: ssh %s", alias)
+		return fmt.Sprintf("SSH server may not be running. Try: ssh %s", target)
 	case host.ProbeFailTimeout:
 		return fmt.Sprintf("Host may be offline or blocked by firewall. Try: ping %s", hostPart)
 	case host.ProbeFailConnReset:
-		return fmt.Sprintf("Connection was reset (often a firewall). Try: ssh -v %s", alias)
+		return fmt.Sprintf("Connection was reset (often a firewall). Try: ssh -v %s", target)
 	case host.ProbeFailUnreachable:
 		return fmt.Sprintf("Check network connectivity: ping %s", hostPart)
 	case host.ProbeFailAuth:
@@ -658,9 +655,9 @@ func getSSHErrorSuggestion(err error, alias string) string {
 		if errors.As(probeErr.Cause, &rrErr) && rrErr.Suggestion != "" {
 			return rrErr.Suggestion
 		}
-		return fmt.Sprintf("See why the host key isn't trusted: ssh -v %s. rr follows StrictHostKeyChecking and UserKnownHostsFile for the host in ~/.ssh/config", alias)
+		return fmt.Sprintf("See why the host key isn't trusted: ssh -v %s. rr follows StrictHostKeyChecking and UserKnownHostsFile for the host in ~/.ssh/config", target)
 	default:
-		return fmt.Sprintf("Try connecting directly: ssh %s", alias)
+		return fmt.Sprintf("Try connecting directly: ssh %s", target)
 	}
 }
 

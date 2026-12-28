@@ -468,7 +468,7 @@ func outputProvisionText(results []hostCheckResult, opts ProvisionOptions) {
 		}
 
 		if r.checkErr != nil {
-			fmt.Printf("  %s Requirement check failed: %v\n", errorStyle.Render(ui.SymbolFail), r.checkErr)
+			fmt.Printf("  %s Requirement check failed: %s\n", errorStyle.Render(ui.SymbolFail), oneLineError(r.checkErr))
 			fmt.Println()
 			continue
 		}

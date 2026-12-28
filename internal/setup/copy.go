@@ -9,23 +9,9 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// SSHArgs returns a host's ssh entry, [user@]host[:port], as arguments for ssh
-// and ssh-copy-id, which don't read a port in the host.
-func SSHArgs(entry string) []string {
-	target := sshutil.ParseTarget(entry)
-	dest := target.Host
-	if target.User != "" {
-		dest = target.User + "@" + dest
-	}
-	if target.Port == "" {
-		return []string{dest}
-	}
-	return []string{"-p", target.Port, dest}
-}
-
 // CopyKeyCommand returns the command that copies a public key to a host.
 func CopyKeyCommand(host, pubKeyPath string) string {
-	return "ssh-copy-id -i " + pubKeyPath + " " + strings.Join(SSHArgs(host), " ")
+	return "ssh-copy-id -i " + pubKeyPath + " " + sshutil.SSHCommandTarget(host)
 }
 
 // CopyKey copies an SSH public key to a remote host using ssh-copy-id.
@@ -57,7 +43,7 @@ func CopyKey(host string, keyPath string) error {
 	}
 
 	// Run ssh-copy-id
-	cmd := exec.Command(sshCopyIDPath, append([]string{"-i", pubKeyPath}, SSHArgs(host)...)...)
+	cmd := exec.Command(sshCopyIDPath, append([]string{"-i", pubKeyPath}, sshutil.SSHArgs(host)...)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		outputStr := strings.TrimSpace(string(output))
@@ -89,7 +75,7 @@ func CopyKey(host string, keyPath string) error {
 
 // CopyKeyManual provides instructions for manual key copying when ssh-copy-id isn't available.
 func CopyKeyManual(host string, pubKeyPath string) string {
-	host = strings.Join(SSHArgs(host), " ")
+	host = sshutil.SSHCommandTarget(host)
 	pubKey, err := ReadPublicKey(pubKeyPath)
 	if err != nil {
 		return fmt.Sprintf(`To copy your SSH key manually:
@@ -121,7 +107,7 @@ func TestPasswordlessAuth(host string) (bool, error) {
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=5",
 		"-o", "StrictHostKeyChecking=accept-new",
-	}, SSHArgs(host)...)
+	}, sshutil.SSHArgs(host)...)
 	cmd := exec.Command("ssh", append(args, "true")...)
 
 	output, err := cmd.CombinedOutput()
@@ -136,7 +122,7 @@ func TestPasswordlessAuth(host string) (bool, error) {
 		// Other error (network, etc)
 		return false, errors.WrapWithCode(err, errors.ErrSSH,
 			fmt.Sprintf("SSH connection to %s failed", host),
-			"See what fails: ssh -v "+strings.Join(SSHArgs(host), " "))
+			"See what fails: ssh -v "+sshutil.SSHCommandTarget(host))
 	}
 
 	return true, nil
