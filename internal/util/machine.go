@@ -16,6 +16,10 @@ var (
 	machineIDValue string
 )
 
+// uninitializedID is what systemd puts in the /etc/machine-id of an OS image
+// until its first boot, so it's the same in every container.
+const uninitializedID = "uninitialized"
+
 var ioPlatformUUIDRe = regexp.MustCompile(`"IOPlatformUUID" = "([^"]+)"`)
 
 // MachineID returns a stable identifier for the machine running rr, or ""
@@ -46,11 +50,18 @@ func platformMachineID() string {
 			return string(m[1])
 		}
 	case "linux":
-		for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
-			if b, err := os.ReadFile(p); err == nil {
-				if id := strings.TrimSpace(string(b)); id != "" {
-					return id
-				}
+		return firstMachineID("/etc/machine-id", "/var/lib/dbus/machine-id")
+	}
+	return ""
+}
+
+// firstMachineID returns the ID in the first of the given files that has one,
+// or "" when none does.
+func firstMachineID(paths ...string) string {
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil {
+			if id := strings.TrimSpace(string(b)); id != "" && id != uninitializedID {
+				return id
 			}
 		}
 	}
