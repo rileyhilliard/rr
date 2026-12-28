@@ -65,7 +65,7 @@ Integration tests require SSH access. See [tests/integration/README.md](tests/in
 # Option 1: Docker SSH server (recommended)
 ./scripts/ci-ssh-server.sh start
 eval $(./scripts/ci-ssh-server.sh env)
-go test -v ./tests/integration/... ./pkg/sshutil/...
+go test -v ./tests/integration/... ./pkg/sshutil/... ./internal/cli/... ./internal/host/...
 ./scripts/ci-ssh-server.sh stop
 
 # Option 2: Skip SSH tests (when working on non-SSH features)
@@ -141,7 +141,7 @@ Your PR must pass these automated checks:
 - **Format check** - Code must be `gofmt` formatted
 - **Lint** - No golangci-lint violations (version from `.golangci-version`)
 - **Tests** - Unit tests pass with `-race`, on the Go version from `go.mod`
-- **Integration tests** - `./tests/integration/...` and `./pkg/sshutil/...` pass against a Docker SSH server
+- **Integration tests** - `./tests/integration/...`, `./pkg/sshutil/...`, `./internal/cli/...` and `./internal/host/...` pass against a Docker SSH server, with no test skipped
 - **Coverage** - Merged unit + integration coverage is at least 60%
 - **Security** - No known vulnerabilities (govulncheck)
 - **Build** - Binary compiles successfully
@@ -210,7 +210,7 @@ Check existing commands like `prune.go` or `status.go` for patterns.
 
 ## Adding output formatters
 
-Output formatters parse test runner output (pytest, jest, go test) to extract failures and show summaries.
+Output formatters parse test runner output (pytest, Jest, Vitest, go test, Playwright, `node --test`, Bun) to extract failures and show summaries.
 
 1. Create a new file in `internal/output/formatters/` (e.g., `myrunner.go`)
 2. Implement the `output.Formatter` interface (`internal/output/formatter.go`) plus `Detect` from the `formatters.Detector` interface:
@@ -241,7 +241,7 @@ func (f *MyFormatter) Summary(exitCode int) string {
 }
 ```
 
-3. Add it to the list in `detectFormatter()` in `internal/output/formatters/detect.go`. The highest `Detect` score wins, and scores below 50 are ignored
+3. Add it to the list in `bestScoredFormatter()` in `internal/output/formatters/detect.go`. The highest `Detect` score wins, and scores below 50 are ignored. If the runner prints lines no other runner does, implement `signedFormatter` (`NamedIn` and `Signature`) instead of `Detect` and add it to `lastSignedFormatter()`, like `playwright.go`
 4. To feed structured failures and counts into the result envelope (`details.failures`, `details.summary`), also implement `output.TestSummaryProvider`; implement `output.NoTestsReporter` if the runner can report that it collected zero tests
 5. Add tests with sample output from the test runner
 

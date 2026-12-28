@@ -159,7 +159,7 @@ tasks:
 ```
 
 **How it works:**
-- Setup runs once per host, after file sync but before any subtasks or shards. If a host runs 3 of them, setup runs once
+- Setup runs once per host, after file sync but before any subtasks or shards. If a host runs 3 of them, setup runs once. It runs again only if the host has to sync again mid-run, such as when another run synced over the directory
 - Subtasks with their own `setup` run it after the parallel task's. The same `setup` and `env` on two subtasks runs once
 - When setup fails, nothing that needs it runs on that host, and the result has the reason
 - Works with both remote and local execution
@@ -232,7 +232,7 @@ tasks:
 
 Each instance runs independently and is shared out over the available hosts. This is useful for detecting flaky tests by running the same test suite multiple times in parallel.
 
-For ad-hoc flake detection without config changes, use `--repeat` (on `rr run` and single-command tasks without `depends`):
+For ad-hoc flake detection without config changes, use `--repeat` (on `rr run`, and on `run` and `steps` tasks without `depends`):
 
 ```bash
 rr test --repeat 5           # Run test task 5x
@@ -250,7 +250,7 @@ tasks:
     run: npx vitest run {args}
     shards: 6
   test-api:
-    run: uv run pytest --splits {shards} --group {shard} {args}   # Any runner without --shard=i/N
+    run: uv run pytest -p no:randomly --splits {shards} --group {shard} {args}   # Any runner without --shard=i/N
     shards: 4
   test-node:
     run: node --test --test-shard={shard}/{shards} {args}
@@ -258,10 +258,11 @@ tasks:
 ```
 
 - `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end. With an npm script, write `npm test -- {args}`: npm keeps options in front of the `--`, and rr refuses the task without it.
-- `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole. `--dry-run` shows the commands of any of these. Only a task with `shards:` has these flags.
+- `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole. `--local` runs it whole too. `--dry-run` shows the commands of any of these. Only a task with `shards:` has `--shards`.
 - The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
 - Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
 - Shards on one host share its directory: put `{shard}` in the name of any report they write.
+- pytest-split needs the same test order in every shard. Keep `-p no:randomly` (or give every shard the same `--randomly-seed`): with pytest-randomly on, tests get skipped and every shard still passes.
 - `go test` has no shard flag. Split by package with a parallel task instead.
 
 ### Parallel Task Options
@@ -271,7 +272,7 @@ tasks:
 | `parallel` | required | List of subtask names |
 | `setup` | none | Command to run once per host before subtasks. Works on `run` and `steps` tasks too |
 | `fail_fast` | `false` | Stop on first failure |
-| `timeout` | none | Per-subtask timeout |
+| `timeout` | none | Time limit for each subtask. Works on `run` and `steps` tasks too. A task it stops exits 124 |
 | `max_parallel` | unlimited | Max concurrent tasks |
 | `forward_args` | `false` | Forward CLI args to every subtask |
 | `output` | `progress` | Output mode: `progress`, `stream`, `verbose`, or `quiet`. Any other value is a config error; on a non-parallel task it's ignored with a config warning |
@@ -404,6 +405,8 @@ tasks:
     run: make build
     hosts: [fast, gpu-box]  # Multiple allowed hosts
 ```
+
+`defaults.hosts` in `.rr.yaml` is the list for every task without its own `hosts:`. A task's own list replaces it, and `hosts: []` lifts it. It doesn't apply to `rr run` or `rr exec`.
 
 rr picks only among a task's allowed hosts, and `--host` naming another host fails with `CONFIG_INVALID` before rr connects to it.
 

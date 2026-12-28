@@ -88,7 +88,7 @@ Retest with the original `ssh host 'node --version'` after editing startup files
 
 For an occasional remote command, the SSH checks above are enough (the guide to [running a command on a remote machine over SSH](/blog/ssh-run-command-on-remote-machine/) covers quoting and exit codes). Repeated test runs benefit from keeping the shell setup beside the host configuration. rr is one option: it syncs your working tree with rsync over SSH, locks a free host, runs your command there, and streams the output back. The remote still needs SSH, rsync and your toolchain; rr has no remote daemon to provide them.
 
-rr explicitly sources `~/.bashrc` and `~/.zshrc` when present before remote commands. Its default shell invocation is non-login, so login-profile setup can still be missing, and an early return in an rc file still matters. Set a host's shell to load its login profile, or add targeted initialization with `setup_commands`:
+`rr run` sources `~/.bashrc` and `~/.zshrc` when present before a remote command. Its default shell invocation is non-login, so login-profile setup can still be missing, and an early return in an rc file still matters. Set a host's shell to load its login profile, or add targeted initialization with `setup_commands`. Tasks from `.rr.yaml` skip the rc files and the `shell` setting, so use `setup_commands` for those:
 
 ```yaml title="~/.rr/config.yaml"
 hosts:
@@ -101,7 +101,7 @@ hosts:
     require: [go, node]
 ```
 
-Keep the nvm line only if that host uses it. rr runs host setup commands before changing into the project directory, then executes your command. Setup commands are joined to the remaining steps with `&&`, so a failed initialization stops the command. The [configuration reference](/docs/configuration/) covers these host fields.
+Keep the nvm line only if that host uses it. rr changes into the project directory, runs the host's setup commands, then executes your command. Setup commands are joined to the remaining steps with `&&`, so a failed initialization stops the command. The [configuration reference](/docs/configuration/) covers these host fields.
 
 `require` declares tools to check before syncing. rr merges project, host and task requirements, then uses `command -v` through the host's configured shell and setup commands after connecting and taking the lock. A missing requirement stops the run. This catches availability problems; a requirement named `node` does not enforce a Node version.
 

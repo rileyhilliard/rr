@@ -101,7 +101,7 @@ The bigger one was multi-agent coding. When several agents work on the same proj
 
 Most of rr's defaults assume the caller is an agent or a script, and a person watching is the less common case.
 
-Output is structured by default. rr writes JSON phase events (connect, sync, exec) to stderr and ends with a single result event. Your command's stdout and stderr pass through untouched, so test output reads the same as it would locally. Add `--pretty` (or `-p`) when a human is watching and you want spinners and colors.
+Output is structured by default. rr writes JSON phase events (connect, sync, exec) to stderr, then a single result event when the command ends. If rr fails before the command starts, it writes a JSON error with a code instead. A command stopped with Ctrl+C or SIGTERM exits 130 without a result. Your command's stdout and stderr pass through untouched, so test output reads the same as it would locally. Add `--pretty` (or `-p`) when a human is watching and you want spinners and colors.
 
 ```bash
 $ rr run "go test ./..."
@@ -254,7 +254,7 @@ Parallel Execution Summary
   ◉ test-frontend on m1-mini (4.0s)
   ◉ test-pipeline on m4-mini (40.0s)
 
-  ◉ 3 passed  ✕ 0 failed  ● 3 total  (52.9s)
+  Subtasks: ◉ 3 passed  ✕ 0 failed  ● 3 total  (52.9s)
   Hosts: m1-linux, m1-mini, m4-mini
 ```
 
@@ -283,7 +283,7 @@ tasks:
         parallel: [test-pipeline, test-backend, frontend]   # expands to 7 tasks
 ```
 
-`rr test-pipeline` runs only the pipeline shards, and `rr test` runs everything. A shard you add to `test-pipeline` is picked up by `test` automatically. To keep a subtask on specific machines (a GPU box, say, or away from a production host), give it a `hosts:` list, and the parallel scheduler honors it.
+`rr test-pipeline` runs only the pipeline shards, and `rr test` runs everything. A shard you add to `test-pipeline` is picked up by `test` automatically. To keep a subtask on specific machines (a GPU box, say, or away from a production host), give it a `hosts:` list, and the parallel scheduler honors it. `defaults.hosts` sets that list for every task without one of its own.
 
 Each parallel run writes per-task logs and a `summary.json` to `~/.rr/logs/<task>-<timestamp>/`. `rr logs` lists recent runs. A subtask's `pull:` runs as soon as it ends, pass or fail, and lands in `<dest>/<subtask>_<index>/`, named like the subtask's log file, so shards don't overwrite each other's reports. Subtasks that share a host also share its remote directory, so give each one its own output path.
 
@@ -342,7 +342,7 @@ tasks:
         require: [go]
 ```
 
-`${PROJECT}` expands to the git repo name (or the directory name outside a repo). In a linked git worktree it expands to `repo@worktree-name`, which gives each worktree its own remote directory (turn this off with `sync.worktree_isolation: false`). `rr provision` checks the `require:` lists and offers to install missing tools. See the [configuration docs](docs/configuration.md) for every option.
+`${PROJECT}` expands to the git repo name (or, outside a repo, the name of the directory that holds `.rr.yaml`). In a linked git worktree it expands to `repo@worktree-name`, which gives each worktree its own remote directory (turn this off with `sync.worktree_isolation: false`). `rr provision` checks the `require:` lists and offers to install missing tools. See the [configuration docs](docs/configuration.md) for every option.
 
 ## How it works
 
@@ -365,9 +365,9 @@ hosts:
 
 Sync is rsync with defaults that skip `.git` and dependency folders and keep remote-only directories (like a `.venv` built on the remote) in place. Each sync writes a `.rr-source` marker recording which machine and directory the tree came from. If you sync over a mirror owned by a different checkout, rr warns you before overwriting it.
 
-Before running a command, rr takes a lock on the host by atomically creating a directory under `/tmp` on the remote. If the host is locked, rr tries the next one. If every host is locked, it cycles through them until one frees up, reporting who holds each lock while it waits. A parallel or sharded run lets waiting runs in after each subtask, so a short run doesn't sit behind a whole suite. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after 90 seconds (`lock.stale`), and one left by a killed rr process on your own machine is cleared right away. `rr unlock` clears one by hand. [ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the internals.
+Before running a command, rr takes a lock on the host by atomically creating a directory under `/tmp` on the remote. If the host is locked, rr tries the next one. If every host is locked, it queues on all of them and takes the first one that frees up, reporting who holds each lock while it waits. The run that has waited longest goes next, and `rr ps` shows the order. After `lock.wait_timeout` (1 minute by default) rr gives up with `LOCK_HELD`. A parallel or sharded run lets waiting runs from other directories in after each subtask, so a short run doesn't sit behind a whole suite. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after 90 seconds (`lock.stale`), and one left by a killed rr process on your own machine is cleared right away. `rr unlock` clears one by hand. [ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the internals.
 
-rr recognizes pytest, Jest, Vitest, Go test, Playwright, `node --test` and Bun output and parses the counts and failures into the result event. Parallel runs report the same per task.
+rr recognizes pytest, Jest, Vitest, Go test, Playwright, `node --test` and Bun output and parses the counts and failures into the result event. Parallel runs add up the counts of all subtasks and list the failures of each one.
 
 ## Commands
 

@@ -70,7 +70,7 @@ Treat each report as an artifact of one invocation. If a command fails before wr
 
 An agent usually needs test counts, the failing test's name, a source location such as `file:line`, and a diagnostic message. The exit status answers whether the command succeeded. The counts help establish what ran. The location and message guide the next edit. A full transcript remains useful when the short diagnostic does not explain the failure.
 
-rr is one option when those tests also need to run on a remote machine (see [running Claude Code tests on a remote machine](/blog/run-claude-code-tests-on-remote-machine/)). It syncs your working tree with rsync over SSH, locks a free host, runs the command there, and streams its output back. The remote needs SSH, rsync, and your toolchain; there is no remote rr daemon. Its result event provides a shared summary for Go, pytest, Jest, and Vitest without requiring you to add report flags to the test command.
+rr is one option when those tests also need to run on a remote machine (see [running Claude Code tests on a remote machine](/blog/run-claude-code-tests-on-remote-machine/)). It syncs your working tree with rsync over SSH, locks a free host, runs the command there, and streams its output back. The remote needs SSH, rsync, and your toolchain; there is no remote rr daemon. Its result event provides a shared summary for Go, pytest, Jest, Vitest, Playwright, `node --test` and `bun test` without requiring you to add report flags to the test command.
 
 The session below replays recorded rr output for a filtered failing Go test, followed by a fix, a rerun, and the full suite. Its failure entry shows the test name only: the recording predates Go source-location parsing. The surrounding agent conversation is illustrative.
 
@@ -86,7 +86,7 @@ Zero failed tests does not establish that the intended tests ran. An agent may s
 
 Pytest documents exit code `5` for [no tests collected](https://docs.pytest.org/en/stable/reference/exit-codes.html). Preserve that distinction in a wrapper instead of reducing every non-zero status to an assertion failure. The next action is to check collection or invocation, not to search for a failed assertion.
 
-rr sets `details.no_tests: true` when the runner explicitly reports running nothing, such as pytest's `no tests ran` or a Go run where every package reports `[no test files]`. Collect-only and list flags do not trigger that signal. rr keeps the runner's exit code unchanged, so the flag is information your agent must interpret.
+rr sets `details.no_tests: true` when the runner explicitly reports running nothing, such as pytest's `no tests ran` or a Go run where every package reports `[no test files]`. Collect-only and list flags do not trigger that signal; a run with `--passWithNoTests` that finds nothing does. rr keeps the runner's exit code unchanged, so the flag is information your agent must interpret.
 
 An absent summary is a separate case. rr's summary extraction is best-effort; unrecognized output can leave no parsed summary. Your consumer should report that it could not establish counts and retain the log for inspection. Filling in zero counts would incorrectly turn missing information into an empty-run claim.
 
@@ -94,7 +94,7 @@ On a zero-test run whose command contains a pipe, rr also sets `details.piped_ex
 
 ## How do you get one result across test frameworks?
 
-Use a common result view when your agent switches between supported runners. rr detects the framework from the command or log, selecting the highest-scoring match among its supported parsers. Its pytest parser handles quiet `-q` output as well as verbose test-status lines and traceback diagnostics. The common fields let the consumer use the same failure-reading logic across those runners.
+Use a common result view when your agent switches between supported runners. rr detects the framework from the command and the log. When a log shows two, as in a chain of commands, it reports the one whose output comes last. Its pytest parser handles quiet `-q` output as well as verbose test-status lines and traceback diagnostics. The common fields let the consumer use the same failure-reading logic across those runners.
 
 After configuring an rr host, keep the test invocation you normally use inside `rr run`:
 

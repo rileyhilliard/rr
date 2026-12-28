@@ -116,12 +116,12 @@ hosts:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `ssh` | list | yes, unless `local` | SSH connection strings, tried in order. |
+| `ssh` | list | yes, unless `local` | SSH connection strings, preferred in order. |
 | `dir` | string | yes, unless `local` | Working directory on remote. Supports variable expansion. Sync deletes whatever in it isn't in the project, so `rr` won't sync to the login user's home directory, a parent of it, or `/`. A path can start with `~/`, but not with `~name`, and can't contain wildcards or shell variables. Use a directory just for the project, like `~/rr/${PROJECT}`. |
 | `local` | bool | no | Make this host the machine `rr` runs on. Can't be combined with `ssh` or `dir`. See [Local host](#local-host). |
 | `tags` | list | no | Tags for filtering with `--tag` flag. |
 | `env` | map | no | Environment variables for commands on this host. See [How commands are built](#how-commands-are-built). |
-| `shell` | string | no | Shell invocation format (e.g., `zsh -l -c`). Default uses `$SHELL -l -c`. |
+| `shell` | string | no | Shell for `rr run` and `rr exec`, ending in a flag (e.g., `zsh -l -c`). Default is `$SHELL -c`. Tasks and `--repeat` don't use it, see [How commands are built](#how-commands-are-built). |
 | `setup_commands` | list | no | Commands to run before each command (e.g., `source ~/.nvm/nvm.sh`). |
 | `require` | list | no | Tools that must exist on this host (verified before running commands). |
 
@@ -136,7 +136,7 @@ Each entry in `ssh` can be:
 
 The full form is `[user@]host[:port]`: `deploy@192.168.1.50:2222`. An IPv6 address needs brackets to have a port (`[fd00::1]:2222`), and works without them otherwise. A user or port in the entry wins over `User` and `Port` in `~/.ssh/config`; anything the entry leaves out still comes from there.
 
-`rr` tries each SSH alias in order until one connects. This is useful when a machine is reachable via multiple networks (e.g., local network vs. VPN).
+`rr` dials all of a host's aliases at once and prefers the earlier ones: when a later one connects first, `rr` gives the earlier ones another half second. This is useful when a machine is reachable via multiple networks (e.g., local network vs. VPN).
 
 **Passwordless SSH is required.** You must be able to run `ssh <alias>` without entering a password. See the [SSH setup guide](ssh-setup.md) if you need to configure key-based auth.
 
@@ -162,14 +162,14 @@ It's a host like any other:
 - **Locking**: it takes the same lock as a remote host, at `<lock.dir>/rr.lock` on this machine, so two `rr` runs don't both land on it. `rr unlock dev` releases it. When it's the only candidate (the project's only host, or picked with `--host` or `--tag`) and it's busy, `rr` waits up to `lock.timeout` (default 5m), as for any single host. When it's one of several hosts and they're all busy, `rr` cycles through them for up to `lock.wait_timeout` (default 1m), then fails. Projects only queue behind each other here when they use the same `lock.dir`, so leave it at the default (or set the same value) in every project that runs on this machine.
 - **A killed `rr` doesn't free it early**: the lock records the process group of the job it's running (`job_pgid` in `info.json`). If `rr` is SIGKILLed, the job keeps running in your checkout, and the lock stays held, and never goes stale, until that job exits. After that, the dead `rr`'s lock is cleared at once, as on any host.
 - **Parallel tasks**: it gets one worker, like each remote host, and takes subtasks from the shared queue.
-- **Commands**: they're built as for a remote host: `setup_commands` and `shell` for every command, plus the host's `env` for tasks (`rr run` doesn't apply host `env` on any host), and the `require:` checks. Like an SSH session, a command starts in your home directory, then `cd`s into the project.
+- **Commands**: they're built as for a remote host: `setup_commands` for every command, `shell` for `rr run` and `rr exec`, the host's `env` for tasks (`rr run` doesn't apply host `env` on any host), and the `require:` checks. Like an SSH session, a command starts in your home directory, then `cd`s into the project.
 - **`rr status`, `rr doctor`, `rr monitor`**: it shows as reachable without an SSH probe, doctor's `--path`/`--requirements` checks run on this machine, and the monitor reads its metrics and lock locally.
 
 What's different:
 
 - **It runs in place**, in the local project directory (the directory holding `.rr.yaml`, or the current directory without one), with no rsync. So `ssh` and `dir` aren't allowed, and local paths in commands aren't rewritten. A run sees your working tree as it is, including edits you make while it runs, and anything it writes (build output, coverage files) lands in your checkout. Subtasks of a parallel task that land on it share that directory, the same as subtasks on one remote host share its `dir`.
-- **It keeps your environment.** A remote command sources `~/.bashrc` and `~/.zshrc` first, because SSH sessions don't. A local host's command skips that and inherits `rr`'s environment, so an activated virtualenv or `nvm use` stays in effect.
-- **Its shell is `$SHELL`**, the way a remote runs your login shell, unless `$SHELL` isn't a POSIX shell (fish, nu): then it's `/bin/bash`. Set `shell` to pick another.
+- **It keeps your environment.** A remote `rr run` or `rr exec` sources `~/.bashrc` and `~/.zshrc` first, because SSH sessions don't. On a local host it skips that, and every command inherits `rr`'s environment, so an activated virtualenv or `nvm use` stays in effect.
+- **Its shell for `rr run` and `rr exec` is `$SHELL`**, the way a remote runs your login shell, unless `$SHELL` isn't a POSIX shell (fish, nu): then it's `/bin/bash`. Set `shell` to pick another. Tasks run under `/bin/sh`.
 - **It has no terminal**, like an SSH command without a pty: a command that reads `/dev/tty` (a password prompt) fails at once instead of hanging. Ctrl+C stops the command and anything it started in the background before the lock is released; a second Ctrl+C kills them and quits.
 - **Sync and pull.** `rr sync` and `rr pull` never pick it: with no `--host` they use the first remote host, and `--host dev` is a config error, since there's nothing to sync to or pull from. A run's `pull:` or `--pull` copies the files from the project directory to the destination with a local rsync. When the destination is the project directory itself, nothing is copied and the pull phase is reported as skipped (`reason: same_dir`). Parallel subtasks get their own `<dest>/<name>_<index>/` copy, as on a remote host. `rr prune` reports it as skipped.
 
@@ -181,7 +181,7 @@ Add one with `rr host add --local --name dev` (`--tag` and `--env` work as for a
 
 How it relates to the other ways of running locally:
 
-- `--local`, local mode (a project with `local_fallback` on and no `host`/`hosts`), and a `local_fallback` run go through the local host, as if `--host` had named it. They take its lock (waiting up to `lock.timeout`, and stopping with `INTERRUPTED` if you press Ctrl+C), get its `setup_commands`, `shell` and `require` checks plus the project's `defaults.setup` (tasks also get its `env`), and run in their own session with no terminal. A task runs at the project root; `rr run` keeps the directory you ran it from. A parallel task run with `--local` uses the local host as its one worker, and waits for its lock the same way: one `lock` `waiting` event in structured output, and `INTERRUPTED` on Ctrl+C before any subtask has started. Structured output names the host (`dev`), skips sync with `reason: in_place`, and `details.local_reason` or `details.fallback` still says why the run is here.
+- `--local`, local mode (a project with `local_fallback` on and no `host`/`hosts`), and a `local_fallback` run go through the local host, as if `--host` had named it. They take its lock (waiting up to `lock.timeout`, and stopping with `INTERRUPTED` if you press Ctrl+C), get its `setup_commands` and `require` checks plus the project's `defaults.setup` (tasks also get its `env`, `rr run` its `shell`), and run in their own session with no terminal. A task runs at the project root; `rr run` keeps the directory you ran it from. A parallel task run with `--local` uses the local host as its one worker, and waits for its lock the same way: one `lock` `waiting` event in structured output, and `INTERRUPTED` on Ctrl+C before any subtask has started. Structured output names the host (`dev`), skips sync with `reason: in_place`, and `details.local_reason` or `details.fallback` still says why the run is here.
 - Without a local host, those runs execute here directly: no lock, none of a host's settings, the command attached to your terminal, reported as host `local` with sync skipped as `local`.
 - `local_fallback` still applies when no host can be used, but with a local host in the pool that rarely happens, since it's always reachable. When every host is locked and the local host is busy (in this run's pool or not, for example left out by `hosts:` or `--tag`), `rr` waits for a host (up to `lock.wait_timeout`) and then fails, even with `local_fallback: always`.
 
@@ -321,10 +321,11 @@ monitor:
 
 ### Project defaults
 
-Settings under `defaults` apply to everything the project runs:
+Settings under `defaults` save repeating the same lines in every task:
 
 ```yaml
 defaults:
+  hosts: [big-box, mini]
   setup:
     - source ~/rr-env.sh
   env:
@@ -333,7 +334,8 @@ defaults:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `defaults.setup` | list | `[]` | Commands prepended (with `&&`) before every command, after host `setup_commands`. Applies to tasks and parallel subtasks, locally and on remote hosts, and to ad-hoc `rr run` / `rr exec` on remote hosts only. |
+| `defaults.setup` | list | `[]` | Commands prepended (with `&&`) before every command, after host `setup_commands`. Applies to tasks and parallel subtasks, locally and on remote hosts, and to ad-hoc `rr run` / `rr exec` on any host, a [local host](#local-host) included. An `rr run` on this machine without a local host skips it. |
+| `defaults.hosts` | list | `[]` | The `hosts:` list for every task that has none of its own. See [Host-restricted tasks](#host-restricted-tasks). |
 | `defaults.env` | map | `{}` | Environment variables for all tasks, including parallel subtasks. Overrides host env; overridden by task env. See [How commands are built](#how-commands-are-built). |
 
 ### How commands are built
@@ -359,7 +361,7 @@ Env values are double-quoted, so the shell expands some things and leaves the re
 
 One edge case follows from the quoting: a literal backslash can't sit directly before an expanded variable, because `\$` always means a literal `$`.
 
-Names must be valid shell variable names: letters, digits, and underscores, not starting with a digit. A value with an unclosed `${` or `$(`, or an unclosed quote inside `$(...)`, is rejected when the config loads, with an error naming the key. Commands run in the remote user's login shell (or `$SHELL` locally), which must be POSIX-compatible; fish is not supported (a `local: true` host uses `/bin/bash` in place of a non-POSIX `$SHELL`).
+Names must be valid shell variable names: letters, digits, and underscores, not starting with a digit. A value with an unclosed `${` or `$(`, or an unclosed quote inside `$(...)`, is rejected when the config loads, with an error naming the key. Task commands run in the remote user's login shell, which must be POSIX-compatible; fish is not supported. They don't use the host's `shell`, and `rr` doesn't source `~/.bashrc` or `~/.zshrc` for them, so put what they need on `PATH` in `setup_commands` or `env`. On this machine, parallel subtasks and a local host's tasks run under `sh`, other tasks under `$SHELL`.
 
 ## Host resolution order
 
@@ -418,7 +420,7 @@ rr run "pytest tests/ | tail -20"    # exit code comes from tail, not pytest
 `rr` won't rewrite your command's semantics, since `cmd | grep -q pattern` tolerates upstream failure on purpose. Two things help:
 
 - When a piped run collects zero tests, `rr` warns and sets `details.piped_exit_code` so the misleading exit code is visible.
-- To propagate the failure, enable `pipefail` through the host's `shell` field:
+- To propagate the failure from `rr run` and `rr exec`, enable `pipefail` through the host's `shell` field:
 
   ```yaml
   hosts:
@@ -427,6 +429,8 @@ rr run "pytest tests/ | tail -20"    # exit code comes from tail, not pytest
   ```
 
   Note `bash`, not `sh`: `dash` (Debian/Ubuntu's `/bin/sh`) doesn't support `pipefail`.
+
+  Tasks don't use `shell`. Start the task's command with `set -o pipefail;` instead, which works when the host's login shell is bash or zsh.
 
 The same trap applies one level up, where no host config can reach it. Piping `rr` itself discards `rr`'s exit code:
 
@@ -474,7 +478,7 @@ sync:
 |-------|------|---------|-------------|
 | `exclude` | list | see below | Patterns for files not sent to remote. |
 | `preserve` | list | see below | Patterns for files not deleted on remote. |
-| `respect_gitignore` | bool | `true` | Apply the repository-root `.gitignore` as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
+| `respect_gitignore` | bool | `true` | Apply the `.gitignore` in the project root (the directory holding `.rr.yaml`) as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
 | `flags` | list | `[]` | Extra flags passed to rsync when syncing. Pulls don't use them, since a `--delete` here would delete local files. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
 | `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
@@ -613,7 +617,7 @@ lock:
 | `timeout` | duration | `5m` | How long to wait for a lock on a single host. |
 | `wait_timeout` | duration | `1m` | How long to round-robin when all hosts are locked. |
 | `stale` | duration | `90s` | When to consider a lock abandoned, measured from the holder's last heartbeat. |
-| `dir` | string | `/tmp/rr-locks` | Directory for lock files on remote. |
+| `dir` | string | `/tmp/rr-locks` | Directory for lock files on remote. If the host can't write there, the run fails with `LOCK_FAILED`, or skips that host with a warning when it has others to try. |
 
 ### How locking works
 
@@ -732,7 +736,7 @@ tasks:
 | `parallel` | list | if no run/steps | Subtask names to run concurrently across hosts. |
 | `setup` | string | no | Command to run before the task, once per host however many shards or subtasks run there. See [Setup phase](#setup-phase-once-per-host). |
 | `depends` | list | no | Task dependencies to run before this task. |
-| `hosts` | list | no | Restrict this task to specific hosts. |
+| `hosts` | list | no | Restrict this task to specific hosts. Defaults to `defaults.hosts`. See [Host-restricted tasks](#host-restricted-tasks). |
 | `env` | map | no | Environment variables for this task. See [How commands are built](#how-commands-are-built). |
 | `require` | list | no | Tools that must exist for this task. |
 | `pull` | list | no | Files to download from the remote after the task runs (see [Pulling files back](#pulling-files-back)). On a parallel task itself it has no effect and warns; set it on the subtasks. |
@@ -744,7 +748,7 @@ tasks:
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
 | `replaces` | list | no | Local commands this task stands in for, used by `rr hook`. See [Commands a task replaces](#commands-a-task-replaces). |
 
-**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`: rr refuses the combination.
+**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`, nor used on a task with `depends`: rr refuses the combination.
 
 **`--tty`** gives the command a terminal, so a `sudo` password prompt, an `apt` confirmation, or a REPL works the way it does over `ssh -t`. It's on `rr run`, `rr exec`, and non-parallel tasks, and it's for a person at an interactive shell: rr refuses it when stdin or stdout isn't a terminal, so agents and scripts should leave it off. Each command (each step, for a `steps:` task) gets the terminal only while it runs. Connecting, sync, and the summary happen as usual, and Ctrl+C reaches the remote command. A PTY merges stdout and stderr, so a `--tty` run skips the failure hints that read stderr. The run log still records the output, so `rr logs`, `--tail`, and test summaries keep working. rr refuses `--tty` with `--repeat`, on a parallel task, on a task with `depends` (unless `--skip-deps`), on a [local host](#local-host), and on Windows (use WSL). `--local` with no local host configured runs the command in your terminal directly, with no run log.
 
@@ -804,7 +808,7 @@ Vitest, Jest, Playwright and Bun understand `--shard=i/N`, and rr adds it where 
 ```yaml
 tasks:
   test-api:
-    run: uv run pytest --splits {shards} --group {shard} {args}   # pytest-split
+    run: uv run pytest -p no:randomly --splits {shards} --group {shard} {args}   # pytest-split
     shards: 4
 
   test-node:
@@ -812,7 +816,9 @@ tasks:
     shards: 4
 ```
 
-Runners split by test file, so a suite with fewer files than shards leaves some shards empty. They're listed in `details.no_tests_tasks`.
+Keep `-p no:randomly` in the pytest command. pytest-split picks tests by their position in the collected list, and pytest-randomly shuffles that list differently in each shard. With both on, some tests run twice, others don't run at all, and every shard still passes. The option does nothing if pytest-randomly isn't installed. To keep the shuffling, give every shard the same seed instead: `--randomly-seed=1`.
+
+Vitest, Jest, Bun and Node split by test file, and so does Playwright unless `fullyParallel` is on, so a suite with fewer files than shards leaves some shards empty. They're listed in `details.no_tests_tasks`.
 
 npm passes options to a script only after a `--`, so write `npm test -- {args}`. rr refuses a sharded `npm test` without it, because every shard would run the whole suite.
 
@@ -938,7 +944,8 @@ Benefits:
 - Run `rr test` to run everything
 - Add a 4th split to `test-opendata` and `test` automatically includes it
 - No manual flattening or repetition required
-- Diamond dependencies are deduplicated (if the same task is reachable through multiple paths, it runs once)
+
+A task listed in more than one group runs once for each.
 
 Use `--dry-run` to see the expanded task list:
 
@@ -1165,6 +1172,32 @@ machine, the same way it overrides the project's `hosts:` list. A shared
 `.rr.yaml` can't name each person's local host, so a pin can't allow it any
 other way.
 
+When most tasks need the same list, put it in `defaults.hosts` and write
+`hosts:` only on the exceptions:
+
+```yaml
+hosts: [big-box, mini, old-laptop]
+
+defaults:
+  hosts: [big-box, mini]     # Tests need more memory than old-laptop has
+
+tasks:
+  test:
+    run: pytest {args}       # big-box or mini
+  lint:
+    run: ruff check .
+    hosts: []                # Any of the three
+  train:
+    run: python train.py
+    hosts: [big-box]         # Only big-box
+```
+
+A task's own `hosts:` replaces the default list, and `hosts: []` lifts it.
+Everything above about a restricted task applies to a task that gets its hosts
+this way. `rr run` and `rr exec` aren't tasks, so they can still use any host in
+the project's `hosts:`. A name in `defaults.hosts` that isn't in your global
+config fails with `HOST_NOT_FOUND`.
+
 ### Commands a task replaces
 
 A coding agent tends to run `npx vitest run` out of habit, on the machine you're working on. List the commands a task stands in for, and `rr hook` stops the agent and gives it the rr command instead:
@@ -1206,7 +1239,7 @@ You cannot name a task after a built-in command. These names are reserved:
 
 ## Requirements
 
-The `require` field declares tools that must exist on remote hosts before commands run. rr verifies requirements after SSH connect but before file sync.
+The `require` field declares tools that must exist on remote hosts before commands run. rr verifies requirements after SSH connect but before file sync. In a parallel or sharded run, a host that lacks a subtask's tools leaves that subtask to the other hosts, with a warning, and the subtask fails only when no host can run it.
 
 ### Configuration levels
 
@@ -1259,7 +1292,7 @@ tasks:
 
 A missing tool fails the run with a `DEPENDENCY_MISSING` error listing what's missing. `rr provision` installs missing tools on your hosts, for tools that have a built-in installer (`--check` reports without installing, `--yes` skips prompts, `--host` targets one host).
 
-**Built-in installers:** `go`, `node`, `npm`, `yarn`, `pnpm`, `bun`, `deno`, `python`/`python3`, `pip`, `uv`/`uvx`, `rust`/`rustc`/`cargo`, `ruby`, `gem`, `java`/`javac`, `make`, `git`, `docker`, `kubectl`, `terraform`, `aws`, `gcloud`, `jq`, `curl`, `wget`, `rsync`, `ripgrep`/`rg`, `fd`, `fzf`, `tree`, `htop`, `tmux`, `vim`, `nvim`/`neovim`, `chromium`. Other tools can still be listed in `require`; `rr` checks for them but can't install them.
+**Built-in installers:** `go`, `node`, `npm`, `yarn`, `pnpm`, `bun`, `deno`, `python`/`python3`, `pip`, `uv`/`uvx`, `rust`/`rustc`/`cargo`, `ruby`, `gem`, `java`/`javac`, `make`, `git`, `docker`, `kubectl`, `terraform`, `aws`, `gcloud`, `jq`, `curl`, `wget`, `rsync`, `ripgrep`/`rg`, `fd`, `fzf`, `tree`, `htop`, `tmux`, `vim`, `nvim`/`neovim`, `chromium`/`chromium-browser`. Other tools can still be listed in `require`; `rr` checks for them but can't install them.
 
 ### CLI flags
 
@@ -1290,7 +1323,7 @@ Output is controlled by CLI flags. The old `output:` config section was never re
 | `--no-phases` | Suppress intermediate phase events (connect, sync, exec). The final result event is still emitted. |
 | `--machine`, `-m` | No-op, kept for compatibility (JSON is already the default). |
 
-The result event's `details` can include `summary` (test counts), `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `log_file`, `hint`, `remote_cwd`, and `path_rewrites`.
+The result event's `details` can include `summary` (test counts), `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
 
 ### Test output parsing
 
@@ -1418,7 +1451,7 @@ The header shows a count of active alerts whenever anything is firing, regardles
 | `RR_METRIC` | `cpu`, `ram`, or `gpu` |
 | `RR_VALUE` | The metric value, to one decimal place |
 
-Hook failures are ignored. There's nowhere safe to print an error inside a full-screen TUI, and a broken hook shouldn't take down the dashboard, so test your command outside `rr monitor` first.
+Hook failures are ignored, and a hook still running after 10 seconds is killed. There's nowhere safe to print an error inside a full-screen TUI, and a broken hook shouldn't take down the dashboard, so test your command outside `rr monitor` first.
 
 ## Environment variables
 
@@ -1476,7 +1509,7 @@ Fields that accept durations use Go's duration format:
 | "task 'X' can't depend on itself" | Remove self-reference from depends list |
 | "task 'X' has 'shards' on a compound command, so rr can't tell where --shard goes" | Put `{args}` where the test runner's arguments belong, or `{shard}` and `{shards}` where the numbers do |
 | "circular dependency detected: A -> B -> A" | Break the cycle by removing one of the dependencies |
-| "task 'X' has both 'parallel' and 'depends'" | Parallel tasks can't have dependencies; use depends inside subtasks instead |
+| "task 'X' has both 'parallel' and 'depends'" | Keep one of the two. To run something before a parallel group, use `depends` with a [`parallel` group](#parallel-groups-in-dependencies) in the list. A parallel run ignores its subtasks' own `depends` |
 | "parallel task 'X' references non-existent task 'Y'" | Add the missing subtask or fix the reference |
 | "task 'X' has output 'Y' but it needs to be one of: ..." | Use `progress`, `stream`, `verbose`, or `quiet` |
 | "... has an invalid variable name 'X'" | Env names must be letters, digits, and underscores, not starting with a digit |

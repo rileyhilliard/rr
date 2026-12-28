@@ -28,18 +28,19 @@ defaults:
   local_fallback: never   # never | on-unreachable | always (true = always, false = never)
   probe_timeout: 2s
   rewrite_paths: true     # Rewrite local absolute paths in commands to remote paths
+  prune_idle_days: 14     # Remove remote dirs unused this long after a sync (0 keeps them)
 ```
 
 ### Host Options
 
 | Field | Purpose |
 |-------|---------|
-| `ssh` | List of SSH connection strings, tried in order (not allowed with `local`) |
+| `ssh` | List of SSH connection strings, dialed at once with earlier ones preferred (not allowed with `local`) |
 | `dir` | Working directory on remote (supports variable expansion; not allowed with `local`) |
 | `local` | `true` makes this host the machine rr runs on (see [Local Host](#local-host)) |
 | `tags` | Labels for filtering with `--tag` flag |
-| `env` | Environment variables set for all commands |
-| `shell` | Shell invocation the command is appended to (default: `${SHELL:-/bin/bash} -c`, after sourcing `~/.bashrc` and `~/.zshrc` if present; a local host skips the sourcing and keeps rr's environment). Use `"zsh -l -c"` for a login shell or `"bash -o pipefail -c"` to catch failures inside pipes |
+| `env` | Environment variables for tasks. `rr run` and `rr exec` don't get them |
+| `shell` | For `rr run` and `rr exec`, not tasks: shell invocation the command is appended to (default: `${SHELL:-/bin/bash} -c`, after sourcing `~/.bashrc` and `~/.zshrc` if present; a local host skips the sourcing and keeps rr's environment). Use `"zsh -l -c"` for a login shell or `"bash -o pipefail -c"` to catch failures inside pipes |
 | `setup_commands` | Commands run before every remote command (`run`, `exec`, tasks) |
 | `require` | Tools that must exist on this host |
 
@@ -54,7 +55,7 @@ hosts:
     tags: [fast]
 ```
 
-It's selected in host order, takes the same lock (on this machine, so two rr runs don't pile onto it), gets a worker in parallel tasks, and works with `--host dev`, `--tag`, `rr status`, `rr doctor`, `rr monitor`, and `rr unlock dev`. Commands get its `setup_commands`, `shell`, and `require` checks like a remote host, and tasks also get its `env` (`rr run` doesn't apply host `env` on any host). Commands start in your home dir like an SSH session, and don't re-source `~/.bashrc`/`~/.zshrc`, so an activated venv or `nvm use` stays in effect.
+It's selected in host order, takes the same lock (on this machine, so two rr runs don't pile onto it), gets a worker in parallel tasks, and works with `--host dev`, `--tag`, `rr status`, `rr doctor`, `rr monitor`, and `rr unlock dev`. Commands get its `setup_commands` and `require` checks like a remote host, `rr run` and `rr exec` its `shell`, and tasks its `env` (`rr run` doesn't apply host `env` on any host). Commands start in your home dir like an SSH session, and don't re-source `~/.bashrc`/`~/.zshrc`, so an activated venv or `nvm use` stays in effect.
 
 It runs **in place** in the local project dir: no sync, no path rewriting, and output files land in your checkout. `pull:`/`--pull` copy from the project dir to the dest (skipped, `reason: same_dir`, when the dest is the project dir), and parallel subtasks get their own `<dest>/<name>_<index>/` copy. `rr sync` and `rr pull` never default to it, and `--host dev` with them is a config error. Only one host can be local, it can't be named `local` (reserved for bare local runs), and `local: true` fails validation on Windows.
 
@@ -145,6 +146,7 @@ tasks:
 |-------|---------|
 | `setup` | Commands run before every task and every remote `rr run`/`rr exec` |
 | `env` | Environment variables applied to all tasks |
+| `hosts` | The `hosts:` list for every task without its own. A task's list replaces it, `hosts: []` lifts it, and `rr run`/`rr exec` ignore it. An unknown name fails with `HOST_NOT_FOUND` |
 
 Project-level `local_fallback` and `rewrite_paths` override the global `defaults` values.
 
@@ -186,7 +188,7 @@ When `respect_gitignore` is true, rr reads the repo-root `.gitignore` (nested `.
 |-------|---------|---------|
 | `enabled` | `true` | Enable distributed locking |
 | `timeout` | `5m` | How long to wait for a lock on a single host |
-| `wait_timeout` | `1m` | With several hosts all locked, how long to keep cycling before failing (or falling back locally with `local_fallback: always`) |
+| `wait_timeout` | `1m` | With several hosts all locked, how long to keep cycling before failing. With `local_fallback: always`, rr falls back right away, and waits first only when one of the holders was started from this machine |
 | `stale` | `90s` | Time without a heartbeat before a lock is considered dead |
 | `dir` | `/tmp/rr-locks` | Remote directory holding the lock (`<dir>/rr.lock/`) |
 
@@ -198,7 +200,7 @@ rr uses `--config`, else `.rr.yaml` in the current directory, else the nearest o
 
 ## Config Warnings and Reserved Names
 
-rr reports config it accepts but ignores, once per invocation, as a `config` phase event with `status: warn` (a styled warning with `--pretty`). That covers unknown keys (usually typos), the removed `output:` section, the removed `defaults.host` global key, `pull:` on a parallel task, and `output:` on a non-parallel task. The config still loads; remove what the warning names.
+rr reports config it accepts but ignores, once per invocation, as a `config` phase event with `status: warn` (a styled warning with `--pretty`). That covers unknown keys (usually typos), the removed `output:` section, the removed `defaults.host` global key, `pull:` on a parallel task, `setup:` on a task with only `depends`, and `output:` on a non-parallel task. The config still loads; remove what the warning names.
 
 Task names can't shadow built-in commands. `run`, `exec`, `sync`, `pull`, `logs`, `provision`, `prune`, `ps`, `locks`, `hook`, `doctor`, and the rest are reserved; a task with a reserved name fails validation with `CONFIG_INVALID` and a suggestion to rename it.
 

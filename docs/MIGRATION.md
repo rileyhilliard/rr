@@ -82,6 +82,16 @@ rr prune
 
 **`${PROJECT}` outside git is the directory that holds `.rr.yaml`.** It used to be the directory you ran rr from. If you ran rr from a subdirectory of a project that isn't in git, the next run syncs to a new directory on the host. The old one is yours to delete.
 
+**`rr sync` from a subdirectory syncs the project root.** It used to replace the whole remote project with that subdirectory.
+
+**`rr run --repeat` uses your current subdirectory.** It used to run at the project root. Add `--cwd .` to keep that. `--pull`, `--pull-dest`, `--tail` and `--probe-timeout` had no effect with `--repeat` and now fail with `CONFIG_INVALID`.
+
+**More files may sync.** A `.gitignore` pattern with a slash, such as `docs/build/`, now only matches from the `.gitignore`'s directory, as in git. It used to skip `pkg/docs/build/` too. Add such paths to `sync.exclude` if you don't want them on the host.
+
+**`timeout` stops `run` and `steps` tasks (since v0.30.1).** It was ignored there. The task exits 124 when it runs out, so raise a `timeout` that's too short.
+
+**Waiting runs queue (since v0.30.1).** The run that has waited longest gets the host next. rr 0.30.0 and older don't queue and can still jump ahead, so upgrade rr on every machine that shares a host.
+
 ## Upgrading from v0.28.0 (local host routing, task pins, config search, lock interrupts)
 
 **Runs on this machine report the local host's name.** If your global config has a host with `local: true` (say `dev`), `--local`, local mode and `local_fallback` runs now go through it. The connect events, the fallback `warn` event and the result say `host: "dev"` instead of `host: "local"`, a `lock` phase runs on `dev`, and sync is skipped with `reason: in_place` instead of `local`. To tell why a run was local, read `details.reason` on the connect event, or `details.local_reason` and `details.fallback` on the result; those are unchanged. Don't match `host == "local"`.
@@ -114,7 +124,7 @@ Checks were regraded at the same time, so a missing SSH agent, a missing default
 | --- | --- | --- |
 | No `.rr.yaml` found, or `--config` points at a missing file | `CONFIG_INVALID` | `CONFIG_NOT_FOUND` |
 | Host name not in the global config (`--host`, `hosts:`, `rr unlock`, `rr provision`, `rr host remove`, `rr monitor`) | `CONFIG_INVALID` or `CONFIG_NOT_FOUND` | `HOST_NOT_FOUND` |
-| rsync missing locally or on the host | `RSYNC_FAILED` | `DEPENDENCY_MISSING` |
+| rsync missing locally | `RSYNC_FAILED` | `DEPENDENCY_MISSING` |
 | `ssh-copy-id` missing (`rr setup`) | `SSH_CONNECTION_FAILED` | `DEPENDENCY_MISSING` |
 | Tools from `require:` missing on the host | `COMMAND_FAILED` | `DEPENDENCY_MISSING` |
 
