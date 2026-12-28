@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kevinburke/ssh_config"
@@ -57,12 +56,21 @@ func emitWarning(message string) {
 //
 // Connection settings are resolved from ~/.ssh/config when available. A user
 // or port in host wins over the config's.
+//
+// timeout covers everything up to the server's host key: connecting, any
+// proxy, and the server answering. Zero means no limit. Authentication has its
+// own limit, authTimeout.
 func Dial(host string, timeout time.Duration) (*Client, error) {
 	// Resolve connection settings from SSH config
 	settings := resolveSSHSettings(host)
 
 	// Build SSH client config
 	config, err := buildSSHConfig(settings)
+	if settings.agent != nil {
+		// Only the handshake uses the agent. After an authentication timeout
+		// this also ends the signature it may still be waiting for.
+		defer settings.agent.close()
+	}
 	if err != nil {
 		// If buildSSHConfig already returned a structured error, pass it through
 		var rrErr *errors.Error
@@ -76,6 +84,10 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 
 	// Dial with timeout, using ProxyCommand if configured
 	address := settings.address()
+	var hostKeyLimit <-chan time.Time
+	if timeout != 0 {
+		hostKeyLimit = time.After(timeout)
+	}
 	var conn net.Conn
 	if settings.hasProxy() {
 		conn, err = startProxy(proxyCmd(ParseTarget(host).Host, settings), settings)
@@ -105,21 +117,14 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 		}
 	}
 
-	// SSH handshake with timeout for proxy connections.
-	// For direct TCP, net.DialTimeout already enforces the timeout on the TCP connection.
-	// For proxy connections, we need our own timeout since the proxy may connect but the
-	// SSH handshake could stall (e.g., hung bastion host).
-	var proxyTimedOut atomic.Bool
-	if settings.hasProxy() {
-		timer := time.AfterFunc(timeout, func() {
-			proxyTimedOut.Store(true)
-			conn.Close()
-		})
-		defer timer.Stop()
-	}
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	sshConn, chans, reqs, err := handshake(conn, address, config, hostKeyLimit)
 	if err != nil {
 		conn.Close()
+
+		if stderrors.Is(err, ErrAuthUnfinished) {
+			return nil, authUnfinished(host, address)
+		}
+		hostKeyTimedOut := stderrors.Is(err, errHostKeyTimeout)
 
 		// Through a proxy, a timeout, or a dropped connection the proxy
 		// explained, is the proxy failing to reach the target. Close has
@@ -132,13 +137,17 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 			if pc, ok := conn.(*proxyConn); ok {
 				stderr = proxyStderr(pc.stderr.String())
 			}
-			if proxyTimedOut.Load() || (isConnClosed(err) && stderr != "") {
-				pe := &ProxyError{TimedOut: proxyTimedOut.Load(), Stderr: stderr, Err: err}
+			if hostKeyTimedOut || (isConnClosed(err) && stderr != "") {
+				pe := &ProxyError{TimedOut: hostKeyTimedOut, Stderr: stderr, Err: err}
 				return nil, proxyFailure(host, settings, timeout, pe)
 			}
 			if isConnClosed(err) {
 				return nil, targetClosed(host, settings, err)
 			}
+		}
+
+		if hostKeyTimedOut {
+			return nil, serverSilent(host, address, timeout)
 		}
 
 		// Check for host key mismatch error (provides detailed suggestion)
@@ -164,6 +173,103 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 		Host:    host,
 		Address: address,
 	}, nil
+}
+
+// authTimeout is how long authentication may take once the server has sent its
+// host key. It's longer than any dial timeout because the user may have to
+// approve a key in an agent or touch a security key. Waiting longer is
+// pointless: sshd's default LoginGraceTime hangs up after the same 2 minutes.
+var authTimeout = 2 * time.Minute
+
+// ErrAuthUnfinished is a dial whose server answered but whose authentication
+// ran out of time, usually because an SSH agent is waiting for the user. The
+// server hasn't refused any key.
+var ErrAuthUnfinished = stderrors.New("authentication failed to finish")
+
+// errHostKeyTimeout is a handshake that reached its limit before the server's
+// host key arrived.
+var errHostKeyTimeout = fmt.Errorf("no host key from the server: %w", os.ErrDeadlineExceeded)
+
+// handshake runs the SSH handshake on conn. It returns errHostKeyTimeout if
+// hostKeyLimit fires before the server's host key arrives, and
+// ErrAuthUnfinished if authentication then takes longer than authTimeout;
+// either way conn is closed.
+//
+// The handshake runs in its own goroutine because closing conn doesn't always
+// stop it: a signature waiting on the user blocks on the agent's socket. After
+// ErrAuthUnfinished the caller must close the agent connection config signs
+// with, or that goroutine and its request stay until the agent answers.
+func handshake(conn net.Conn, address string, config *ssh.ClientConfig, hostKeyLimit <-chan time.Time) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	answered := make(chan struct{})
+	// Once, because the client checks the host key again whenever the
+	// connection renegotiates its keys.
+	markAnswered := sync.OnceFunc(func() { close(answered) })
+	watched := *config
+	watched.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		markAnswered()
+		return config.HostKeyCallback(hostname, remote, key)
+	}
+
+	var (
+		sshConn ssh.Conn
+		chans   <-chan ssh.NewChannel
+		reqs    <-chan *ssh.Request
+		err     error
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer markAnswered() // a handshake that failed has no host key to wait for
+		sshConn, chans, reqs, err = ssh.NewClientConn(conn, address, &watched)
+	}()
+
+	if !endedBefore(answered, hostKeyLimit) {
+		conn.Close()
+		return nil, nil, nil, errHostKeyTimeout
+	}
+	if !endedBefore(done, time.After(authTimeout)) {
+		conn.Close()
+		return nil, nil, nil, ErrAuthUnfinished
+	}
+	return sshConn, chans, reqs, err
+}
+
+// endedBefore waits for a phase to end and reports whether it did so before
+// limit fired. A phase that ended just as the limit fired counts as ended. A
+// nil limit never fires.
+func endedBefore(ended <-chan struct{}, limit <-chan time.Time) bool {
+	select {
+	case <-ended:
+		return true
+	case <-limit:
+	}
+	select {
+	case <-ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// serverSilent is a server that took the connection but sent no host key
+// within the dial timeout: a frozen machine, or something other than sshd.
+func serverSilent(host, address string, timeout time.Duration) error {
+	return errors.WrapWithCode(
+		fmt.Errorf("no SSH response from %s within %s: %w", address, timeout, os.ErrDeadlineExceeded),
+		errors.ErrSSH,
+		fmt.Sprintf("Timed out waiting for '%s' at %s to answer over SSH", host, address),
+		"It accepted the connection, then said nothing. Check the machine isn't frozen and that this is its SSH port.")
+}
+
+// authUnfinished is a server that answered but didn't finish authenticating
+// within authTimeout. The host is reachable, so the text avoids "timeout",
+// which callers classify as an unreachable host.
+func authUnfinished(host, address string) error {
+	return errors.WrapWithCode(
+		fmt.Errorf("%w: %s answered, but signing in took longer than %s", ErrAuthUnfinished, address, authTimeout),
+		errors.ErrSSH,
+		fmt.Sprintf("Authentication with '%s' didn't finish", host),
+		fmt.Sprintf("Your SSH agent may be waiting for you. Look for an approval prompt or a security key to touch, then try again. To see where it stops: ssh -v %s", host))
 }
 
 // Close closes the SSH connection.
@@ -214,6 +320,9 @@ type sshSettings struct {
 	identityAgent  string   // IdentityAgent socket path from SSH config (if any)
 	identitiesOnly bool     // IdentitiesOnly yes: offer only the host's identity files' keys
 	encryptedKeys  []string // Keys that exist but are encrypted
+
+	// agent is the SSH agent buildSSHConfig opened, or nil. Dial closes it.
+	agent *agentSession
 
 	hostKeyAlias     string        // HostKeyAlias from SSH config, lowercased as ssh does; "" for none
 	ignoredAlias     string        // HostKeyAlias rr can't use (see canUseHostKeyAlias); "" for none
@@ -520,7 +629,12 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 		// files are offered: every other key counts against the server's
 		// MaxAuthTries, and an agent with a handful of keys can use them up
 		// before the right one is tried.
-		agentSocket, fromAgent := agentSigners(settings.identityAgent)
+		var agentSocket string
+		var fromAgent func() ([]ssh.Signer, error)
+		settings.agent = openAgent(settings.identityAgent)
+		if settings.agent != nil {
+			agentSocket, fromAgent = settings.agent.socket, settings.agent.signers
+		}
 		if fromAgent != nil && settings.identitiesOnly {
 			identities := defaultKeys
 			if len(settings.identityFiles) > 0 {
@@ -614,103 +728,95 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 	}, nil
 }
 
-// agentConn holds the reusable SSH agent connection for the default SSH_AUTH_SOCK.
-var (
-	agentConn     net.Conn
-	agentClient   agent.ExtendedAgent
-	agentConnOnce sync.Once
-)
+// agentListTimeout is how long an SSH agent has to list its keys. That takes
+// milliseconds unless the agent is stuck, or busy with a prompt.
+var agentListTimeout = 10 * time.Second
 
-// perHostAgentConns tracks agent connections opened for per-host IdentityAgent sockets.
+// agentSession is one dial's connection to an SSH agent. Dials don't share
+// one, because an agent answers a connection's requests in order: a signature
+// waiting for approval would hold up every other dial, and giving up on it
+// would cut theirs off.
+type agentSession struct {
+	socket  string // names the agent in warnings
+	conn    net.Conn
+	signers func() ([]ssh.Signer, error)
+}
+
+// openAgentConns are the connections of agent sessions not yet closed.
 var (
-	perHostAgentConns   []net.Conn
-	perHostAgentConnsMu sync.Mutex
+	openAgentConns   = map[net.Conn]struct{}{}
+	openAgentConnsMu sync.Mutex
 )
 
 // sshAgentAuth returns an auth method using the SSH agent if available.
 // If identityAgent is set, it uses that socket path instead of SSH_AUTH_SOCK.
 // If identityAgent is "none", agent auth is explicitly disabled.
-// The default SSH_AUTH_SOCK connection is cached; per-host connections are tracked for cleanup.
 func sshAgentAuth(identityAgent string) ssh.AuthMethod {
-	_, signers := agentSigners(identityAgent)
-	if signers == nil {
+	session := openAgent(identityAgent)
+	if session == nil {
 		return nil
 	}
-	return ssh.PublicKeysCallback(signers)
+	return ssh.PublicKeysCallback(session.signers)
 }
 
-// agentSigners returns the agent's socket path and key source for
-// sshAgentAuth, or a nil source when there's no usable agent or it holds no
-// keys. The socket names the agent in warnings.
-func agentSigners(identityAgent string) (string, func() ([]ssh.Signer, error)) {
-	if identityAgent == "none" {
-		return "", nil
+// openAgent connects to the agent at identityAgent, or at SSH_AUTH_SOCK when
+// that's empty. It returns nil when there's no usable agent or it holds no
+// keys: an empty agent causes auth failures when placed before other methods.
+// An agent that doesn't list its keys in time is skipped with a warning, so
+// the host's key files still get their turn. The caller closes the session.
+func openAgent(identityAgent string) *agentSession {
+	socket := identityAgent
+	if socket == "none" {
+		return nil
 	}
-
-	// Per-host IdentityAgent: open a dedicated connection (not cached globally
-	// since different hosts may use different agent sockets)
-	if identityAgent != "" {
-		conn, err := net.Dial("unix", identityAgent)
-		if err != nil {
-			return "", nil
-		}
-
-		client := agent.NewClient(conn)
-		signers, err := client.Signers()
-		if err != nil || len(signers) == 0 {
-			conn.Close()
-			return "", nil
-		}
-
-		// Only track the connection for cleanup if we're actually using it
-		perHostAgentConnsMu.Lock()
-		perHostAgentConns = append(perHostAgentConns, conn)
-		perHostAgentConnsMu.Unlock()
-
-		return identityAgent, client.Signers
-	}
-
-	// Default: use SSH_AUTH_SOCK with cached connection
-	socket := os.Getenv("SSH_AUTH_SOCK")
 	if socket == "" {
-		return "", nil
+		socket = os.Getenv("SSH_AUTH_SOCK")
+	}
+	if socket == "" {
+		return nil
 	}
 
-	agentConnOnce.Do(func() {
-		conn, err := net.Dial("unix", socket)
-		if err != nil {
-			return
-		}
-		agentConn = conn
-		agentClient = agent.NewClient(conn)
-	})
-
-	if agentClient == nil {
-		return "", nil
+	conn, err := net.DialTimeout("unix", socket, agentListTimeout)
+	if err != nil {
+		return nil
 	}
+	openAgentConnsMu.Lock()
+	openAgentConns[conn] = struct{}{}
+	openAgentConnsMu.Unlock()
+	session := &agentSession{socket: socket, conn: conn, signers: agent.NewClient(conn).Signers}
 
-	// Only return agent auth if the agent actually has keys.
-	// An empty agent causes auth failures when placed before other methods.
-	signers, err := agentClient.Signers()
+	limit := time.AfterFunc(agentListTimeout, func() { conn.Close() })
+	signers, err := session.signers()
+	if !limit.Stop() {
+		warnOnce("agent-list:"+socket, fmt.Sprintf(
+			"The SSH agent at %s didn't list its keys within %s, maybe because it's waiting for you to approve something; trying key files only", socket, agentListTimeout))
+		session.close()
+		return nil
+	}
 	if err != nil || len(signers) == 0 {
-		return "", nil
+		session.close()
+		return nil
 	}
-
-	return socket, agentClient.Signers
+	return session
 }
 
-// CloseAgent closes all SSH agent connections (both default and per-host).
+// close hangs up on the agent, which fails any request still waiting on it.
+func (s *agentSession) close() {
+	openAgentConnsMu.Lock()
+	delete(openAgentConns, s.conn)
+	openAgentConnsMu.Unlock()
+	s.conn.Close()
+}
+
+// CloseAgent closes the SSH agent connections of dials still in progress.
 // This should be called when the application is shutting down.
 func CloseAgent() {
-	if agentConn != nil {
-		agentConn.Close()
-	}
-	perHostAgentConnsMu.Lock()
-	for _, conn := range perHostAgentConns {
+	openAgentConnsMu.Lock()
+	defer openAgentConnsMu.Unlock()
+	for conn := range openAgentConns {
 		conn.Close()
 	}
-	perHostAgentConns = nil
-	perHostAgentConnsMu.Unlock()
+	clear(openAgentConns)
 }
 
 // identityPublicKeys returns the public keys of the given identity files,
@@ -948,7 +1054,7 @@ func proxyStartFailure(host string, settings *sshSettings, startErr *proxyStartE
 }
 
 // isConnClosed reports whether a handshake error is the connection going
-// away under it: the proxy exited, or rr closed it at the timeout.
+// away under it: the proxy exited, or the server hung up.
 func isConnClosed(err error) bool {
 	if stderrors.Is(err, io.EOF) || stderrors.Is(err, io.ErrUnexpectedEOF) ||
 		stderrors.Is(err, net.ErrClosed) || stderrors.Is(err, os.ErrClosed) {
