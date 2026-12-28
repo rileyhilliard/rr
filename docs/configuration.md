@@ -86,6 +86,7 @@ logs:
 | `defaults.local_fallback` | string | `never` | When to run locally: `never`, `on-unreachable` (hosts down or unconfigured), or `always` (also when every host is locked). A local run goes through the [local host](#local-host) if you have one. Booleans still work: `true` = `always`, `false` = `never`. |
 | `defaults.probe_timeout` | duration | `2s` | How long to wait when testing SSH connectivity. |
 | `defaults.rewrite_paths` | bool | `true` | Rewrite local absolute paths in commands and task args to their remote equivalents before running. |
+| `defaults.prune_idle_days` | int | `14` | Remove a synced directory from a host after this many days without a sync. `0` keeps them. See [Remote cleanup](#remote-cleanup). |
 | `logs.dir` | string | `~/.rr/logs` | Where run logs are written (single runs and parallel tasks). |
 | `logs.keep_runs` | int | `10` | Keep this many recent runs per task. `0` disables count-based cleanup. |
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
@@ -209,21 +210,7 @@ mirror. The main checkout keeps its plain name. Expect a cold first sync per
 worktree, and remember `preserve`d directories (like `.venv`) start empty in
 the new remote dir. Disable per project with `sync.worktree_isolation: false`.
 
-Removing a worktree locally leaves its remote directory behind, so a machine
-that churns through worktrees fills the remote disk. Every sync removes the
-remote directories of worktrees that no longer exist locally (disable with
-`sync.prune_worktrees: false`), and `rr prune` cleans hosts that have not been
-synced to since a worktree was removed:
-
-```bash
-rr prune                 # every project host
-rr prune --dry-run       # list what would be removed
-rr prune --host m4-mini  # one host
-```
-
-Prune only ever removes `<repo>@<worktree>` directories beside the project's
-remote dir, never the main checkout's, and it skips directories whose sync
-marker names a different machine.
+Remote copies are cleaned up for you, see [Remote cleanup](#remote-cleanup).
 
 ## Project config (.rr.yaml)
 
@@ -480,7 +467,7 @@ sync:
 | `flags` | list | `[]` | Extra flags passed to rsync when syncing. Pulls don't use them, since a `--delete` here would delete local files. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
 | `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
-| `prune_worktrees` | bool | `true` | After a sync, remove remote `repo@worktree` directories whose worktree no longer exists locally. |
+| `prune_worktrees` | bool | `true` | After a sync, remove the remote directories nothing needs any more. See [Remote cleanup](#remote-cleanup). |
 
 ### Default excludes
 
@@ -556,6 +543,39 @@ Patterns use rsync filter syntax:
 - `/build/` - Match `build/` at the root only
 - `**/*.log` - Match `.log` files in any subdirectory
 
+### Remote cleanup
+
+Every checkout and worktree you sync leaves a copy on the host, with its own `node_modules` or `.venv`. After each sync, rr looks at the directories beside the project's own on that host and removes the ones nothing needs any more:
+
+| Reason | What goes |
+|--------|-----------|
+| `worktree_gone` | A `<repo>@<worktree>` directory of this project whose git worktree no longer exists, in this clone or another one |
+| `source_gone` | A directory synced from this machine more than an hour ago whose local directory no longer exists. If several worktrees share it (`worktree_isolation: false`), it also has to be idle |
+| `idle` | A directory synced from this machine and not synced again for 14 days. The next run there does a full sync |
+
+The last two rules cover every project on this machine that syncs into the same parent directory, so `~/rr/${PROJECT}` keeps all of `~/rr` tidy. rr goes by the `.rr-source` marker each sync writes. It never removes the current project's directory, one synced from another machine, a copy without a marker (unless it's a `<repo>@<worktree>` of this project), or your home directory. A source on a disk that isn't attached doesn't count as gone.
+
+A removed directory moves to `.rr-trash-<uid>` beside the others and is deleted in the background, so a sync doesn't wait for it.
+
+Change the idle limit in `~/.rr/config.yaml`, or set it to `0` to keep idle directories:
+
+```yaml
+defaults:
+  prune_idle_days: 30
+```
+
+`prune_worktrees: false` in `.rr.yaml` turns cleanup off after this project's syncs and keeps other projects' syncs away from its directories.
+
+`rr prune` does the same on every host of the project. Use it for hosts you haven't synced to in a while, and once after upgrading from rr 0.30 or older: syncs leave directories from before the upgrade alone, because their markers don't say whether the project allows cleanup.
+
+```bash
+rr prune --dry-run       # list what would be removed, and why
+rr prune                 # every project host
+rr prune --host m4-mini  # one host
+```
+
+It takes each host's lock while it works. A host that's running something is left alone and reported as `busy`, and the command exits 1.
+
 ## Lock
 
 Distributed locking prevents multiple `rr` instances from running on the same host simultaneously.
@@ -589,7 +609,7 @@ lock:
 
 Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place after 20 seconds. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
 
-`rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock.
+`rr ps` shows who holds each host and which runs are waiting for it, in order. It only reads, so it's safe to run at any time. `rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock.
 
 ### Load balancing with multiple hosts
 
@@ -687,10 +707,12 @@ tasks:
 | `require` | list | no | Tools that must exist for this task. |
 | `pull` | list | no | Files to download from the remote after the task runs (see [Pulling files back](#pulling-files-back)). On a parallel task itself it has no effect and warns; set it on the subtasks. |
 | `fail_fast` | bool | no | Stop all tasks on first failure (parallel/depends tasks). |
-| `max_parallel` | int | no | Limit concurrent tasks (parallel tasks only). |
+| `max_parallel` | int | no | Limit concurrent tasks (parallel and sharded tasks only). |
+| `shards` | int | no | Split a run of the whole task into this many commands over the hosts. See [Sharded task](#sharded-task). |
 | `timeout` | duration | no | How long the task may run, counted from when its command starts (waiting for a lock and syncing don't count). A `run`, `steps` or `depends` task that hits it is stopped along with everything running under it, background processes included, frees the host and exits 124, with the reason in `details.error`. Per subtask on parallel tasks and `--repeat`, total on `depends` tasks; a subtask's or dependency's own `timeout` applies too, so the shorter one wins. On a local host or under `--tty`, a process that moved to a session of its own can outlive it. With `--local` on a machine that has no local host configured, only the command's shell is killed. |
 | `output` | string | no | Default output mode for parallel tasks: `progress` (default), `stream`, `verbose`, or `quiet`. CLI flags override it. Validated on every task; on a non-parallel task it has no effect and warns. |
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
+| `replaces` | list | no | Local commands this task stands in for, used by `rr hook`. See [Commands a task replaces](#commands-a-task-replaces). |
 
 **CLI flags for non-parallel tasks:** `--host`, `--tag`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`.
 
@@ -731,6 +753,41 @@ Run with: `rr test`
 7. Logs are saved to `<logs.dir>/<task>-<timestamp>/` (default `~/.rr/logs`)
 
 This performance-based work-stealing ensures efficient distribution across heterogeneous hosts. If you have 6 tasks across 3 hosts where one host is slower, the fast hosts grab more tasks (e.g., 3-2-1 distribution) instead of round-robin (2-2-2).
+
+#### Sharded task
+
+`shards: N` splits one test suite over your hosts, with no subtasks to write:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    shards: 6
+```
+
+- `rr test` runs the whole suite as 6 commands, `npx vitest run --shard=1/6` to `--shard=6/6`, on whichever hosts are free.
+- `rr test src/cart.test.ts` runs that one command on one host. A filtered run is usually too small to be worth splitting.
+
+Vitest, Jest, Playwright and Bun understand `--shard=i/N`, and rr adds it where `{args}` is, or at the end. For any other runner, put the numbers in yourself with `{shard}` (from 1) and `{shards}`:
+
+```yaml
+tasks:
+  test-api:
+    run: uv run pytest --splits {shards} --group {shard} {args}   # pytest-split
+    shards: 4
+```
+
+Use more shards than you have hosts, about twice as many, so that a fast host takes more of them and one slow shard doesn't hold up the run. Every shard pays the runner's startup time, so if that's most of a shard, use fewer.
+
+| Flag | Description |
+|------|-------------|
+| `--shards N` | Split into N shards, with or without arguments. `--shards 1` runs the suite whole on one host |
+| `--dry-run` | Show each shard's command without running anything |
+| `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs` | As for a parallel task. They only apply to a run that's split |
+
+The shards share the task's `hosts`, `env`, `require`, `timeout` and `pull`; `timeout` counts per shard. They're named `test-1-of-6` and so on in the results and logs. Shards on the same host run one after another in the same directory, so a file each one writes (a coverage or junit report) needs `{shard}` in its name.
+
+A sharded task works as a subtask of a parallel task too: its shards join the other subtasks. With `--local`, or when no host can be reached and `local_fallback` applies, the suite runs whole on this machine. A task with `depends` or `steps` can't have shards.
 
 #### Setup phase (once per host)
 
@@ -1055,6 +1112,35 @@ machine, the same way it overrides the project's `hosts:` list. A shared
 `.rr.yaml` can't name each person's local host, so a pin can't allow it any
 other way.
 
+### Commands a task replaces
+
+A coding agent tends to run `npx vitest run` out of habit, on the machine you're working on. List the commands a task stands in for, and `rr hook` stops the agent and gives it the rr command instead:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    replaces: [vitest run, npm test]              # anywhere in the project
+  test-api:
+    run: cd apps/api && uv run pytest {args}
+    replaces: [{command: pytest, in: apps/api}]   # in one directory
+```
+
+An agent that types `cd src && npx vitest run a.test.ts` then gets this, and the command doesn't run:
+
+```
+Run this through rr so it uses the shared test machines:
+  rr test src/a.test.ts
+The 'test' task replaces 'vitest run' here (.rr.yaml). To run it on this machine anyway, put RR_LOCAL=1 in front.
+```
+
+- An entry matches commands that start with its words. The longest match wins, then the entry whose `in` is closest above the command's directory. List `vitest run` rather than `vitest`, which would also stop `vitest list`.
+- Runners in front don't matter: `npx`, `bunx`, `pnpm`, `pnpm exec`, `yarn`, `timeout 300`, `env`, `bash -c '...'` and a path such as `node_modules/.bin/vitest` all match.
+- With `in`, the task's path arguments are relative to that directory, as in the example. Without it they're relative to the project root. rr rewrites the paths the agent typed to fit.
+- Two tasks can't claim the same command in the same directory. An entry has to be a single command, so no pipes or `&&`.
+
+`rr hook` lets everything else through: help, version and list flags, `RR_LOCAL=1`, `CI`, a machine with no hosts configured, and any command it can't read. Setup for Claude Code and Codex is in [Coding agents](claude-code.md#send-local-test-commands-to-rr).
+
 ### Reserved task names
 
 You cannot name a task after a built-in command. These names are reserved:
@@ -1063,7 +1149,7 @@ You cannot name a task after a built-in command. These names are reserved:
 - `init`, `setup`, `status`, `provision`
 - `monitor`, `doctor`, `completion`, `logs`
 - `help`, `version`, `update`, `host`
-- `unlock`, `tasks`
+- `unlock`, `tasks`, `ps`, `locks`, `hook`
 
 ## Requirements
 
@@ -1155,7 +1241,7 @@ The result event's `details` can include `summary` (test counts), `failures` (na
 
 ### Test output parsing
 
-`rr` detects the test framework from the command and its output, and parses pytest, Jest, and `go test` results into `summary` and `failures`. Other runners (including `cargo test`) are passed through without parsing.
+`rr` detects the test framework from the command and its output, and parses pytest, Jest, Vitest, `go test`, Playwright, `node --test` and `bun test` results into `summary` and `failures`. Other runners (including `cargo test`) are passed through without parsing.
 
 ## Monitor
 
@@ -1335,6 +1421,7 @@ Fields that accept durations use Go's duration format:
 | "task 'X' has both 'run' and 'steps'" | Use either `run` or `steps`, not both |
 | "task 'X' depends on non-existent task 'Y'" | Add the missing task or fix the dependency reference |
 | "task 'X' can't depend on itself" | Remove self-reference from depends list |
+| "task 'X' has 'shards' on a compound command, so rr can't tell where --shard goes" | Put `{args}` where the test runner's arguments belong, or `{shard}` and `{shards}` where the numbers do |
 | "circular dependency detected: A -> B -> A" | Break the cycle by removing one of the dependencies |
 | "task 'X' has both 'parallel' and 'depends'" | Parallel tasks can't have dependencies; use depends inside subtasks instead |
 | "parallel task 'X' references non-existent task 'Y'" | Add the missing subtask or fix the reference |

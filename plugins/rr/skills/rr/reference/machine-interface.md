@@ -35,7 +35,7 @@ When the host's lock is held, rr emits one `waiting` event before it waits, nami
 {"type":"phase","phase":"lock","status":"waiting","host":"dev","details":{"message":"Waiting up to 5m0s for the lock on dev: 'make test' held by me@laptop (pid 4242, started 1m0s ago, this machine)","holders":[{"host":"dev","user":"me","pid":4242,"command":"make test","age_s":60,"same_machine":true}],"wait_timeout_s":300}}
 ```
 
-That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiters poll every 2 seconds rather than queueing, so the order they get the lock in isn't guaranteed.
+That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiting runs queue, and the one that has waited longest goes next. `rr ps` shows the queue.
 
 A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout`. Events from different hosts can interleave, but each is one whole line. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has run, an interrupt gives the usual result event and exit 1, with the subtasks that never started listed in `failures` as `INTERRUPTED`.
 
@@ -95,7 +95,7 @@ The `details` object on the result event can include:
 |-----|---------|
 | `exec_duration_s` | Time spent running the command |
 | `log_file` | Raw output log for this run |
-| `summary` | `{passed, failed, skipped, errors}` from pytest, jest/vitest, or go test output |
+| `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only on failure) |
 | `no_tests` | `true` when the runner reported collecting zero tests |
 | `piped_exit_code` | `true` when zero tests ran and the command has a pipe, so the exit code may come from a later stage |
@@ -112,7 +112,7 @@ During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the 
 
 ## Informational Commands (JSON Envelope)
 
-Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to stdout. When any command fails before (or instead of) running a command, the same envelope with `success: false` goes to stderr and rr exits 1. That includes `rr tasks` with an invalid config and an unknown command name:
+Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelope to stdout. When any command fails before (or instead of) running a command, the same envelope with `success: false` goes to stderr and rr exits 1. That includes `rr tasks` with an invalid config and an unknown command name:
 
 ```json
 {
@@ -146,7 +146,7 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
 | `SSH_CONNECTION_FAILED` | SSH connection error | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
-| `LOCK_HELD` | Another process has lock | Run `rr unlock` |
+| `LOCK_HELD` | Another run held the host until the wait timed out | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone |
 | `COMMAND_FAILED` | Remote command failed | Check command output |
 | `DEPENDENCY_MISSING` | A required tool is missing: local or remote `rsync`, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
 | `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several; nothing ran. rr exits 130 | Don't retry on your own; the user stopped it |

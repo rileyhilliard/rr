@@ -271,15 +271,32 @@ rr unlock dev-box      # Specific host
 rr unlock --all        # The project's hosts (all global hosts outside a project)
 ```
 
-### `rr prune`
+### `rr ps`
 
-Remove remote `<repo>@<worktree>` directories whose git worktree no longer exists locally. Syncs already do this for the host they sync to (`sync.prune_worktrees`, default `true`).
+Show which run holds each host, and which runs are waiting for it, in order. It only reads. Alias: `rr locks`.
 
 ```bash
+rr ps                   # The project's hosts (all global hosts outside a project)
+rr ps --host m4-mini    # One host
+```
+
+`data.hosts[]` has `name`, `status` (`free`, `busy`, `unreachable`), `holder` (`user`, `hostname`, `command`, `dir`, `pid`, `age_s`, `same_machine`) and `waiting[]` with the same fields plus `resuming`. Exits 1 only when no host answered.
+
+### `rr prune`
+
+Remove synced directories nothing needs any more, beside the project's own on each host. Syncs already do this for the host they use (`sync.prune_worktrees`, default `true`), so run it only for hosts no sync has reached lately, or once after upgrading from rr 0.30 or older.
+
+```bash
+rr prune --dry-run       # List what would be removed, and why
 rr prune                 # Every project host
-rr prune --dry-run       # List what would be removed
 rr prune --host m4-mini  # One host
 ```
+
+`removed[].reason` is `worktree_gone` (its git worktree is deleted), `source_gone` (its local directory is deleted) or `idle` (not synced for `defaults.prune_idle_days`, 14 by default). The last two cover every project synced from this machine to the same parent directory. A host that's running something is left alone, reported as `busy`, and rr exits 1. Run `--dry-run` and show the user the list before a real `rr prune`: it deletes installed dependencies along with the synced files.
+
+### `rr hook`
+
+Reads a coding agent's shell command as JSON on stdin and exits 2, with the rr command to use on stderr, when a task's `replaces:` covers it. Otherwise it exits 0. Claude Code and Codex run it as a `PreToolUse` hook; `rr hook --help` has the settings to add. See [tasks.md](tasks.md#commands-a-task-replaces).
 
 ### `rr provision`
 

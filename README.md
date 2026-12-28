@@ -116,12 +116,14 @@ The other defaults each solve a problem that came up with real agents:
 | Behavior                  | Why it matters for an agent                                                                                                                                                         |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Error codes               | Failures carry a code (`LOCK_HELD`, `SSH_TIMEOUT`, `DEPENDENCY_MISSING`, `HOST_NOT_FOUND`, `CONFIG_NOT_FOUND`, ...) and a suggested fix, so the agent can branch on the code without parsing prose. Codes are set where the error happens, not guessed from the message. |
-| Parsed test results       | For pytest, Jest, and Go test, the result carries pass/fail counts (`details.summary`) and each failing test with its `file:line` and message (`details.failures`), so the agent doesn't scroll back through the output. |
+| Parsed test results       | For pytest, Jest, Vitest, Go test, Playwright, `node --test` and `bun test`, the result carries pass/fail counts (`details.summary`) and each failing test with its `file:line` and message (`details.failures`), so the agent doesn't scroll back through the output. |
 | Zero-test detection       | A run that collected no tests keeps its exit code but sets `details.no_tests`, so a bad path filter doesn't look like a passing suite.                                                  |
 | Loud local fallback       | If `local_fallback` is on and rr ends up running locally because hosts were unreachable or all locked, it emits a warning event and sets `details.fallback`; for locked hosts it lists who holds each lock. A deliberate local run (`--local`, or local mode) isn't a fallback, and its connect event says so in `details.reason`. Set `local_fallback: false` if a local run should never count. |
 | Path rewriting and hints  | Absolute local paths in a command (`/Users/you/project/tests/...`) are rewritten to the remote copy. A failure that looks like a local-path mistake gets a hint explaining the mapping.   |
 | Scoped runs               | Extra arguments forward into the task (`rr test-api -- tests/auth -x`), or into an `{args}` placeholder, so an agent can run one file without a new task definition.                           |
-| Worktree isolation        | Each git worktree syncs to its own remote directory, so parallel agents on separate branches never overwrite each other's tree. `rr prune` removes directories for deleted worktrees.      |
+| Worktree isolation        | Each git worktree syncs to its own remote directory, so parallel agents on separate branches never overwrite each other's tree. Copies whose worktree or checkout is gone, or that sat unused for two weeks, are removed from the hosts by themselves. |
+| Agent hook                | `rr hook` stops Claude Code or Codex from running a test command on your machine when a task covers it, and answers with the rr command to run instead. [Setup](docs/claude-code.md#send-local-test-commands-to-rr) takes two config edits. |
+| Who has the hosts         | `rr ps` lists which run holds each host and which ones are waiting, in order. |
 | Locking and queueing      | One run per host at a time. Extra runs move to the next free host or wait in line rather than competing for the same CPU and ports.                                                    |
 
 If you use [Claude Code](https://claude.ai/code), the `rr` plugin teaches Claude how to set up and use rr:
@@ -256,6 +258,17 @@ Parallel Execution Summary
 
 Run in sequence on one machine, those three would take about 97 seconds. In parallel the total is the slowest task, 52.9 seconds. Add hosts and split big tasks into shards, and the total keeps approaching the size of your largest shard.
 
+For one big suite, `shards` does the splitting:
+
+```yaml
+tasks:
+    test:
+        run: npx vitest run {args}
+        shards: 6
+```
+
+`rr test` runs the suite as six `--shard=i/6` commands over your hosts, and `rr test src/cart.test.ts` runs that file on one host. Vitest, Jest, Playwright and Bun work as they are; for other runners, put `{shard}` and `{shards}` in the command. [Sharded task](docs/configuration.md#sharded-task) has the details.
+
 Parallel tasks can reference other parallel tasks, and rr flattens the tree:
 
 ```yaml
@@ -383,7 +396,8 @@ rr logs                 # recent parallel-run logs
 
 # Maintenance
 rr unlock               # release a stuck lock
-rr prune                # remove remote dirs for deleted worktrees
+rr ps                   # who holds each host, and who is waiting
+rr prune                # remove remote dirs nothing needs any more
 rr update               # update to the latest release
 rr completion zsh       # shell completions (also bash, fish, powershell)
 ```

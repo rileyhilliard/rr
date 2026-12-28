@@ -75,7 +75,8 @@ func TestProjectSetup_ExistingConfigLeftAlone(t *testing.T) {
 	assert.Equal(t, []ProjectSetupHost{{Name: "box"}}, out.Hosts)
 	assert.Contains(t, out.NextSteps[0], "Compare")
 	assert.Contains(t, out.NextSteps, "rr doctor")
-	assert.Equal(t, "rr test", out.NextSteps[len(out.NextSteps)-1])
+	assert.Equal(t, "rr test", out.NextSteps[len(out.NextSteps)-2])
+	assert.Contains(t, out.NextSteps[len(out.NextSteps)-1], "rr hook")
 
 	data, err := os.ReadFile(filepath.Join(project, config.ConfigFileName))
 	require.NoError(t, err)

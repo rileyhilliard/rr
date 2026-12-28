@@ -144,7 +144,8 @@ func projectSetupNextSteps(out *ProjectSetupOutput) []string {
 			final = "rr test"
 		}
 	}
-	return append(steps, final)
+	return append(steps, final,
+		"Set `replaces` on the test task and add `rr hook` as a PreToolUse hook, so coding agents don't run tests on this machine (guide section 7)")
 }
 
 func printProjectSetup(out *ProjectSetupOutput) {

@@ -47,6 +47,11 @@ Check the generated file:
 
 - **Tasks.** Make sure each `run:` is the command the project really uses (CI
   config and the README are good sources). Add tasks for anything run often.
+- **Shards.** With several hosts and a suite that takes more than a minute or
+  so, set `shards:` on the test task (about twice the number of hosts). `rr test`
+  then splits the suite over them, and `rr test <file>` still runs one command
+  on one host. Vitest, Jest, Playwright and Bun work as they are; for others put
+  `{shard}` and `{shards}` in `run:`.
 - **Hosts.** With no `hosts:` list, every global host is used. List hosts to
   restrict the project to them, in preference order.
 - **Sync.** A custom `sync.exclude` list replaces rr's defaults, so keep the
@@ -105,7 +110,8 @@ stdout has the command's output; stderr has JSON phase events and a final
 `exit_code` and `details`. If rr failed before the command started, stderr has
 an error envelope instead:
 
-- `LOCK_HELD`: the message names the holder. If it's gone, `rr unlock <host>`.
+- `LOCK_HELD`: the message names the holder, and `rr ps` shows every host. If
+  the holder is gone, `rr unlock <host>`.
 - `INTERRUPTED` (exit 130): rr was stopped while waiting for a lock; nothing ran.
 - Wrong directory: check the host's `dir` in `~/.rr/config.yaml`. A local host
   has no `dir`: it runs in the project directory, and the sync phase reports
@@ -153,6 +159,45 @@ tool that creates it or remove the line. `--skip-requirements` on `rr run` or
 Run the project's real test command end to end, for example `rr test` when a
 `test` task exists. Exit code 0 means setup is done.
 
+## 7. Coding agents
+
+Agents run `npx vitest run` or `go test` on this machine out of habit. `rr hook`
+stops that and names the rr command to use instead. List the commands each task
+stands in for in `.rr.yaml`:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    replaces: [vitest run, npm test]
+```
+
+In a monorepo, limit an entry to one directory with
+`replaces: [{command: npm test, in: apps/web}]`. List the test runner's own
+command and the package script that wraps it. `npx`, `pnpm` and the like in
+front are covered.
+
+Then, with the user's agreement, add this to `.claude/settings.json` (Claude
+Code) and `.codex/hooks.json` (Codex), next to any hooks already there:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "rr hook", "timeout": 10 }]
+      }
+    ]
+  }
+}
+```
+
+Check it with
+`echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook`,
+which should exit 2 and print the rr command. If the project has its own
+hand-written hook for this, replace it.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -161,5 +206,6 @@ Run the project's real test command end to end, for example `rr test` when a
 | "handshake failed" | Key not in the agent: `ssh-add`, add `AddKeysToAgent yes` |
 | "command not found" | `shell: "zsh -l -c"` or `setup_commands` on the host |
 | Sync slow | Add large dirs to `sync.exclude` |
+| Waiting for a host | `rr ps` shows who holds it and who is waiting |
 | Lock stuck | `rr unlock <host>` |
 | Wrong directory | Check `dir` in the global config |
