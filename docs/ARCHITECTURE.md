@@ -1763,7 +1763,7 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 | Load average | `/proc/loadavg` | `top -l 2 -s 1` | 1m/5m/15m |
 | CPU cores | `/proc/stat` cpu lines | `sysctl -n hw.ncpu` | |
 | RAM used/total | `/proc/meminfo` | `vm_stat` + `sysctl hw.memsize` | |
-| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped |
+| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped. Several NVIDIA GPUs are combined into one entry: mean utilization, summed memory and power, hottest temperature, named `4x <model>` (or `4 GPUs` when models differ) |
 | Network throughput | `/proc/net/dev` delta | `netstat -ibn` delta | Aggregated across non-loopback interfaces |
 | Disk usage | `df -P -k /` | `df -P -k /` | Root filesystem only |
 | Disk I/O rates | `/proc/diskstats` delta | not collected | |
