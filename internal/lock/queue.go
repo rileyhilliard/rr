@@ -255,12 +255,15 @@ LC_ALL=C ls "$q" 2>/dev/null | while IFS= read -r n; do
 done`, int(ticketTTL.Seconds()), onLive, onExpired)
 }
 
-// gaveLockBack is the exit code of a claim that resumeGuard undid.
-const gaveLockBack = 3
+// Exit codes of a claim that resumeGuard stepped in on.
+const (
+	gaveLockBack     = 3
+	cantGiveLockBack = 4
+)
 
 // resumeGuard is shell that a run in dir runs right after it took the lock:
 // if another run of dir is waiting to resume, it removes the lock again and
-// exits with gaveLockBack.
+// exits with gaveLockBack, or with cantGiveLockBack if the removal fails.
 //
 // mustWait already checked the queue, but a round trip earlier, and the
 // holder may have yielded in between. A resuming run writes its ticket before
@@ -271,8 +274,9 @@ func resumeGuard(cfg config.LockConfig, lockDir, dir string) string {
 	printIfOurs := fmt.Sprintf(`case "$n" in (*-r%s) printf '%%s\n' "$n";; esac`, dirHash(dir))
 	return fmt.Sprintf(`q=%q
 coming_back=$(%s)
-if [ -n "$coming_back" ] && rm -rf %q; then exit %d; fi
-exit 0`, queueDir(cfg), eachTicket(printIfOurs, ":"), lockDir, gaveLockBack)
+if [ -z "$coming_back" ]; then exit 0; fi
+rm -rf %q || exit %d
+exit %d`, queueDir(cfg), eachTicket(printIfOurs, ":"), lockDir, cantGiveLockBack, gaveLockBack)
 }
 
 // runDir is the directory runs on conn work in, as the host's config names

@@ -404,6 +404,27 @@ func TestTryAcquire_GivesTheLockBackWhenItsDirectoryResumes(t *testing.T) {
 	}
 }
 
+// If the lock can't be given back, the run doesn't go on as its holder: it
+// would run in the directory of the run that's coming back.
+func TestTryAcquire_FailsWhenItCannotGiveTheLockBack(t *testing.T) {
+	cfg, _ := freeLocalLock(t, time.Second)
+	conn, client := scriptedConn(repoDir)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\necho 'rm: disk is on fire' >&2\nexit 1\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	client.before = func(cmd string) {
+		if strings.HasPrefix(cmd, `mkdir "`) {
+			writeTicket(t, cfg, "1000000009-7-aaaaaaaa-r644870f4", "{}")
+		}
+	}
+
+	held, err := TryAcquire(conn, cfg, "rr test")
+	require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+	require.NotErrorIs(t, err, ErrLocked)
+	assert.Nil(t, held)
+	assert.Contains(t, err.Error(), "rm: disk is on fire")
+}
+
 // The holder says which directory it works in.
 func TestLockInfo_Dir(t *testing.T) {
 	cfg, _ := freeLocalLock(t, time.Second)
@@ -435,6 +456,7 @@ type scriptedClient struct {
 	before func(cmd string)
 	after  func(cmd string)
 	refuse func(cmd string) bool // the command fails without running
+	lost   bool                  // the connection is gone, so nothing runs
 }
 
 func (c *scriptedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
@@ -446,6 +468,9 @@ func (c *scriptedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, 
 	}
 	if c.refuse != nil && c.refuse(cmd) {
 		return nil, []byte("refused by the test"), 1, nil
+	}
+	if c.lost {
+		return nil, nil, -1, errors.New("connection lost")
 	}
 	var outBuf, errBuf bytes.Buffer
 	command := host.LocalCommand(context.Background(), c.shell, cmd)

@@ -414,3 +414,164 @@ func TestYield_ManyRunsShareAHost(t *testing.T) {
 	assert.Positive(t, yields.Load(), "runs from other directories got the host in between")
 	assert.Empty(t, queued(t, cfg))
 }
+
+// The run's lock was stolen while its machine slept. Its yield leaves the new
+// holder's lock alone and waits in line, also when nobody else is queued, and
+// says it gave the host up so the caller checks its files.
+func TestYield_AfterItsLockWasStolen(t *testing.T) {
+	for _, othersQueued := range []bool{true, false} {
+		t.Run(fmt.Sprintf("others queued=%v", othersQueued), func(t *testing.T) {
+			defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+			cfg, _ := freeLocalLock(t, 10*time.Second)
+			conn, third := connIn(repoDir), connIn(thirdDir)
+			sleeper := holdLock(t, conn, cfg)
+			thief := stealStale(t, connIn(otherDir), cfg, "thief")
+			var queuedRun *Ticket
+			if othersQueued {
+				queuedRun = JoinQueue(third, cfg, "third")
+			}
+
+			waits := 0
+			yielded, err := sleeper.Yield(context.Background(), cfg, WithWaitFunc(func(holder *LockInfo) {
+				waits++
+				if assert.NotNil(t, holder) {
+					assert.Equal(t, "thief", holder.Command)
+				}
+				assert.Len(t, resumeTickets(cfg), 1)
+				if othersQueued {
+					_, err := TryAcquire(third, cfg, "third", WithTicket(queuedRun))
+					assert.ErrorIs(t, err, ErrLocked, "the thief is still running")
+				}
+				assert.NoError(t, thief.Release())
+				if othersQueued {
+					useHost(t, third, cfg, queuedRun)
+				}
+			}))
+			require.NoError(t, err)
+			assert.True(t, yielded)
+			assert.Equal(t, 1, waits)
+			assert.Equal(t, "gate", holderCommand(conn, cfg))
+			assert.Empty(t, queued(t, cfg))
+			require.NoError(t, sleeper.Release())
+			assert.NoDirExists(t, LockDir(cfg))
+		})
+	}
+}
+
+// With its lock stolen the run has nothing to keep, so trouble with the queue
+// doesn't make it carry on next to the thief.
+func TestYield_AfterItsLockWasStolenWithoutAQueue(t *testing.T) {
+	t.Run("queue can't be written", func(t *testing.T) {
+		defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+		cfg, _ := freeLocalLock(t, 10*time.Second)
+		conn := connIn(repoDir)
+		sleeper := holdLock(t, conn, cfg)
+		thief := stealStale(t, connIn(otherDir), cfg, "thief")
+		require.NoError(t, os.WriteFile(queueDir(cfg), nil, 0o644), "a file where the dir goes")
+
+		yielded, err := sleeper.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
+			assert.Equal(t, "thief", holderCommand(conn, cfg))
+			assert.NoError(t, thief.Release())
+		}))
+		require.NoError(t, err)
+		assert.True(t, yielded)
+		assert.Equal(t, "gate", holderCommand(conn, cfg))
+	})
+
+	t.Run("connection lost", func(t *testing.T) {
+		cfg, _ := freeLocalLock(t, time.Second)
+		conn, client := scriptedConn(repoDir)
+		sleeper := holdLock(t, conn, cfg)
+		stealStale(t, connIn(otherDir), cfg, "thief")
+		client.after = func(string) { client.lost = true }
+
+		_, err := sleeper.Yield(context.Background(), cfg)
+		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+		assert.Equal(t, "thief", holderCommand(connIn(repoDir), cfg))
+	})
+}
+
+// A waiting run named an hour ahead joined before the host's clock was set
+// back. The resume ticket keeps to the clock as it is now: named after the
+// other one, every run that arrives in the next hour would go first.
+func TestYield_IgnoresTicketsFromBeforeTheClockWasSetBack(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cfg, _ := freeLocalLock(t, time.Second)
+	conn, client := scriptedConn(repoDir)
+	held := holdLock(t, conn, cfg)
+	now := time.Now().Unix()
+	writeTicket(t, cfg, fmt.Sprintf("%d-8-bbbbbbbb-w045ad805", now+3600), "{}")
+	var resumeTicket string
+	client.after = func(string) {
+		if names := resumeTickets(cfg); len(names) == 1 {
+			resumeTicket = filepath.Base(names[0])
+		}
+	}
+
+	_, err := held.Yield(context.Background(), cfg)
+	client.after = nil
+	require.NoError(t, err)
+	place, ok := parseTicketName(resumeTicket)
+	require.True(t, ok, "resume ticket: %q", resumeTicket)
+	assert.InDelta(t, now, place.epoch, 60)
+}
+
+// A run let in by a yield can die too. Taking its lock over is reported.
+func TestYield_WarnsAboutAStolenLock(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cfg, _ := freeLocalLock(t, time.Second)
+	held := holdLock(t, connIn(repoDir), cfg)
+	other := connIn(otherDir)
+	waiter := JoinQueue(other, cfg, "waiter")
+
+	var warnings []string
+	yielded, err := held.Yield(context.Background(), cfg,
+		WithWarnFunc(func(msg string) { warnings = append(warnings, msg) }),
+		WithWaitFunc(func(*LockInfo) {
+			_, err := TryAcquire(other, cfg, "waiter", WithTicket(waiter))
+			assert.NoError(t, err)
+			waiter.Leave()
+			makeStale(t, cfg)
+		}))
+	require.NoError(t, err)
+	assert.True(t, yielded)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "stealing stale lock on dev")
+}
+
+// The ctx argument decides when a yield stops, whatever WithContext says. The
+// error says so in words that fit a run that already did some work.
+func TestYield_StopsWithItsContextArgument(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cancelled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+
+	t.Run("cancelled argument", func(t *testing.T) {
+		defer func(limit time.Duration) { resumeWaitLimit = limit }(resumeWaitLimit)
+		resumeWaitLimit = time.Second // a yield that ignores the argument ends with ErrLock
+		cfg, _ := freeLocalLock(t, time.Second)
+		held := holdLock(t, connIn(repoDir), cfg)
+		writeTicket(t, cfg, "1000000001-8-bbbbbbbb-w045ad805", "{}")
+
+		_, err := held.Yield(cancelled, cfg, WithContext(context.Background()))
+		require.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+		require.ErrorIs(t, err, context.Canceled)
+		var rrErr *rrerrors.Error
+		require.ErrorAs(t, err, &rrErr)
+		assert.Equal(t, "Stopped while waiting to get dev back", rrErr.Message)
+		assert.Equal(t, "Tasks that finished before this keep their results.", rrErr.Suggestion)
+		assert.Contains(t, err.Error(), "rr was stopped")
+	})
+
+	t.Run("cancelled option", func(t *testing.T) {
+		cfg, _ := freeLocalLock(t, time.Second)
+		held := holdLock(t, connIn(repoDir), cfg)
+		other := connIn(otherDir)
+		waiter := JoinQueue(other, cfg, "waiter")
+
+		yielded, err := held.Yield(context.Background(), cfg, WithContext(cancelled),
+			WithWaitFunc(func(*LockInfo) { useHost(t, other, cfg, waiter) }))
+		require.NoError(t, err)
+		assert.True(t, yielded)
+	})
+}

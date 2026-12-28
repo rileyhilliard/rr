@@ -338,11 +338,10 @@ func takeFreeLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, 
 	}
 	claimed, claimErr := claimLock(conn.Client, infoFile, infoJSON, guard)
 	if claimErr != nil {
-		// Clean up and report error
-		forceRemove(conn.Client, lockDir)
-		return false, errors.WrapWithCode(claimErr, errors.ErrLock,
-			"Couldn't write the lock info file",
-			"Check disk space and permissions in the lock dir on that host.")
+		if err := removeOwnLock(conn.Client, lockDir, infoFile, infoJSON); err != nil {
+			log.Debug("couldn't clean up %s after a failed claim: %v", lockDir, err)
+		}
+		return false, claimErr
 	}
 	if !claimed {
 		// Another run's info file is already there: its mkdir won, and
@@ -595,6 +594,10 @@ func GetLockInfo(conn *host.Connection, cfg config.LockConfig) *LockInfo {
 	return info
 }
 
+// heartbeatInterval is how often a holder touches its info.json. A var so
+// tests can shorten it.
+var heartbeatInterval = 30 * time.Second
+
 // StartHeartbeat spawns a goroutine that touches the info.json file every 30
 // seconds to prove the lock holder is still alive. Stale detection uses the
 // file's mtime, so regular touches keep the lock from being stolen.
@@ -615,11 +618,12 @@ func (l *Lock) StartHeartbeat() {
 	l.heartbeatDone = make(chan struct{})
 	stopCh := l.heartbeatStop
 	doneCh := l.heartbeatDone
+	interval := heartbeatInterval
 	infoFile := filepath.Join(l.Dir, "info.json")
 
 	go func() {
 		defer close(doneCh)
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		consecutiveFailures := 0
@@ -628,7 +632,10 @@ func (l *Lock) StartHeartbeat() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				touchCmd := fmt.Sprintf("touch %q", infoFile)
+				// -c: never create the file. It's only missing when the lock
+				// isn't ours any more, and an empty one would keep the next
+				// holder from claiming its new lock dir.
+				touchCmd := fmt.Sprintf("touch -c %q", infoFile)
 				_, _, _, err := l.conn.Client.Exec(touchCmd)
 				if err != nil {
 					consecutiveFailures++
@@ -667,6 +674,15 @@ func (l *Lock) StopHeartbeat() {
 }
 
 // Release removes the lock, allowing others to acquire it.
+//
+// If the lock isn't this run's any more, it's left alone and Release returns
+// nil: another run stole it as stale (this machine slept), or someone ran
+// 'rr unlock'. That goes for a lock dir without a readable info.json too. It
+// may be another run that's between its mkdir and its claim, while this run
+// never leaves its own that way. An unreadable file goes stale by itself.
+//
+// It returns an ErrLock error when the holder can't be read because the
+// command failed, or the lock can't be removed. A later call then tries again.
 func (l *Lock) Release() error {
 	if l == nil || l.conn == nil || l.conn.Client == nil {
 		return nil // Nothing to release
@@ -683,11 +699,66 @@ func (l *Lock) Release() error {
 	if l.released {
 		return nil
 	}
-	if err := forceRemove(l.conn.Client, l.Dir); err != nil {
+	held, err := l.stillOurs()
+	if err != nil {
 		return err
+	}
+	if held {
+		infoJSON, err := l.Info.Marshal()
+		if err != nil {
+			return errors.WrapWithCode(err, errors.ErrLock,
+				"Couldn't serialize lock info",
+				"This is unexpected - please report this bug!")
+		}
+		if err := removeOwnLock(l.conn.Client, l.Dir, filepath.Join(l.Dir, "info.json"), infoJSON); err != nil {
+			return err
+		}
+	} else {
+		debugf("the lock on %s isn't this run's any more, leaving it alone", l.conn.Name)
 	}
 	l.released = true
 	return nil
+}
+
+// stillOurs reads the lock's info.json and reports whether it names this run.
+// What a run changes in its own info (Command, the job) doesn't matter to
+// sameHolder. A missing or unparseable file is a no. The caller holds infoMu,
+// so this run isn't halfway through writing the file itself.
+//
+// It returns an ErrLock error when the command can't run, which says nothing
+// about the lock.
+func (l *Lock) stillOurs() (bool, error) {
+	infoFile := filepath.Join(l.Dir, "info.json")
+	stdout, stderr, exitCode, err := l.conn.Client.Exec(fmt.Sprintf("cat %q", infoFile))
+	if err != nil {
+		return false, errors.WrapWithCode(err, errors.ErrLock,
+			fmt.Sprintf("Couldn't check who holds the lock on %s", l.conn.Name),
+			"Check your SSH connection.")
+	}
+	if exitCode != 0 {
+		debugf("no lock info on %s: %s", l.conn.Name, strings.TrimSpace(string(stderr)))
+		return false, nil
+	}
+	current, err := ParseLockInfo(stdout)
+	if err != nil {
+		debugf("unreadable lock info on %s: %v", l.conn.Name, err)
+		return false, nil
+	}
+	return l.Info != nil && sameHolder(l.Info, current), nil
+}
+
+// removeOwnLock removes a lock dir this run holds. A removal that fails can
+// still have deleted info.json, and a lock that doesn't say whose it is never
+// goes stale. So it puts infoJSON back, unless there's an info.json already.
+func removeOwnLock(client sshutil.SSHClient, lockDir, infoFile string, infoJSON []byte) error {
+	removeErr := forceRemove(client, lockDir)
+	if removeErr == nil {
+		return nil
+	}
+	if _, err := claimLock(client, infoFile, infoJSON, ""); err != nil {
+		debugf("couldn't restore %s after a failed removal: %v", infoFile, err)
+	}
+	return removeErr
 }
 
 // UpdateCommand updates the command field in the lock info file.
@@ -731,7 +802,20 @@ func (l *Lock) SetJobPGID(pgid int) error {
 
 // writeInfo rewrites the lock's info file from l.Info. The caller holds
 // infoMu.
+//
+// It returns an ErrLock error, and writes nothing, when the lock isn't this
+// run's any more: with our name on it, our release would remove another run's
+// lock.
 func (l *Lock) writeInfo() error {
+	held, err := l.stillOurs()
+	if err != nil {
+		return err
+	}
+	if !held {
+		return errors.New(errors.ErrLock,
+			fmt.Sprintf("This run doesn't hold the lock on %s any more", l.conn.Name),
+			"Another run may be using the host at the same time. This happens when this machine sleeps for longer than lock.stale.")
+	}
 	infoFile := filepath.Join(l.Dir, "info.json")
 	infoJSON, err := l.Info.Marshal()
 	if err != nil {
@@ -858,25 +942,38 @@ func holderHasLiveLocalJob(client sshutil.SSHClient, infoFile string) bool {
 // guard is shell that runs once the claim succeeded, in the same round trip.
 // If it gives the lock back it exits with gaveLockBack, and claimLock returns
 // false (see resumeGuard). Empty for none.
+//
+// It returns an ErrLock error when info.json can't be written, or when guard
+// exits with cantGiveLockBack. The lock dir may then still be this run's, and
+// the caller removes it.
 func claimLock(client sshutil.SSHClient, infoFile string, infoJSON []byte, guard string) (bool, error) {
 	writeCmd := fmt.Sprintf("set -C; cat > %q << 'LOCKINFO'\n%s\nLOCKINFO", infoFile, string(infoJSON))
 	if guard != "" {
 		writeCmd += "\n[ $? -eq 0 ] || exit 1\n" + guard
 	}
 	_, stderr, exitCode, err := client.Exec(writeCmd)
+	cantWrite := func(cause error) error {
+		return errors.WrapWithCode(cause, errors.ErrLock,
+			"Couldn't write the lock info file",
+			"Check disk space and permissions in the lock dir on that host.")
+	}
 	if err != nil {
-		return false, err
+		return false, cantWrite(err)
 	}
 	switch exitCode {
 	case 0:
 		return true, nil
 	case gaveLockBack:
 		return false, nil
+	case cantGiveLockBack:
+		return false, errors.New(errors.ErrLock,
+			fmt.Sprintf("Couldn't give the lock back to the run it's reserved for: %s", strings.TrimSpace(string(stderr))),
+			fmt.Sprintf("Check permissions on %s on that host.", filepath.Dir(infoFile)))
 	}
 	if _, _, existsCode, err := client.Exec(fmt.Sprintf("test -f %q", infoFile)); err == nil && existsCode == 0 {
 		return false, nil
 	}
-	return false, fmt.Errorf("writing %s failed (exit %d): %s", infoFile, exitCode, strings.TrimSpace(string(stderr)))
+	return false, cantWrite(fmt.Errorf("writing %s failed (exit %d): %s", infoFile, exitCode, strings.TrimSpace(string(stderr))))
 }
 
 // readLockInfo reads and parses the lock info file.
