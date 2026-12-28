@@ -750,6 +750,7 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 		SaveLogs:    true,
 		Subdir:      subdir,
 		SyncOptions: syncNotices.optionsFor,
+		CheckTask:   checkTaskTools(resolved),
 	}
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 

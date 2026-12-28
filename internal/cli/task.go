@@ -1231,11 +1231,13 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	tasks := make([]parallel.TaskInfo, repeatCount)
 	for i := 0; i < repeatCount; i++ {
 		tasks[i] = parallel.TaskInfo{
-			Name:    fmt.Sprintf("%s-%d", taskName, i+1),
-			Index:   i,
-			Command: cmd,
-			Env:     task.Env,
-			Setup:   task.Setup,
+			Name:         fmt.Sprintf("%s-%d", taskName, i+1),
+			Index:        i,
+			Command:      cmd,
+			Env:          task.Env,
+			Setup:        task.Setup,
+			AllowedHosts: task.Hosts,
+			Require:      task.Require,
 		}
 	}
 
@@ -1255,6 +1257,10 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 		}
 	}
 
+	if err := applySubtaskHosts(tasks, target, hostOrder); err != nil {
+		return 1, err
+	}
+
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
@@ -1263,6 +1269,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,
 		Timeout:     taskTimeout(task),
+		CheckTask:   checkTaskTools(resolved),
 	}
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 

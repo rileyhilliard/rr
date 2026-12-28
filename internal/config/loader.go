@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -605,8 +606,27 @@ func parseConfig(raw map[string]interface{}, path string) (*Config, error) {
 	}
 
 	cfg.Warnings = projectWarnings(raw, cfg, md.Unused, path)
+	applyDefaultHosts(cfg)
 
 	return cfg, nil
+}
+
+// applyDefaultHosts gives defaults.hosts to every task with no hosts: of its
+// own. An empty list (hosts: []) counts as its own, so it lifts the default.
+// Parallel tasks are skipped: their subtasks are what run on a host, and each
+// gets the default itself.
+func applyDefaultHosts(cfg *Config) {
+	if len(cfg.Defaults.Hosts) == 0 {
+		return
+	}
+	for name := range cfg.Tasks {
+		task := cfg.Tasks[name]
+		if task.Hosts != nil || IsParallelTask(&task) {
+			continue
+		}
+		task.Hosts = slices.Clone(cfg.Defaults.Hosts)
+		cfg.Tasks[name] = task
+	}
 }
 
 // dependencyItemDecodeHook returns a decode hook that handles DependencyItem
