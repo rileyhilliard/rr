@@ -94,7 +94,7 @@ The recorded session below shows an agent running a filtered failing Go test rem
 
 <AgentDemo caption="An agent runs a filtered failing test on a remote host, fixes it, reruns it, then runs the full suite." />
 
-Current result details can include `summary` counts for passed, failed, skipped and errored tests. For pytest, Jest/Vitest and Go test, `failures` can carry the test name, a file and line, and a message when those are available. The agent can use those fields to find the failure without treating every line of console output as equally useful. [Go test and pytest JSON output for agents](/blog/test-results-json-for-agents/) compares them with the runners' own report formats.
+Current result details can include `summary` counts for passed, failed, skipped and errored tests. For pytest, Jest, Vitest, Go test, Playwright, `node --test` and `bun test`, `failures` can carry the test name, a file and line, and a message when those are available. The agent can use those fields to find the failure without treating every line of console output as equally useful. [Go test and pytest JSON output for agents](/blog/test-results-json-for-agents/) compares them with the runners' own report formats.
 
 A narrow filter still needs scrutiny. `details.no_tests` reports when no tests ran, even if the runner's exit code is zero. A pipeline can also hide a test failure behind its last command's successful exit; the plugin teaches the agent about using `bash -o pipefail -c`. A green status is insufficient if the intended test never executed.
 
@@ -117,7 +117,7 @@ In Claude Code, add the marketplace and install the plugin:
 
 Ask Claude to set up rr from the local project root. It runs `rr setup`, which writes a `.rr.yaml` with `require:` and tasks for the detected stack, then lists the remaining steps: hosts in `~/.rr/config.yaml`, an SSH check with `rr doctor`, execution with `rr exec`, and sync with `rr run "ls -la"`. Requirements can be declared with `require:`; `rr provision` can install missing tools that have supported installers.
 
-The plugin teaches Claude the command syntax and how to read structured results, including the zero-test and pipeline pitfalls. Ask it to use rr for the failing test while keeping edits in the local checkout. The [Claude Code plugin guide](/docs/claude-code/) covers setup and usage. Update the installed plugin when needed with:
+The plugin teaches Claude the command syntax and how to read structured results, including the zero-test and pipeline pitfalls. Ask it to use rr for the failing test while keeping edits in the local checkout. To enforce that, list the local commands a task stands in for under `replaces:` and add `rr hook` as a `PreToolUse` hook: a matching local test command is refused, and Claude is told the rr command to run ([setup](/docs/claude-code/#send-local-test-commands-to-rr)). The [Claude Code plugin guide](/docs/claude-code/) covers the rest. Update the installed plugin when needed with:
 
 ```text
 /plugin update rr@rr

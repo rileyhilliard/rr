@@ -208,7 +208,7 @@ Output is structured by default. No flags needed.
 
 - **stderr**: JSON phase events, one per line (`connect`, `lock`, `sync`, `exec`), then a final `{"type":"result",...}` line. Config warnings (unknown keys, removed settings) come first as `config` events with `status: warn`; fix what they name.
 - **stdout/stderr**: the command's own output, passed through raw.
-- **Exit code**: the remote command's exit code. If rr itself fails before the command runs (config, SSH, lock, sync, missing tools), it exits 1 and writes a JSON error envelope (`{"success":false,"error":{"code":...,"message":...,"suggestion":...}}`, plus `cause` when there's an underlying error) to stderr instead of a result event. Stopped with Ctrl+C or SIGTERM while waiting for a lock, it exits 130 with `INTERRUPTED`; nothing ran, so don't retry on your own. `rr doctor` exits 1 when a check fails.
+- **Exit code**: the remote command's exit code (124 when the task's `timeout` stopped it). If rr itself fails before the command runs (config, SSH, lock, sync, missing tools), it exits 1 and writes a JSON error envelope (`{"success":false,"error":{"code":...,"message":...,"suggestion":...}}`, plus `cause` when there's an underlying error) to stderr instead of a result event. Stopped with Ctrl+C or SIGTERM while waiting for a lock, it exits 130 with `INTERRUPTED`; nothing ran, so don't retry on your own. `rr doctor` exits 1 when a check fails.
 - **Where it ran**: the `connect` event's `host` and `details.reason`. `local_flag` (`--local`) and `local_mode` are deliberate local runs; a `warn` with `hosts_unreachable` or `all_hosts_locked` is a fallback. With a `local: true` host configured, those runs report its name (e.g. `dev`) as `host`, not `local`, so branch on `details.reason`, never on `host == "local"`. Older rr binaries report `--local` as `hosts_unreachable`; treat that as `local_flag`.
 - **Waiting on a lock**: a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) names the holder in `details.holders` as soon as rr starts waiting.
 - **Error codes**: branch on `error.code`. Missing required tools is `DEPENDENCY_MISSING` (older rr: `COMMAND_FAILED` with a message starting `Missing required tools`, so accept both); a mistyped host is `HOST_NOT_FOUND`; no `.rr.yaml` is `CONFIG_NOT_FOUND`, including in a worktree nested in the main checkout that lacks its own `.rr.yaml` (the message names the outer file rr skipped; copy or commit it in).
@@ -231,7 +231,7 @@ Useful `details` keys on the result event:
 | `path_rewrites` | Number of local paths rewritten to remote paths |
 | `remote_cwd` | Subdirectory the command ran in |
 
-Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `hosts` (subtasks run per host), `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, parsed test failures or an `output_tail`). Those counts are subtasks; `summary` has the tests, added up. Use `--stream` to see live output prefixed with `[host:task]`.
+Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `hosts` (subtasks run per host), `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, and `tests` with the parsed failures or an `output_tail`). Those counts are subtasks; `summary` has the tests, added up. Use `--stream` to see live output prefixed with `[host:task]`.
 
 ```bash
 rr test 2>/dev/null          # stdout only: drops phase events, the result event, AND the command's own stderr
@@ -243,9 +243,9 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 
 ## Pitfalls
 
-- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. Set `shell: "bash -o pipefail -c"` on the host, or check `details.summary`/`failures`.
+- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. Or check `details.summary`/`failures`.
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-run`, or paths.
-- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails, or runs locally when `local_fallback: always` (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
+- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails. With `local_fallback: always` it runs locally instead: right away, or after that wait when one of the holders was started from this machine (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.
 - **A `local: true` host runs in your checkout.** It's a host in rotation (locked, selected in order), but it doesn't sync: the run sees your working tree as it is, and its output files land there. `--local`, local mode and fallback runs go through it too, with its lock, setup and `require` checks. Projects with no `hosts:` list include it automatically. If rr is killed, the job it started keeps the lock until it exits.
 - **Parallel subtasks on the same host share one remote directory.** Have each write reports to its own path (`reports/unit.xml`, not `reports/junit.xml` for all). Pulled files land locally in `<dest>/<subtask>_<index>/`, named like the subtask's log file (`test:unit` first in the list lands in `test-unit_0/`).
@@ -303,7 +303,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 
 `setup:` works on `run:` and `steps:` tasks too: once per host before the task or its shards. Use it for what isn't synced, such as `setup: "[ -f node_modules/.package-lock.json ] || npm ci"`.
 
-`--repeat N` on `rr run` or a single-command task runs it N times in parallel across hosts for flake detection. With args it repeats the filtered run: `rr test --repeat 20 src/cart.test.ts`.
+`--repeat N` on `rr run` or a `run:` or `steps:` task runs it N times in parallel across hosts for flake detection. With args it repeats the filtered run: `rr test --repeat 20 src/cart.test.ts`.
 
 **See [tasks.md](reference/tasks.md) for details.**
 

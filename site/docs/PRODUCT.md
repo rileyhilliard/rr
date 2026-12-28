@@ -37,15 +37,15 @@ Each section answers one visitor question.
    - `brew install rileyhilliard/tap/rr` with a copy button, plus a GitHub link.
    - The **Monitor stage** (see Design): a recreation of `rr monitor` replaying a real parallel test run across three hosts, with the `rr test` transcript beneath it.
 2. **"Why would I need this?"** The README problem in three concrete lines: agents in separate worktrees on one laptop fail tests over CPU, ports and test databases.
-3. **"What if two agents hit it at once?"** The **Queue board**, a host table where you can press "Add agent" (up to 4 agents on 3 hosts). This is the real `findAvailableHost` behavior (`internal/cli/loadbalance.go:184`):
+3. **"What if two agents hit it at once?"** The **Queue board**, a host table where you can press "Add agent" (up to 4 agents on 3 hosts). This is the real `findAvailableHost` behavior (`internal/cli/loadbalance.go`):
    - A new agent takes the next unlocked host in `hosts:` order.
-   - When every host is locked, it shows the real wait message (`loadbalance.go:482`, "All hosts locked; waiting up to 1m") and the `lock`/`waiting` JSON event.
+   - When every host is locked, it shows the real wait message (`waitMessage`, "All hosts locked; waiting up to 1m") and the `lock`/`waiting` JSON event.
    - When a run finishes, the agent that has waited longest gets that host (it checks every 2s, `roundRobinWait`).
    - This is a table, not lanes, so it doesn't repeat Steamfield's `RrDemo`.
 4. **"How much faster?"** Static content, no island:
    - The real `Parallel Execution Summary` from the README's three-task example, beside its sequential total (97s vs 52.9s).
    - Two sentences from README line 54: the floor is your slowest shard.
-   - One line: "rr hands out tasks in the order you list them, so put the long ones first." (FIFO, verified in the orchestrator.)
+   - One line: each host takes the next task when it's free, longest first by the times of earlier runs (`compareStartOrder` in `internal/parallel/schedule.go`).
 5. **"What if I'm not home?"** The README's Home / Coffee shop / Host down fallback table as a static table, with aliases dialed in parallel and earlier ones preferred. No island.
 6. **"What will I actually type?"** The **Commands** section. A tab list on the left picks a command; the terminal component on the right plays it and shows its real captured output.
    - `rr init`: writing `.rr.yaml`.
@@ -102,7 +102,7 @@ Each section answers one visitor question.
 - Changelog pages beyond a link. (A blog of how-to articles was added later, for search: it answers the problems rr solves for readers who don't know rr yet.)
 - WebGL, sound, CRT effects, easter eggs. Those are Steamfield's identity.
 - An interactive shard simulator. It would show scheduling rr doesn't do, and it would duplicate Steamfield's lane demo.
-- A GitHub star count or any runtime API call.
+- Any runtime API call other than the GitHub star count in the header and footer.
 
 ### Success criteria
 Treat the first two weeks as the baseline. The targets are starting guesses.

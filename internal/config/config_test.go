@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -1882,6 +1883,68 @@ tasks:
 	assert.Equal(t, map[string]string{"GOFLAGS": "-count=1"}, cfg.Tasks["test.unit"].Env)
 	assert.Equal(t, []string{"Build", "test.unit"}, cfg.Tasks["CI"].Parallel)
 	assert.NoError(t, Validate(cfg))
+}
+
+func TestLoad_DefaultHosts(t *testing.T) {
+	cfg, err := Load(writeProjectConfig(t, `version: 1
+defaults:
+  hosts: [big, medium]
+tasks:
+  plain:
+    run: make
+  own:
+    run: make
+    hosts: [small]
+  anywhere:
+    run: make
+    hosts: []
+  sharded:
+    run: npx vitest run
+    shards: 2
+  chained:
+    depends: [plain]
+  group:
+    parallel: [plain, own]
+`))
+	require.NoError(t, err)
+	require.NoError(t, Validate(cfg))
+	assert.Empty(t, cfg.Warnings)
+
+	tests := []struct {
+		task string
+		want []string
+	}{
+		{"plain", []string{"big", "medium"}},
+		{"own", []string{"small"}},
+		{"anywhere", []string{}},
+		{"sharded", []string{"big", "medium"}},
+		{"chained", []string{"big", "medium"}},
+		{"group", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.task, func(t *testing.T) {
+			assert.Equal(t, tt.want, cfg.Tasks[tt.task].Hosts)
+		})
+	}
+
+	anywhere := cfg.Tasks["anywhere"]
+	assert.True(t, IsTaskHostAllowed(&anywhere, "small"))
+}
+
+func TestValidateResolved_DefaultHostsMustExist(t *testing.T) {
+	resolved := &ResolvedConfig{
+		Global: &GlobalConfig{Version: 1, Hosts: map[string]Host{
+			"big": {SSH: []string{"big"}, Dir: "~/rr/x"},
+		}},
+		Project: &Config{Version: 1, Defaults: ProjectDefaults{Hosts: []string{"big", "typo"}}},
+	}
+
+	err := ValidateResolved(resolved)
+	require.Error(t, err)
+	assert.True(t, errors.IsCode(err, errors.ErrHostNotFound))
+	assert.Contains(t, err.Error(), "'defaults.hosts' names host 'typo'")
+
+	assert.NoError(t, ValidateResolved(resolved, AllowLocalTarget()), "a --local run doesn't use the hosts")
 }
 
 func TestLoadGlobal_PreservesMapKeys(t *testing.T) {

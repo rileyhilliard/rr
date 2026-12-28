@@ -116,7 +116,7 @@ rr dials every entry in parallel. If the first alias connects first, rr uses it 
 > [!WARNING]
 > rr's SSH parser skips `Match` blocks, so the conditional `gpu` alias above will not apply its probe inside rr. Define plain aliases in their own `Host` blocks and list them separately in rr.
 
-rr reads settings including `HostName`, `IdentityFile`, `ProxyCommand`, and `ProxyJump` from `~/.ssh/config`. To dial LAN and Tailscale in parallel, list each address as its own alias. The [SSH setup guide](/docs/ssh-setup/) covers configuring access.
+rr reads settings including `HostName`, `IdentityFile`, `ProxyCommand`, and `ProxyJump` from `~/.ssh/config`. A user or port written in the `ssh:` entry wins over the one there. To dial LAN and Tailscale in parallel, list each address as its own alias. The [SSH setup guide](/docs/ssh-setup/) covers configuring access.
 
 Run `rr status` to inspect which aliases answer and which host is selected. This recording shows hosts and the aliases they answered on, including LAN and Tailscale paths:
 
@@ -124,4 +124,4 @@ Run `rr status` to inspect which aliases answer and which host is selected. This
 
 Runs default to a per-alias probe timeout of `2s`, controlled by `defaults.probe_timeout` or overridden with `--probe-timeout`. The [configuration reference](/docs/configuration/) documents that setting. It limits individual connection attempts; it is separate from the 500ms preference window after a successful connection.
 
-If every alias fails, rr reports the attempted aliases and a troubleshooting suggestion. Use `rr doctor` to check each alias's connectivity and latency; it warns when only some connect. The [troubleshooting guide](/docs/troubleshooting/) covers connection problems, and the [installation instructions](/#install) provide the binary if you want to try this workflow.
+If every alias fails, rr reports the attempted aliases and a troubleshooting suggestion. The error code is `SSH_TIMEOUT`, `SSH_AUTH_FAILED` or `SSH_HOST_KEY` when they all failed for that reason, and `SSH_CONNECTION_FAILED` otherwise. Use `rr doctor` to check each alias's connectivity and latency; it warns when only some connect. The [troubleshooting guide](/docs/troubleshooting/) covers connection problems, and the [installation instructions](/#install) provide the binary if you want to try this workflow.

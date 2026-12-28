@@ -75,14 +75,17 @@ internal/
   sync/              # Rsync wrapper with progress parsing
   exec/              # Command execution (SSH and local), task runner
   parallel/          # Parallel and sharded runs: schedule, host workers, summaries
+  deps/              # `depends:` resolution into stages, and running them
   hook/              # Judges agents' shell commands for `rr hook`
   lock/              # Distributed locking via atomic mkdir on remote
+  require/           # `require:` tool checks, cached per host
   doctor/            # Diagnostic checks (SSH, rsync, config, hosts)
   monitor/           # Real-time TUI dashboard (Bubble Tea)
-  output/            # Stream handling, test formatters (pytest, jest, go test)
+  output/            # Stream handling, test formatters (pytest, jest/vitest, go test, Playwright, node, bun)
   ui/                # TUI components (spinner, phase indicators, progress)
-  setup/             # SSH key generation and deployment
+  setup/             # SSH key generation and deployment, project stack detection
   errors/            # Structured error types with suggestions
+  logger/, tty/, util/  # RR_DEBUG logs, --tty terminal handling, shell quoting and helpers
 pkg/sshutil/         # Reusable SSH client utilities
 ```
 
@@ -94,7 +97,7 @@ pkg/sshutil/         # Reusable SSH client utilities
 
 3. **Lock System** (`internal/lock/`): Creates a `<lock.dir>/rr.lock/` directory on the remote (default `/tmp/rr-locks/rr.lock/`) with holder info in `info.json`. The lock is per host, not per project. A heartbeat touches `info.json` every 30s, and a lock is stale when that file's mtime is older than `lock.stale`. A dead holder on this machine is reclaimed at once, unless its local-host job (`job_pgid`) is still running; such a lock is never stale. Waiting runs queue in `rr.queue/` and the longest waiter goes next (`queue.go`). `Acquire` polls every 2s, reports the holder once (`WithWaitFunc` -> `lock` `waiting` event), and stops with `ErrInterrupted` (exit 130) when its context ends (`WithContext`). `Release` is idempotent.
 
-4. **Parallel Runs** (`internal/parallel/`): `schedule.go` decides which subtask a host runs next (pinned to it first, then never timed, then longest) and does no I/O. `host_loop.go` is what a host does: connect, lock, run subtasks, yield to waiting runs between them (`Lock.Yield`), release as soon as it has nothing to run. A worker never holds a subtask while it waits for a lock. `history.go` keeps durations in `~/.rr/history`. Shards (`shards: N`) become ordinary subtasks before they get here.
+4. **Parallel Runs** (`internal/parallel/`): `schedule.go` decides which subtask a host runs next (pinned to it first, then never timed, then longest) and does no I/O. `host_loop.go` is what a host does: connect, lock, run subtasks, yield to waiting runs between them (`Lock.Yield`), release as soon as it has nothing to run. A worker never holds a subtask while it waits for a lock. `history.go` keeps durations in `~/.rr/history`. Shards (`shards: N`, `internal/cli/sharded.go`) and `--repeat` runs become ordinary subtasks before they get here.
 
 5. **Output Formatters** (`internal/output/formatters/`): `ParseRunOutcome` detects the test framework from the command and run log, and extracts counts, failures, and the no-tests signal once. The JSON result details and the `--pretty` failure block both render from that outcome.
 
@@ -110,7 +113,7 @@ return errors.New(errors.ErrConfigNotFound, "config file not found", "Run 'rr in
 return errors.WrapWithCode(err, errors.ErrSSH, "connection failed", "Check if host is reachable")
 ```
 
-The code is the contract: `mapErrorCode` (`internal/cli/json.go`) turns it into the public code agents branch on (`ErrConfigNotFound` -> `CONFIG_NOT_FOUND`, `ErrHostNotFound` -> `HOST_NOT_FOUND`, `ErrDependency` -> `DEPENDENCY_MISSING`, and so on) by table lookup, never by reading the message. Pick the code that says what failed where the error is created.
+The code is the contract: `mapErrorCode` (`internal/cli/json.go`) turns it into the public code agents branch on (`ErrConfigNotFound` -> `CONFIG_NOT_FOUND`, `ErrHostNotFound` -> `HOST_NOT_FOUND`, `ErrDependency` -> `DEPENDENCY_MISSING`, and so on) by table lookup, never by reading the message. Pick the code that says what failed where the error is created. `ErrLock` means another run holds the lock; one the host can't create, write or remove is `ErrLockFailed`. A failed connection (`ErrSSH`) gets `SSH_TIMEOUT`, `SSH_AUTH_FAILED` or `SSH_HOST_KEY` from the `host.ProbeError` in its cause (`publicCode`), so keep that error wrapped.
 
 ## Testing Conventions
 

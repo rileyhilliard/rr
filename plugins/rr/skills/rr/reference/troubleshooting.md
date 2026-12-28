@@ -48,9 +48,11 @@ ssh -vv <host-alias>
 
 **Fixes:**
 
-rr runs commands with `${SHELL:-/bin/bash} -c` after sourcing `~/.bashrc` and `~/.zshrc`. Tools set up in login files (`~/.zprofile`, `~/.bash_profile`, e.g. Homebrew's `shellenv`) or behind an "interactive only" guard in `.bashrc` won't be on PATH. `rr doctor --path` compares login and interactive PATH on each host.
+`rr run` and `rr exec` run commands with `${SHELL:-/bin/bash} -c` after sourcing `~/.bashrc` and `~/.zshrc`. Tools set up in login files (`~/.zprofile`, `~/.bash_profile`, e.g. Homebrew's `shellenv`) or behind an "interactive only" guard in `.bashrc` won't be on PATH. `rr doctor --path` compares login and interactive PATH on each host.
 
-Use a login shell for the host:
+Tasks source neither file and ignore the host's `shell`: set their PATH with `setup_commands` or `env`.
+
+Use a login shell for `rr run` and `rr exec`:
 ```yaml
 # ~/.rr/config.yaml
 hosts:
@@ -141,7 +143,7 @@ hosts:
 
 ### Requirements Check Fails
 
-**Symptoms:** "Missing required tools: ..." error (code `DEPENDENCY_MISSING`; `COMMAND_FAILED` on rr binaries before this release)
+**Symptoms:** "Missing required tools: ..." error (code `DEPENDENCY_MISSING`; `COMMAND_FAILED` on rr binaries older than v0.27.0)
 
 **Options:**
 1. Install them: `rr provision` (or `rr provision --yes`)
@@ -157,7 +159,7 @@ rr doctor --requirements
 
 **Symptoms:** Command fails when no hosts available
 
-`local_fallback` takes `never` (default), `on-unreachable`, or `always` (`true` means `always`, `false` means `never`). `on-unreachable` runs locally only when no host can be reached. `always` also falls back when every host stays locked past `lock.wait_timeout`.
+`local_fallback` takes `never` (default), `on-unreachable`, or `always` (`true` means `always`, `false` means `never`). `on-unreachable` runs locally only when no host can be reached. `always` also falls back when every host is locked: right away, or after `lock.wait_timeout` when one of the holders was started from this machine. It doesn't while a `local: true` host is busy.
 
 **Check config:**
 ```yaml

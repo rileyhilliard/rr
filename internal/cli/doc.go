@@ -16,8 +16,10 @@
 //	rr exec [command]   - Execute without syncing
 //	rr sync             - Sync files only
 //	rr init             - Create .rr.yaml config
-//	rr setup <host>     - Configure SSH keys
+//	rr setup [host]     - Set up this project, or SSH keys for a host
 //	rr host [add|remove|list] - Manage hosts
+//	rr ps               - Show who holds each host and who is waiting
+//	rr hook             - Send an agent's local test commands to rr
 //	rr monitor          - Real-time metrics dashboard
 //	rr doctor           - Diagnose issues
 //

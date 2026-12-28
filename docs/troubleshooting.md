@@ -77,6 +77,8 @@ DEPENDENCIES
 
 ## SSH connection failures
 
+When every address of a host fails for the same reason, the error code names it (`SSH_TIMEOUT`, `SSH_AUTH_FAILED`, `SSH_HOST_KEY`). When the reasons differ, the code is `SSH_CONNECTION_FAILED` and `cause` lists each address with its reason.
+
 ### "Connection refused"
 
 **Symptom:** `rr doctor` shows "Connection refused" for an alias, or `rr run` fails with `SSH_CONNECTION_FAILED`
@@ -269,11 +271,13 @@ A failing `ProxyCommand` gives the same errors, naming the `ProxyCommand` instea
 
 **Symptom:** Commands like `go test` or `npm run` fail with "command not found" even though they work when you SSH manually.
 
-**Cause:** rr runs commands with `${SHELL:-/bin/bash} -c` after sourcing `~/.bashrc` and `~/.zshrc`. That's a non-login shell, so anything set up in `~/.zprofile`, `~/.bash_profile`, or `~/.profile` (Homebrew's `shellenv` usually lives there) is missing, and many `.bashrc` files return early for non-interactive shells. `rr doctor --path` shows the PATH difference between login and interactive shells on each host.
+**Cause:** `rr run` and `rr exec` run commands with `${SHELL:-/bin/bash} -c` after sourcing `~/.bashrc` and `~/.zshrc`. That's a non-login shell, so anything set up in `~/.zprofile`, `~/.bash_profile`, or `~/.profile` (Homebrew's `shellenv` usually lives there) is missing, and many `.bashrc` files return early for non-interactive shells. `rr doctor --path` shows the PATH difference between login and interactive shells on each host.
+
+Tasks run in the login user's shell without sourcing those files and without the host's `shell`, so a tool that works with `rr run` can be missing in a task. Use `setup_commands` for tasks.
 
 **Fixes:**
 
-1. **Add shell config to your global config** (recommended):
+1. **Set the host's shell** (for `rr run` and `rr exec`):
    ```yaml
    # ~/.rr/config.yaml
    hosts:
@@ -284,7 +288,7 @@ A failing `ProxyCommand` gives the same errors, naming the `ProxyCommand` instea
        shell: "zsh -l -c"  # Use login shell for full PATH
    ```
 
-2. **Or use setup_commands** for specific initialization:
+2. **Or use setup_commands**, which also apply to tasks:
    ```yaml
    # ~/.rr/config.yaml
    hosts:
@@ -300,9 +304,9 @@ A failing `ProxyCommand` gives the same errors, naming the `ProxyCommand` instea
 
 ## rsync issues
 
-### "rsync not found locally"
+### "rsync isn't installed locally"
 
-The error code is `DEPENDENCY_MISSING`.
+The error code is `DEPENDENCY_MISSING`. `rr doctor` reports it as "rsync not found locally".
 
 **Fix (macOS):**
 ```bash
@@ -321,7 +325,7 @@ sudo dnf install rsync
 
 ### rsync missing on the remote
 
-Sync fails with `DEPENDENCY_MISSING` ("rsync isn't installed on <host>"). `rr doctor --requirements` checks each host for rsync; install it with the same commands above, or add `rsync` to `require:` and run `rr provision`, which has a built-in installer for it.
+Sync fails with `RSYNC_FAILED` ("rsync exited with code 127"). If `rsync` is in `require:`, the run stops before the sync with `DEPENDENCY_MISSING` instead. `rr doctor --requirements` checks each host for rsync; install it with the same commands above, or add `rsync` to `require:` and run `rr provision`, which has a built-in installer for it.
 
 ### "rsync version too old"
 
@@ -334,6 +338,10 @@ Usually a permission problem on the remote, or a local path that is a file where
 ### "remote ... was last synced from ...; now syncing from ..."
 
 Each sync writes a `.rr-source` marker on the remote. This warning means the remote directory was last synced from a different checkout or machine, so two trees are sharing one remote copy. Give them different `dir` values, or leave `sync.worktree_isolation` on (the default) so each git worktree gets its own `<repo>@<worktree>` directory.
+
+### "Host 'X' has an unsafe 'dir'"
+
+The code is `CONFIG_INVALID`. rr won't sync into the login user's home directory, a parent of it or `/`, because the sync would delete whatever isn't in the project. It also refuses a `dir` with a wildcard, a shell variable, a `~name` or a space at either end. Set the host's `dir` to a directory of its own, such as `~/rr/${PROJECT}`.
 
 ### "rsync: connection unexpectedly closed"
 
@@ -376,7 +384,9 @@ rr exec "ls -la \${HOME}/projects/"
        - build/
    ```
 
-4. **First sync from a git worktree is slow.** Each linked worktree syncs to its own remote directory, so the first sync copies everything (including a fresh `node_modules`/`.venv` install). Later syncs are incremental. `rr prune` removes directories for worktrees you've deleted.
+4. **First sync from a git worktree is slow.** Each linked worktree syncs to its own remote directory, so the first sync copies everything (including a fresh `node_modules`/`.venv` install). Later syncs are incremental. Syncs remove the directories of worktrees you've deleted, and `rr prune` does it on demand.
+
+5. **A project you haven't run for a while syncs in full.** Syncs also remove directories that haven't been used for 14 days. Change the limit with `defaults.prune_idle_days` in `~/.rr/config.yaml` (see [Remote cleanup](configuration.md#remote-cleanup)).
 
 ## Lock contention
 
@@ -389,7 +399,7 @@ rr exec "ls -la \${HOME}/projects/"
 
 The error names the holder: user, hostname, pid, command, and how long it has held the lock. You don't have to wait for the timeout to find out: as soon as rr starts waiting it emits a `lock` `waiting` event (one host) or a `connect` `waiting` event (several hosts) with the same holder details, and `--pretty` shows them in the spinner.
 
-**How locking works:** there's one lock per host, a directory at `<lock.dir>/rr.lock` (default `/tmp/rr-locks/rr.lock`). It isn't per project, so a run from another project on the same host blocks you too. The holder refreshes the lock every 30 seconds. A lock that hasn't been refreshed for `lock.stale` (default 90s) is taken over automatically, and a lock left by a dead rr process on your own machine is cleared right away with a warning.
+**How locking works:** there's one lock per host, a directory at `<lock.dir>/rr.lock` (default `/tmp/rr-locks/rr.lock`). It isn't per project, so a run from another project on the same host blocks you too. Waiting runs queue, and the one that has waited longest goes next; `rr ps` shows who holds each host and who is waiting. The holder refreshes the lock every 30 seconds. A lock that hasn't been refreshed for `lock.stale` (default 90s) is taken over automatically, and a lock left by a dead rr process on your own machine is cleared right away with a warning.
 
 **Causes:**
 
@@ -477,7 +487,7 @@ rr host add
 
 ### "Host 'X' not found in global config"
 
-The full message is "Project references host 'X' which doesn't exist in global config" (or "Host 'X' not found" for `--host`, `rr unlock`, and similar), with the code `HOST_NOT_FOUND`. The host doesn't exist in `~/.rr/config.yaml`. Either:
+The full message is "Project references host 'X' which doesn't exist in global config" ("'defaults.hosts' names host 'X' ..." when it comes from there, or "Host 'X' not found" for `--host`, `rr unlock`, and similar), with the code `HOST_NOT_FOUND`. The host doesn't exist in `~/.rr/config.yaml`. Either:
 
 1. Add the host to your global config with `rr host add`
 2. Remove the reference from `.rr.yaml`
@@ -532,6 +542,7 @@ rr doesn't reject keys it doesn't recognize, but it warns about each one once pe
 - `defaults.host` in `~/.rr/config.yaml`. List your preferred host first under `hosts:` in `.rr.yaml` instead.
 - `pull:` on a parallel task. Move it to the subtasks.
 - `output:` on a task that isn't parallel. It only sets the display mode for parallel tasks.
+- `setup:` on a task with no command of its own. It never runs; move it to the task under `depends` that needs it.
 
 ## Task and output surprises
 
@@ -563,7 +574,7 @@ tasks:
 
 ### Tests "pass" but nothing ran
 
-Check the result event for `details.no_tests`. A filter that matches nothing can exit 0. If `details.piped_exit_code` is also set, the command pipes into something like `tail`, and without `pipefail` the shell reports the last stage's exit code. Turn it on per host:
+Check the result event for `details.no_tests`. A filter that matches nothing can exit 0. If `details.piped_exit_code` is also set, the command pipes into something like `tail`, and without `pipefail` the shell reports the last stage's exit code. For a task, start its command with `set -o pipefail;`. For `rr run` and `rr exec`, turn it on per host:
 
 ```yaml
 # ~/.rr/config.yaml
@@ -572,9 +583,13 @@ hosts:
     shell: "bash -o pipefail -c"
 ```
 
+### "Task 'X' was stopped after its 10m timeout"
+
+The task ran longer than its `timeout` and exits 124, with this message in `details.error`. The time starts when the command does, so waiting for a lock and syncing don't count. Raise `timeout` if the task needs longer.
+
 ### No JSON, or JSON mixed into my output
 
-Structured output is the default: JSON phase events and a final `{"type":"result",...}` event go to stderr, and the command's own stdout/stderr pass through. Use `--pretty` for spinners and colors, `--no-phases` to keep only the final result event, or `2>/dev/null` to drop rr's events entirely. The full raw output of every run is in the file named by `details.log_file`.
+Structured output is the default: JSON phase events and a final `{"type":"result",...}` event go to stderr, and the command's own stdout/stderr pass through. Use `--pretty` for spinners and colors, `--no-phases` to keep only the final result event, or `2>/dev/null` to drop rr's events entirely. There's no result event when rr fails before the command starts (you get a JSON error with a code) or when the command is stopped with Ctrl+C or SIGTERM (exit 130). The full raw output of every run is in the file named by `details.log_file`.
 
 ## Platform-specific issues
 

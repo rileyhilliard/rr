@@ -181,6 +181,7 @@ Once you have SSH working, `rr setup` can help configure additional machines:
 
 ```bash
 rr setup user@new-machine
+rr setup gpu-box            # a host from ~/.rr/config.yaml, at its first address
 ```
 
 This will:

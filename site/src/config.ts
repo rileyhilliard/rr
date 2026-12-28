@@ -66,14 +66,14 @@ export const site = {
       lines: [
         "Each run locks a free host, syncs the tree, runs there and streams the output back.",
         "The next agent takes the next free host, or waits its turn and says who it's waiting on.",
-        "No two runs share a machine, and your laptop stays free for the editor and the agents.",
+        "No two runs use a machine at the same time, and your laptop stays free for the editor and the agents.",
       ],
     },
   },
   /** README "Parallel execution": the three-task example and its timings. */
   parallel: {
     caveat:
-      "rr hands tasks out in the order you list them, and each host takes the next one as soon as it's free. List the long ones first, and keep shards similar in size. One command still runs on one host, so the pooling comes from how you split the work.",
+      "Each host takes the next task as soon as it's free. The longest go first, going by the times of earlier runs, but the slowest task still sets the total, so keep shards similar in size. One command still runs on one host, so the pooling comes from how you split the work.",
     command: "rr --pretty test",
     output: [
       "Parallel Execution Summary",

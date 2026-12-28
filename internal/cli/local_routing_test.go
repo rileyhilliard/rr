@@ -282,6 +282,79 @@ tasks:
 	assert.NoFileExists(t, filepath.Join(projectDir, "ran.out"))
 }
 
+// A task that takes its hosts from defaults.hosts is pinned the same way as
+// one that lists them.
+func TestRunTask_DefaultHostsPinTask(t *testing.T) {
+	projectDir := writeHostConfigs(t, `version: 1
+hosts:
+  dev:
+    local: true
+  box:
+    ssh: [nonexistent-host-rr-test.invalid]
+    dir: ~/rr
+`, `version: 1
+hosts: [box, dev]
+defaults:
+  hosts: [dev]
+tasks:
+  unpinned:
+    run: touch ran.out
+`)
+	_, err := runTaskQuietly(t, TaskOptions{TaskName: "unpinned", Host: "box"})
+	require.Error(t, err)
+	assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+	assert.NoFileExists(t, filepath.Join(projectDir, "ran.out"))
+
+	// box comes first in the project's order, but only dev is a candidate.
+	code, err := runTaskQuietly(t, TaskOptions{TaskName: "unpinned"})
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.FileExists(t, filepath.Join(projectDir, "ran.out"))
+}
+
+// Repeats of a pinned task stay on its hosts, and fail like a single run when
+// a required tool is missing.
+func TestRunTaskRepeated_HonorsHostsAndRequire(t *testing.T) {
+	projectDir := writeHostConfigs(t, `version: 1
+hosts:
+  box:
+    ssh: [nonexistent-host-rr-test.invalid]
+    dir: ~/rr
+  dev:
+    local: true
+`, `version: 1
+hosts: [box, dev]
+tasks:
+  pinned:
+    hosts: [dev]
+    run: echo ran >> ran.out
+  needy:
+    hosts: [dev]
+    require: [rr-no-such-tool]
+    run: echo ran >> ran.out
+`)
+	repeat := func(task, hostFlag string, local bool) (code int, err error) {
+		captureStderr(t, func() {
+			captureStdout(t, func() { code, err = runTaskRepeated(task, nil, 2, hostFlag, "", local) })
+		})
+		return code, err
+	}
+	ran := filepath.Join(projectDir, "ran.out")
+
+	_, err := repeat("pinned", "box", false)
+	assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+	assert.NoFileExists(t, ran)
+
+	code, _ := repeat("needy", "", false)
+	assert.NotEqual(t, 0, code)
+	assert.NoFileExists(t, ran)
+
+	code, err = repeat("pinned", "", false)
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, "ran\nran", readTrimmed(t, ran))
+}
+
 // --local is an explicit "run it here", so it overrides a task's hosts:
 // list the way it overrides the project's. A shared .rr.yaml can't name
 // each person's local host, so the pin can't be widened to allow it.
