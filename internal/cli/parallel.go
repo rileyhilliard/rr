@@ -167,7 +167,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 130, nil
 	}
 
-	return renderParallelResult(result, logWriter, opts.TaskName, target.reason, false), nil
+	return renderParallelResult(result, logWriter, opts.TaskName, target.reason, sharded), nil
 }
 
 // estimateDurations sets how long each subtask should take, from the project's
@@ -308,7 +308,7 @@ func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) erro
 // renderParallelResult writes the logs and reports the run's result.
 // localReason is the target's reason when it was local (see execTarget),
 // recorded as details.local_reason; empty for a remote target. repeated is for
-// the runs of --repeat.
+// the runs of --repeat and for shards.
 func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, taskName, localReason string, repeated bool) int {
 	if logWriter != nil {
 		writeTaskLogs(logWriter, result, taskName)

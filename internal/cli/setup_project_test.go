@@ -76,6 +76,8 @@ func TestProjectSetup_ExistingConfigLeftAlone(t *testing.T) {
 	assert.Equal(t, []ProjectSetupHost{{Name: "box"}}, out.Hosts)
 	assert.Contains(t, out.NextSteps[0], "Compare")
 	assert.Contains(t, out.NextSteps, "rr doctor")
+	// rr exec would fail here: nothing has been synced to the hosts yet.
+	assert.NotContains(t, strings.Join(out.NextSteps, "\n"), "rr exec")
 	assert.Equal(t, "rr test", out.NextSteps[len(out.NextSteps)-3])
 	assert.Contains(t, out.NextSteps[len(out.NextSteps)-2], "`replaces`")
 	assert.Contains(t, out.NextSteps[len(out.NextSteps)-1], "rr hook")

@@ -124,12 +124,12 @@ func (r *nodeTAPReader) readBlockLine(line string) {
 	}
 }
 
-// parseTAPResult returns the test name when line is a result line, and whether
-// the test is at the top level.
-func parseTAPResult(line string) (name string, topLevel, ok bool) {
+// isPassedTAPFile reports whether line is the passing result node prints for a
+// file in which it ran no test.
+func isPassedTAPFile(line string) bool {
 	result := tapResultPattern.FindStringSubmatch(line)
 	if result == nil {
-		return "", false, false
+		return false
 	}
-	return tapDirectivePattern.ReplaceAllString(result[3], ""), result[1] == "", true
+	return result[1] == "" && result[2] == "" && nodeTestFilePattern.MatchString(result[3])
 }

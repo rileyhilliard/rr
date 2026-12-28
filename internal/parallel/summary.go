@@ -21,8 +21,8 @@ type SummaryConfig struct {
 	LogDir string
 	// MaxOutputLines limits the number of output lines shown per failed task.
 	MaxOutputLines int
-	// Repeated means the results are runs of one command (--repeat), so there
-	// are no tasks to retry by name.
+	// Repeated means the results are runs of one command (--repeat or shards),
+	// so there are no tasks to retry by name.
 	Repeated bool
 }
 

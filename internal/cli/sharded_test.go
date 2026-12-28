@@ -132,6 +132,20 @@ func TestShardedTask_ReportsTheWholeCommand(t *testing.T) {
 	assert.Equal(t, []string{"own 1 of 1", "own 1 of 1", "own 1 of 1"}, ran())
 }
 
+// Shards are named flaky-2-of-3, which isn't a task that can be run again.
+func TestShardedTask_FailedShardsGiveNoRetryAdvice(t *testing.T) {
+	shardedProject(t, "[dev]", `  flaky:
+    run: test {shard} != 2
+    shards: 3
+`)
+	withPrettyOutput(t)
+	var err error
+	out, _ := runCaptured(t, func() { _, err = RunParallelTask(ParallelTaskOptions{TaskName: "flaky", Shards: 3}) })
+	require.NoError(t, err)
+	assert.Contains(t, out, "flaky-2-of-3")
+	assert.NotContains(t, out, "Retry Failed Tasks")
+}
+
 func TestShardedTask_ResultCountsShards(t *testing.T) {
 	run, _ := shardedProject(t, "[dev]", `  flaky:
     run: test {shard} != 2

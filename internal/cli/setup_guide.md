@@ -109,9 +109,12 @@ host is local, and `rr setup <local host>` refuses by design.
 ## 4. Execution
 
 ```bash
-rr exec "echo rr-test-ok"   # runs without syncing
 rr run "ls -la"             # syncs, then runs
+rr exec "echo rr-test-ok"   # runs without syncing
 ```
+
+Start with `rr run`: `rr exec` fails with "no such file or directory" on a host
+the project hasn't been synced to.
 
 stdout has the command's output; stderr has JSON phase events and a final
 `{"type":"result",...}` line. If the command ran and failed, read that result's
@@ -204,8 +207,8 @@ Code) and `.codex/hooks.json` (Codex), next to any hooks already there:
 }
 ```
 
-Check it with
-`echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook`,
+Check it with one of the commands from `replaces`, such as
+`echo '{"tool_name":"Bash","tool_input":{"command":"npm test"}}' | rr hook`,
 which should exit 2 and print the rr command. If the project has its own
 hand-written hook for this, replace it.
 

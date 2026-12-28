@@ -199,10 +199,50 @@ func TestNodeTest_Outcome(t *testing.T) {
 			want:    Outcome{Summary: &TestSummary{Skipped: 9, NoTests: true}, NoTests: true},
 		},
 		{
-			name:    "name filter matched in one of two files",
+			name:    "name filter matched in one of three files",
 			command: filtered,
-			log:     "✔ test/cart.test.js (41.1ms)\n✔ adds (0.3ms)\n" + nodeTotals("2", "0"),
-			want:    Outcome{Summary: &TestSummary{Passed: 2}},
+			log:     "✔ test/cart.test.js (41.1ms)\n▶ money\n  ✔ adds (0.3ms)\n✔ money (0.9ms)\n✔ test/tax.test.js (40.2ms)\n" + nodeTotals("3", "0"),
+			want:    Outcome{Summary: &TestSummary{Passed: 1}},
+		},
+		{
+			name:    "name filter matched in one of two files, tap",
+			command: filtered,
+			log: "TAP version 13\n# Subtest: adds\nok 1 - adds\n# Subtest: test/cart.test.js\nok 2 - test/cart.test.js\n" +
+				strings.ReplaceAll(nodeTotals("2", "0"), "ℹ", "#"),
+			want: Outcome{Summary: &TestSummary{Passed: 1}},
+		},
+		{
+			name:    "both reporters list the same files",
+			command: filtered,
+			log: "✔ adds (0.3ms)\n✔ test/cart.test.js (41.1ms)\n" + nodeTotals("2", "0") +
+				"TAP version 13\nok 1 - adds\nok 2 - test/cart.test.js\n" + strings.ReplaceAll(nodeTotals("2", "0"), "ℹ", "#"),
+			want: Outcome{Summary: &TestSummary{Passed: 1}},
+		},
+		{
+			// Node 18 and 20 skip the tests, and name the file when it's a
+			// script without test().
+			name:    "name filter matched nothing: tests skipped, a script passed",
+			command: filtered,
+			log:     "﹣ adds (0.3ms) # test name does not match pattern\n✔ /home/dev/shop/test/smoke.js (35.4ms)\n" + nodeTotals("1", "1"),
+			want:    Outcome{Summary: &TestSummary{Skipped: 1, NoTests: true}, NoTests: true},
+		},
+		{
+			name:    "a filtered test fails while other files have no match",
+			command: "npm test -- '--test-name-pattern=pays'",
+			log:     strings.Replace(nodeSpecRun, "ℹ pass 0", "ℹ pass 2", 1) + "✔ test/a.test.js (41.1ms)\n✔ test/b.test.js (41.1ms)\n",
+			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
+		},
+		{
+			name:    "a skip pattern left nothing to run",
+			command: "npm test -- '--test-skip-pattern=.*'",
+			log:     "✔ test/cart.test.js (41.1ms)\n✔ test/tax.test.js (40.2ms)\n" + nodeTotals("2", "0"),
+			want:    noTests,
+		},
+		{
+			name:    "a package script runs only marked tests and there are none",
+			command: "npm run test:only",
+			log:     "\n> shop@1.0.0 test:only\n> node --test --test-only\n\n✔ test/cart.test.js (41.1ms)\n" + nodeTotals("1", "0"),
+			want:    noTests,
 		},
 		{
 			name:    "a script without test() counts as the test node says it is",

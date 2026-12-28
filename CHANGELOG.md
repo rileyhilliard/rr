@@ -77,6 +77,7 @@ Monitor, logs, install:
 
 - `rr monitor` showed a host as idle once its run was older than `lock.stale`, read macOS CPU too high, and could stop refreshing a host whose connection had dropped silently. (#298)
 - `rr monitor` showed no GPU metrics on a host with several GPUs. It now combines them. (#259)
+- With `--test-name-pattern`, `--test-skip-pattern` or `--test-only`, `node --test` counts each file without a selected test as a passing test. rr leaves those out of `summary`, and reports `no_tests` when nothing else ran.
 - A failed `--repeat` run with `--pretty` suggested retrying tasks that don't exist, such as `rr test-1`.
 - A failed pull reports its error in the event as an object with a code, like other errors, and includes what rsync said.
 - `no_tests` was missing when a test-name filter was quoted (`npm test -- '-t' 'typo'`) and when Vitest or Jest, run through `npm test`, found no test files.

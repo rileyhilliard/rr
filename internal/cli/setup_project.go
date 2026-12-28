@@ -136,7 +136,6 @@ func projectSetupNextSteps(out *ProjectSetupOutput, project *config.Config) []st
 
 	steps = append(steps,
 		"rr doctor",
-		`rr exec "echo rr-test-ok"`,
 		`rr run "ls -la"`,
 		"rr doctor --requirements",
 	)

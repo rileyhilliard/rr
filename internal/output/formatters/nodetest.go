@@ -33,9 +33,12 @@ type NodeTestFormatter struct {
 	tapTotals  map[string]int
 
 	// Node reports a file in which it ran no test as one passing test named
-	// after the file. fileResults counts those, and testResults the others.
-	fileResults int
-	testResults int
+	// after the file. These count such files for each reporter.
+	specPassedFiles int
+	tapPassedFiles  int
+	// filtered is set when a script printed in the log selects tests, as npm
+	// prints "> node --test --test-only".
+	filtered bool
 }
 
 // NewNodeTestFormatter creates a node --test output formatter.
@@ -48,6 +51,8 @@ func NewNodeTestFormatter() *NodeTestFormatter {
 
 var (
 	nodeCommandPattern = regexp.MustCompile(`\bnode\s(?:[^;&|\n]*\s)?--test(?:[\s=;&|)'"]|$)`)
+	// The script a package manager says it runs: "> node --test" or "$ node --test".
+	nodeScriptPattern = regexp.MustCompile(`^[>$] `)
 	// Two neighboring totals, a TAP subtest, or the spec reporter's list of
 	// failures. Other TAP producers print totals too, but not "suites".
 	nodeSignaturePattern = regexp.MustCompile(`(?m)^(?:[ℹ#] suites \d+\n[ℹ#] pass \d+$|# Subtest: \S|✖ failing tests:$)`)
@@ -87,6 +92,8 @@ func (f *NodeTestFormatter) Signature() *regexp.Regexp {
 // ProcessLine reads one line of output and returns it unchanged.
 func (f *NodeTestFormatter) ProcessLine(line string) string {
 	switch {
+	case nodeScriptPattern.MatchString(line):
+		f.filtered = f.filtered || (f.NamedIn(line) && hasNameFilterFlag(line))
 	case f.readTotal(line):
 	case line == "✖ failing tests:":
 		f.finishFailure()
@@ -94,8 +101,8 @@ func (f *NodeTestFormatter) ProcessLine(line string) string {
 	case f.inFailingTests && !nodePassingPattern.MatchString(line):
 		f.readFailingTest(line)
 	case f.tap.readLine(line):
-		if name, topLevel, ok := parseTAPResult(line); ok {
-			f.countResult(name, topLevel)
+		if isPassedTAPFile(line) {
+			f.tapPassedFiles++
 		}
 	default:
 		// Anything but a failure means that another run has started.
@@ -162,7 +169,9 @@ func (f *NodeTestFormatter) readTree(line string) {
 	}
 	above := f.suitesAbove(result[1])
 	name := nodeNameSuffixPattern.ReplaceAllString(result[3], "")
-	f.countResult(name, len(above) == 0)
+	if result[2] == "✔" && len(above) == 0 && nodeTestFilePattern.MatchString(name) {
+		f.specPassedFiles++
+	}
 	if result[2] == "✖" {
 		path := strings.Join(append(append([]string{}, above...), name), " > ")
 		f.failedPaths[result[3]] = append(f.failedPaths[result[3]], path)
@@ -176,15 +185,6 @@ func (f *NodeTestFormatter) suitesAbove(indent string) []string {
 		depth = len(f.suites)
 	}
 	return f.suites[:depth]
-}
-
-// countResult keeps apart the results that stand for a whole file.
-func (f *NodeTestFormatter) countResult(name string, topLevel bool) {
-	if topLevel && nodeTestFilePattern.MatchString(name) {
-		f.fileResults++
-	} else {
-		f.testResults++
-	}
 }
 
 // readFailingTest reads the spec reporter's "failing tests" section: for each
@@ -263,16 +263,22 @@ func (f *NodeTestFormatter) GetTestCounts() (passed, failed, skipped, errors int
 	return f.total("pass"), failed, f.total("skipped") + f.total("todo"), errors
 }
 
-// RanNothing implements output.NoTestsReporter. When a name filter matches
-// nothing, older versions of node report every test as skipped and newer ones
-// report each file as a passing test.
+// PassedFiles returns how many of the passing tests only stand for a file in
+// which node ran no test, and whether the log shows that the run was filtered.
+func (f *NodeTestFormatter) PassedFiles() (files int, filtered bool) {
+	return min(max(f.specPassedFiles, f.tapPassedFiles), f.total("pass")), f.filtered
+}
+
+// RanNothing implements output.NoTestsReporter. When a filter matches nothing,
+// older versions of node report every test as skipped and newer ones report each
+// file as a passing test.
 func (f *NodeTestFormatter) RanNothing() bool {
 	if !f.finished() {
 		return false
 	}
 	passed, failed, _, errors := f.GetTestCounts()
-	onlyFiles := f.testResults == 0 && f.fileResults >= passed
-	return failed+errors == 0 && (passed == 0 || onlyFiles)
+	files, _ := f.PassedFiles()
+	return failed+errors == 0 && passed == files
 }
 
 // finished reports whether the log has the totals of at least one run.

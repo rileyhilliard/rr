@@ -43,11 +43,17 @@ func hasIntentionalZeroFlag(command string) bool {
 	return hasAnyFlag(command, intentionalZeroFlags)
 }
 
-// nameFilterFlags select tests by name. A run using one where every test was
-// skipped ran nothing the user asked for: the filter matched nothing.
-var nameFilterFlags = []string{"-t", "--testnamepattern", "--test-name-pattern"}
+// nameFilterFlags select tests inside a file. A run using one where every test
+// was skipped ran nothing the user asked for: the filter matched nothing.
+var nameFilterFlags = []string{"-t", "--testnamepattern", "--test-name-pattern", "--test-skip-pattern", "--test-only"}
 
-// hasNameFilterFlag reports whether command passes a test-name filter.
+// passedFileCounter is a formatter for a runner that counts a file as a passing
+// test when a filter left no test to run in it.
+type passedFileCounter interface {
+	PassedFiles() (files int, filtered bool)
+}
+
+// hasNameFilterFlag reports whether command selects tests inside a file.
 func hasNameFilterFlag(command string) bool {
 	return hasAnyFlag(command, nameFilterFlags)
 }
@@ -78,12 +84,12 @@ func summarize(formatter output.Formatter, command string) (TestSummary, bool) {
 		return TestSummary{}, false
 	}
 	passed, failed, skipped, errs := provider.GetTestCounts()
-	if passed > 0 && failed+errs == 0 && hasNameFilterFlag(command) {
-		// node --test counts each file as a passing test when the name filter
-		// matched nothing in it.
-		reporter, ok := formatter.(output.NoTestsReporter)
-		if ok && reporter.RanNothing() && !hasIntentionalZeroFlag(command) {
-			return TestSummary{Skipped: skipped, NoTests: true}, true
+	filtered := hasNameFilterFlag(command)
+	if counter, ok := formatter.(passedFileCounter); ok {
+		files, filteredInLog := counter.PassedFiles()
+		filtered = filtered || filteredInLog
+		if filtered {
+			passed -= files
 		}
 	}
 	if passed+failed+errs == 0 && skipped > 0 {
@@ -91,7 +97,7 @@ func summarize(formatter output.Formatter, command string) (TestSummary, bool) {
 		// means the filter matched nothing; without one it's a suite that
 		// skips on purpose (describe.skip, skipIf(!process.env.DB_URL)).
 		reporter, ok := formatter.(output.NoTestsReporter)
-		noTests := ok && reporter.RanNothing() && hasNameFilterFlag(command) && !hasIntentionalZeroFlag(command)
+		noTests := ok && reporter.RanNothing() && filtered && !hasIntentionalZeroFlag(command)
 		return TestSummary{Skipped: skipped, NoTests: noTests}, true
 	}
 	if passed+failed+skipped+errs == 0 {
