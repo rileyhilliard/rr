@@ -7,7 +7,6 @@ version: 1
 # Hosts this project can use for load balancing (from ~/.rr/config.yaml)
 hosts:
   - m4-mini
-  - m1-linux
   - m1-mini
 
 # Run locally when all remote hosts fail or are unreachable
