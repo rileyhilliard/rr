@@ -330,14 +330,21 @@ func TestInstallScriptMissingDirectory(t *testing.T) {
 // The last lines have to work as they stand: rr isn't found when its directory
 // isn't on PATH, as with a new ~/.local/bin.
 func TestInstallScriptNextStep(t *testing.T) {
-	t.Run("directory on PATH", func(t *testing.T) {
-		dir := oldInstall(t)
-		path := os.Getenv("PATH") + string(os.PathListSeparator) + dir
-		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir + "/", path: path})
-		assertInstallSucceeded(t, got)
-		assert.Contains(t, got.stdout, "Run 'rr --help' to get started")
-		assert.NotContains(t, got.stdout, "export PATH")
-	})
+	// Shell completion often adds a trailing slash, to either one.
+	for name, slash := range map[string]struct{ dir, path string }{
+		"directory on PATH":                {},
+		"directory with a trailing slash":  {dir: "/"},
+		"PATH entry with a trailing slash": {path: "/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := oldInstall(t)
+			path := os.Getenv("PATH") + string(os.PathListSeparator) + dir + slash.path
+			got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir + slash.dir, path: path})
+			assertInstallSucceeded(t, got)
+			assert.Contains(t, got.stdout, "Run 'rr --help' to get started")
+			assert.NotContains(t, got.stdout, "export PATH")
+		})
+	}
 	t.Run("directory not on PATH", func(t *testing.T) {
 		dir := oldInstall(t)
 		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir})

@@ -171,7 +171,7 @@ echo "Successfully installed rr ${VERSION}"
 "${INSTALL_DIR}/rr" version
 echo ""
 case ":${PATH}:" in
-  *":${INSTALL_DIR%/}:"*)
+  *":${INSTALL_DIR%/}:"* | *":${INSTALL_DIR%/}/:"*)
     echo "Run 'rr --help' to get started"
     ;;
   *)
