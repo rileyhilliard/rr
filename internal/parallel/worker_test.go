@@ -271,6 +271,27 @@ func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
 	assert.Contains(t, err.Error(), "within 300ms")
 }
 
+func TestConnectTimeout(t *testing.T) {
+	configured := &config.ResolvedConfig{Global: &config.GlobalConfig{
+		Defaults: config.GlobalDefaults{ProbeTimeout: 5 * time.Second},
+	}}
+	tests := []struct {
+		name     string
+		flag     time.Duration
+		resolved *config.ResolvedConfig
+		want     time.Duration
+	}{
+		{name: "the flag wins over the config", flag: 9 * time.Second, resolved: configured, want: 9 * time.Second},
+		{name: "the config without a flag", resolved: configured, want: 5 * time.Second},
+		{name: "the default without either", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, connectTimeout(Config{ProbeTimeout: tt.flag}, tt.resolved))
+		})
+	}
+}
+
 // TestHostWorker_FullCommand_MergesEnvAndSetup checks that parallel subtasks
 // get the same env and setup merge as single tasks: host env < defaults env
 // < task env, and host setup_commands then defaults.setup.
