@@ -71,6 +71,8 @@ SSH entries can be:
 - User@host: `deploy@server.example.com`
 - SSH config aliases: Names defined in `~/.ssh/config`
 
+The full form is `[user@]host[:port]`, with brackets for an IPv6 address that has a port: `[fd00::1]:2222`. A user or port in the entry wins over `~/.ssh/config`.
+
 **Passwordless SSH is required.** Configure key-based auth in `~/.ssh/config`.
 
 ### Setup Commands

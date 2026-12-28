@@ -491,7 +491,8 @@ hosts:
   # Host name (used in commands: rr run --host=mini)
   mini:
     # SSH connection strings, tried in order until one succeeds
-    # Can be: hostname, user@hostname, or SSH config alias
+    # Can be: SSH config alias, or [user@]hostname[:port] ([::1]:2222 for IPv6).
+    # A user or port here wins over ~/.ssh/config
     ssh:
       - mini-local # Try first (LAN, usually faster)
       - mini # Fallback (Tailscale/VPN)
@@ -796,7 +797,7 @@ There is no interactive setup inside `rr run`. With no hosts in `~/.rr/config.ya
 
 The killer feature is **single binary distribution**. Users run `brew install rr` or download a binary—no runtime dependencies. This matches the "just works" philosophy.
 
-Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection.
+Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection. The socket's name is `%C` (`ssh`'s hash of the host, port, user and jump host) plus a hash of the `ssh` entry and rr's working directory. A `ProxyCommand` can pick its target from either, and two targets must never share a socket.
 
 ### System Architecture
 

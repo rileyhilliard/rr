@@ -133,6 +133,8 @@ Each entry in `ssh` can be:
 - **SSH config alias**: `dev-server` (from `~/.ssh/config`)
 - **IP address**: `192.168.1.50`
 
+The full form is `[user@]host[:port]`: `deploy@192.168.1.50:2222`. An IPv6 address needs brackets to have a port (`[fd00::1]:2222`), and works without them otherwise. A user or port in the entry wins over `User` and `Port` in `~/.ssh/config`; anything the entry leaves out still comes from there.
+
 `rr` tries each SSH alias in order until one connects. This is useful when a machine is reachable via multiple networks (e.g., local network vs. VPN).
 
 **Passwordless SSH is required.** You must be able to run `ssh <alias>` without entering a password. See the [SSH setup guide](ssh-setup.md) if you need to configure key-based auth.
