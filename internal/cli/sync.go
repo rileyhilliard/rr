@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	gosync "sync"
@@ -47,7 +48,7 @@ func Sync(opts SyncOptions) error {
 		return err
 	}
 
-	workDir, err := syncWorkDir(resolved, opts.WorkingDir)
+	workDir, err := localWorkDir(resolved, opts.WorkingDir)
 	if err != nil {
 		return err
 	}
@@ -148,16 +149,24 @@ func Sync(opts SyncOptions) error {
 	return nil
 }
 
-// syncWorkDir returns the local directory rr sync sends. An explicit override
-// wins. Otherwise it's the project root, so running from a subdirectory
-// doesn't replace the remote project with that subdirectory. With no project
-// config it's the current directory.
-func syncWorkDir(resolved *config.ResolvedConfig, override string) (string, error) {
+// localWorkDir returns the local directory rr sends to a remote host, shared
+// by rr run and rr sync so they can't disagree. An explicit override wins.
+// Otherwise it's the project root, so running from a subdirectory doesn't
+// replace the remote project with that subdirectory. With no project config
+// it's the current directory. The root is made absolute: an explicit relative
+// --config leaves it relative, and the source marker would then record ".".
+func localWorkDir(resolved *config.ResolvedConfig, override string) (string, error) {
 	if override != "" {
 		return override, nil
 	}
 	if resolved != nil && resolved.ProjectRoot != "" {
-		return resolved.ProjectRoot, nil
+		abs, err := filepath.Abs(resolved.ProjectRoot)
+		if err != nil {
+			return "", errors.WrapWithCode(err, errors.ErrExec,
+				"Can't resolve the project directory "+resolved.ProjectRoot,
+				"Check that it exists and that you can read it.")
+		}
+		return abs, nil
 	}
 	workDir, err := os.Getwd()
 	if err != nil {

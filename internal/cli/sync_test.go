@@ -791,9 +791,9 @@ hosts:
 	assert.Len(t, eventsWith(events, "connect", "failed"), 1)
 }
 
-// TestSyncWorkDir checks which local directory rr sync sends: the project
+// TestLocalWorkDir checks which local directory rr sync sends: the project
 // root from any subdirectory, unless an explicit working directory is given.
-func TestSyncWorkDir(t *testing.T) {
+func TestLocalWorkDir(t *testing.T) {
 	root := inProject(t, "version: 1\n")
 	sub := filepath.Join(root, "docs")
 	require.NoError(t, os.Mkdir(sub, 0o755))
@@ -816,13 +816,13 @@ func TestSyncWorkDir(t *testing.T) {
 	}
 
 	t.Run("from a subdirectory it sends the project root", func(t *testing.T) {
-		got, err := syncWorkDir(resolveFrom(t, sub), "")
+		got, err := localWorkDir(resolveFrom(t, sub), "")
 		require.NoError(t, err)
 		sameDir(t, root, got)
 	})
 
 	t.Run("an explicit working dir wins over the project root", func(t *testing.T) {
-		got, err := syncWorkDir(resolveFrom(t, sub), override)
+		got, err := localWorkDir(resolveFrom(t, sub), override)
 		require.NoError(t, err)
 		assert.Equal(t, override, got)
 	})
@@ -830,8 +830,26 @@ func TestSyncWorkDir(t *testing.T) {
 	t.Run("without a project config it keeps the current directory", func(t *testing.T) {
 		bare := t.TempDir()
 		t.Chdir(bare)
-		got, err := syncWorkDir(&config.ResolvedConfig{}, "")
+		got, err := localWorkDir(&config.ResolvedConfig{}, "")
 		require.NoError(t, err)
 		sameDir(t, bare, got)
 	})
+}
+
+// TestLocalWorkDir_RelativeConfigPath checks an explicit relative --config
+// still yields an absolute project root, so the source marker never records ".".
+func TestLocalWorkDir_RelativeConfigPath(t *testing.T) {
+	root := inProject(t, "version: 1\n")
+	resolved, err := config.LoadResolved(".rr.yaml")
+	require.NoError(t, err)
+
+	got, err := localWorkDir(resolved, "")
+	require.NoError(t, err)
+
+	assert.True(t, filepath.IsAbs(got), "got %q", got)
+	wantReal, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	gotReal, err := filepath.EvalSymlinks(got)
+	require.NoError(t, err)
+	assert.Equal(t, wantReal, gotReal)
 }
