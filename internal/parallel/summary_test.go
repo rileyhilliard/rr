@@ -190,57 +190,6 @@ func TestRenderSummaryTo_SortsResults(t *testing.T) {
 	assert.Less(t, betaIdx, zebraIdx, "beta should appear before zebra")
 }
 
-func TestFormatBriefSummary(t *testing.T) {
-	tests := []struct {
-		name     string
-		result   *Result
-		expected string
-	}{
-		{
-			name:     "nil result",
-			result:   nil,
-			expected: "No results",
-		},
-		{
-			name: "all passed",
-			result: &Result{
-				Passed:      3,
-				Failed:      0,
-				Duration:    5 * time.Second,
-				TaskResults: []TaskResult{{}, {}, {}},
-			},
-			expected: "3/3 tasks passed (5.0s)",
-		},
-		{
-			name: "some failed",
-			result: &Result{
-				Passed:      2,
-				Failed:      1,
-				Duration:    10 * time.Second,
-				TaskResults: []TaskResult{{}, {}, {}},
-			},
-			expected: "2 passed, 1 failed of 3 tasks (10.0s)",
-		},
-		{
-			name: "all failed",
-			result: &Result{
-				Passed:      0,
-				Failed:      2,
-				Duration:    3 * time.Second,
-				TaskResults: []TaskResult{{}, {}},
-			},
-			expected: "0 passed, 2 failed of 2 tasks (3.0s)",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := FormatBriefSummary(tt.result)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestSanitizeTaskName(t *testing.T) {
 	tests := []struct {
 		name     string

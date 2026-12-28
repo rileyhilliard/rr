@@ -1,7 +1,6 @@
 package output
 
 import (
-	"bufio"
 	"errors"
 	"io"
 	"sync"
@@ -294,57 +293,4 @@ func (w *streamWriter) Flush() error {
 		return w.handler.WriteStdout(line)
 	}
 	return nil
-}
-
-// LineWriter wraps an io.Writer to write complete lines.
-type LineWriter struct {
-	w          io.Writer
-	lineBuffer LineBuffer
-}
-
-// NewLineWriter creates a line-buffered writer.
-func NewLineWriter(w io.Writer) *LineWriter {
-	return &LineWriter{w: w}
-}
-
-// Write buffers data and writes complete lines.
-func (lw *LineWriter) Write(p []byte) (n int, err error) {
-	n = len(p)
-
-	lines := lw.lineBuffer.ProcessBytes(p)
-	for _, line := range lines {
-		// Write line with newline since ProcessBytes strips it
-		if _, err := lw.w.Write([]byte(line + "\n")); err != nil {
-			return n, err
-		}
-	}
-
-	return n, nil
-}
-
-// Flush writes any remaining buffered content.
-func (lw *LineWriter) Flush() error {
-	if line := lw.lineBuffer.Flush(); line != "" {
-		_, err := lw.w.Write([]byte(line))
-		return err
-	}
-	return nil
-}
-
-// CopyLines copies from r to h line by line, processing each line.
-func CopyLines(r io.Reader, h *StreamHandler, isStderr bool) error {
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if isStderr {
-			if err := h.WriteStderr(line); err != nil {
-				return err
-			}
-		} else {
-			if err := h.WriteStdout(line); err != nil {
-				return err
-			}
-		}
-	}
-	return scanner.Err()
 }

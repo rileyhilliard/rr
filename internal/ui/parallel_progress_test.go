@@ -100,18 +100,6 @@ func TestParallelProgress_MultipleTasks(t *testing.T) {
 	assert.Contains(t, output, "[m4-mini]")
 }
 
-func TestParallelProgress_HasRunningTasks(t *testing.T) {
-	p := NewParallelProgress(false) // non-TTY mode for simpler test
-
-	assert.False(t, p.HasRunningTasks())
-
-	p.TaskStarted("task1", 0, "host1")
-	assert.True(t, p.HasRunningTasks())
-
-	p.TaskCompleted("task1", 0, true)
-	assert.False(t, p.HasRunningTasks())
-}
-
 func TestParallelProgress_NonTTY(t *testing.T) {
 	var buf bytes.Buffer
 	p := NewParallelProgress(false) // Non-TTY mode

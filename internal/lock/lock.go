@@ -22,18 +22,10 @@ import (
 type AcquireOption func(*acquireOptions)
 
 type acquireOptions struct {
-	logger   logger.Logger
 	warnFunc func(msg string)
 	waitFunc func(holder *LockInfo)
 	ctx      context.Context
 	ticket   *Ticket
-}
-
-// WithLogger sets the logger for lock operations.
-func WithLogger(l logger.Logger) AcquireOption {
-	return func(o *acquireOptions) {
-		o.logger = l
-	}
 }
 
 // WithWarnFunc sets a callback for user-visible warnings during lock acquisition
@@ -91,7 +83,7 @@ func SetRetryIntervalForTesting(d time.Duration) func() {
 var defaultLogger = logger.NewEnvLogger("[lock]")
 
 // debugf logs debug output using the default logger.
-// Used by helper functions that don't have access to the per-call logger.
+// Used by helper functions that don't take a logger.
 func debugf(format string, args ...interface{}) {
 	defaultLogger.Debug(format, args...)
 }
@@ -125,20 +117,18 @@ type Lock struct {
 // The command parameter is stored in the lock info for monitoring purposes.
 //
 // Options can be passed to configure behavior:
-//   - WithLogger(l): Use a custom logger instead of the default
 //   - WithWarnFunc(fn): Report a stolen stale or dead-holder lock
 //   - WithWaitFunc(fn): Report the holder once, when the wait starts
 //   - WithContext(ctx): Stop waiting when ctx is done
 func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) (*Lock, error) {
 	// Apply options
 	options := &acquireOptions{
-		logger: defaultLogger,
-		ctx:    context.Background(),
+		ctx: context.Background(),
 	}
 	for _, opt := range opts {
 		opt(options)
 	}
-	log := options.logger
+	log := defaultLogger
 
 	if err := host.ValidateConnectionForLock(conn); err != nil {
 		return nil, err
@@ -356,13 +346,12 @@ func (s stopReason) Unwrap() error { return s.cause }
 func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) (*Lock, error) {
 	// Apply options
 	options := &acquireOptions{
-		logger: defaultLogger,
-		ctx:    context.Background(),
+		ctx: context.Background(),
 	}
 	for _, opt := range opts {
 		opt(options)
 	}
-	log := options.logger
+	log := defaultLogger
 
 	if err := host.ValidateConnectionForLock(conn); err != nil {
 		return nil, err

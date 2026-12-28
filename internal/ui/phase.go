@@ -103,18 +103,6 @@ func (pd *PhaseDisplay) RenderSkipped(name string, reason string) {
 	}
 }
 
-// RenderSubStatus renders an indented sub-status line.
-// Used for showing connection attempts, file counts, etc.
-// Shows:   ○ mini-local                                         timeout (2s)
-func (pd *PhaseDisplay) RenderSubStatus(symbol string, name string, status string) {
-	style := lipgloss.NewStyle().Foreground(ColorMuted)
-	fmt.Fprintf(pd.w, "  %s %s %s\n",
-		style.Render(symbol),
-		name,
-		style.Render(status),
-	)
-}
-
 // Divider renders a horizontal line to separate phases from command output.
 // Uses thick box-drawing characters: ━━━━━━━━━━━━━━━━━
 func (pd *PhaseDisplay) Divider() {
@@ -136,28 +124,11 @@ func (pd *PhaseDisplay) CommandPrompt(cmd string) {
 	fmt.Fprintf(pd.w, "%s %s\n", style.Render("$"), cmd)
 }
 
-// Newline writes an empty line.
-func (pd *PhaseDisplay) Newline() {
-	fmt.Fprintln(pd.w)
-}
-
 // clearLine clears the current line (for overwriting spinner output).
 func (pd *PhaseDisplay) clearLine() {
 	// Write carriage return and spaces to clear any spinner output
 	// This is a simple approach; more sophisticated clearing could be added
 	fmt.Fprint(pd.w, "\r"+strings.Repeat(" ", 80)+"\r")
-}
-
-// FormatPhase returns a formatted phase line as a string.
-// Useful for building custom output.
-func FormatPhase(symbol string, symbolColor lipgloss.Color, name string, timing string) string {
-	symbolStyle := lipgloss.NewStyle().Foreground(symbolColor)
-	timingStyle := lipgloss.NewStyle().Foreground(ColorMuted)
-
-	if timing == "" {
-		return fmt.Sprintf("%s %s", symbolStyle.Render(symbol), name)
-	}
-	return fmt.Sprintf("%s %s %s", symbolStyle.Render(symbol), name, timingStyle.Render(timing))
 }
 
 // FormatDivider returns a divider line as a string.

@@ -1,85 +1,11 @@
 package ui
 
 import (
-	"bytes"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestNewSyncProgressComponent(t *testing.T) {
-	sp := NewSyncProgressComponent("Syncing files")
-
-	assert.Equal(t, "Syncing files", sp.Label)
-	assert.False(t, sp.Complete)
-	assert.False(t, sp.Failed)
-	assert.False(t, sp.StartTime.IsZero())
-}
-
-func TestSyncProgressComponentSetProgress(t *testing.T) {
-	sp := NewSyncProgressComponent("Syncing")
-
-	cmd := sp.SetProgress(SyncProgress{
-		Percent:          0.5,
-		BytesTransferred: 1024 * 1024,
-		Speed:            "1.5MB/s",
-		ETA:              "0:00:30",
-	})
-
-	assert.NotNil(t, cmd, "SetProgress should return a command")
-	assert.Equal(t, 0.5, sp.Status.Percent)
-	assert.Equal(t, int64(1024*1024), sp.Status.BytesTransferred)
-	assert.Equal(t, "1.5MB/s", sp.Status.Speed)
-}
-
-func TestSyncProgressComponentView(t *testing.T) {
-	sp := NewSyncProgressComponent("Syncing files")
-	sp.SetProgress(SyncProgress{
-		Percent:          0.75,
-		BytesTransferred: 50 * 1024 * 1024,
-		Speed:            "10.5MB/s",
-		ETA:              "0:00:15",
-		FilesTransferred: 10,
-		TotalFiles:       20,
-	})
-
-	view := sp.View()
-
-	assert.Contains(t, view, "Syncing files")
-	assert.Contains(t, view, "75%")
-	// Stats line should include various info
-	assert.Contains(t, view, "10.5MB/s")
-}
-
-func TestSyncProgressComponentViewComplete(t *testing.T) {
-	sp := NewSyncProgressComponent("Syncing files")
-	sp.Success()
-
-	view := sp.View()
-
-	assert.Contains(t, view, SymbolComplete)
-	assert.Contains(t, view, "Syncing files")
-}
-
-func TestSyncProgressComponentViewFailed(t *testing.T) {
-	sp := NewSyncProgressComponent("Syncing files")
-	sp.Fail()
-
-	view := sp.View()
-
-	assert.Contains(t, view, SymbolFail)
-	assert.Contains(t, view, "Syncing files")
-}
-
-func TestSyncProgressComponentElapsed(t *testing.T) {
-	sp := NewSyncProgressComponent("Test")
-	time.Sleep(10 * time.Millisecond)
-
-	elapsed := sp.Elapsed()
-	assert.True(t, elapsed >= 10*time.Millisecond)
-}
 
 func TestParseRsyncProgress(t *testing.T) {
 	tests := []struct {
@@ -165,53 +91,6 @@ func TestParseRsyncProgress(t *testing.T) {
 			assert.Equal(t, tt.expected.FilesTransferred, result.FilesTransferred)
 			assert.Equal(t, tt.expected.TotalFiles, result.TotalFiles)
 		})
-	}
-}
-
-func TestSyncProgressWriter(t *testing.T) {
-	updates := make(chan SyncProgress, 10)
-	var passthrough bytes.Buffer
-
-	writer := NewSyncProgressWriter(updates, &passthrough)
-
-	// Write some progress data
-	input := "    1,000,000  50%    2.00MB/s    0:00:30\n"
-	n, err := writer.Write([]byte(input))
-
-	require.NoError(t, err)
-	assert.Equal(t, len(input), n)
-
-	// Check passthrough received the data
-	assert.Equal(t, input, passthrough.String())
-
-	// Check update was sent
-	select {
-	case update := <-updates:
-		assert.InDelta(t, 0.5, update.Percent, 0.01)
-		assert.Equal(t, int64(1000000), update.BytesTransferred)
-		assert.Equal(t, "2.00MB/s", update.Speed)
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("Expected update on channel")
-	}
-}
-
-func TestSyncProgressWriterNonProgressLine(t *testing.T) {
-	updates := make(chan SyncProgress, 10)
-	writer := NewSyncProgressWriter(updates, nil)
-
-	// Write non-progress data
-	input := "sending incremental file list\n./some/file.txt\n"
-	n, err := writer.Write([]byte(input))
-
-	require.NoError(t, err)
-	assert.Equal(t, len(input), n)
-
-	// No updates should be sent
-	select {
-	case <-updates:
-		t.Fatal("Should not receive update for non-progress line")
-	case <-time.After(50 * time.Millisecond):
-		// Expected - no update
 	}
 }
 

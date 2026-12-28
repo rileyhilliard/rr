@@ -1,12 +1,10 @@
 package sync
 
 import (
-	"fmt"
 	"os/exec"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/errors"
-	"github.com/rileyhilliard/rr/internal/host"
 )
 
 // FindRsync locates the rsync binary on the local system.
@@ -46,26 +44,4 @@ func Version() (string, error) {
 	return "", errors.New(errors.ErrSync,
 		"Couldn't parse the rsync version output",
 		"Try running 'rsync --version' to check your installation.")
-}
-
-// CheckRemote verifies that rsync is available on the remote host.
-func CheckRemote(conn *host.Connection) error {
-	if err := host.ValidateConnectionForSync(conn); err != nil {
-		return err
-	}
-
-	// Check if rsync exists on remote using Exec
-	_, _, exitCode, err := conn.Client.Exec("which rsync")
-	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't check for rsync on the remote",
-			"Check your SSH connection.")
-	}
-	if exitCode != 0 {
-		return errors.New(errors.ErrDependency,
-			fmt.Sprintf("rsync isn't installed on %s", conn.Name),
-			"Install it on the remote: apt install rsync (Debian/Ubuntu) or yum install rsync (RHEL)")
-	}
-
-	return nil
 }

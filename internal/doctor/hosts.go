@@ -298,28 +298,6 @@ func (c *HostResolutionCheck) Fix() error {
 	return nil
 }
 
-// HostCheckResultDetails holds detailed probe results for display.
-type HostCheckResultDetails struct {
-	HostName string
-	Results  []host.ProbeResult
-}
-
-// GetHostCheckDetails extracts detailed results from host checks.
-func GetHostCheckDetails(checks []Check) []HostCheckResultDetails {
-	var details []HostCheckResultDetails
-
-	for _, check := range checks {
-		if hc, ok := check.(*HostConnectivityCheck); ok {
-			details = append(details, HostCheckResultDetails{
-				HostName: hc.HostName,
-				Results:  hc.Results,
-			})
-		}
-	}
-
-	return details
-}
-
 // authSuggestion is the advice for an alias that failed to authenticate. When
 // authentication ran out of time no key was refused, so the dial's own advice,
 // to look for the agent's prompt, is the useful one.

@@ -379,13 +379,6 @@ func formatFailedAliases(aliases []string) string {
 	return util.JoinOrNone(aliases)
 }
 
-// QuickSelect is a convenience function that creates a selector, selects a host,
-// and returns the connection. The caller is responsible for closing the connection.
-func QuickSelect(hosts map[string]config.Host, preferred string) (*Connection, error) {
-	selector := NewSelector(hosts)
-	return selector.Select(preferred)
-}
-
 // SelectByTag selects a host that has the specified tag.
 // It filters the configured hosts to those containing the tag, then performs
 // normal selection from the filtered set. If no hosts match the tag, returns an error.

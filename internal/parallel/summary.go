@@ -191,22 +191,6 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 	fmt.Fprintln(w, divider)
 }
 
-// FormatBriefSummary returns a one-line summary string.
-func FormatBriefSummary(result *Result) string {
-	if result == nil {
-		return "No results"
-	}
-
-	total := len(result.TaskResults)
-	if result.Failed == 0 {
-		return fmt.Sprintf("%d/%d tasks passed (%s)",
-			result.Passed, total, formatDuration(result.Duration))
-	}
-
-	return fmt.Sprintf("%d passed, %d failed of %d tasks (%s)",
-		result.Passed, result.Failed, total, formatDuration(result.Duration))
-}
-
 // sanitizeTaskName converts a task name to a safe filename.
 // Replaces characters that are invalid in filenames with dashes.
 func sanitizeTaskName(name string) string {

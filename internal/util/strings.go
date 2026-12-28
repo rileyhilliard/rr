@@ -21,14 +21,6 @@ func JoinOrDefault(items []string, def string) string {
 	return strings.Join(items, ", ")
 }
 
-// Pluralize returns singular if count is 1, otherwise plural.
-func Pluralize(count int, singular, plural string) string {
-	if count == 1 {
-		return singular
-	}
-	return plural
-}
-
 // Itoa converts an integer to its string representation.
 // This is a thin wrapper around strconv.Itoa for convenience.
 func Itoa(n int) string {

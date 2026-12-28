@@ -74,20 +74,6 @@ func TestPhaseDisplayRenderSkippedNoReason(t *testing.T) {
 	assert.NotContains(t, output, "(")
 }
 
-func TestPhaseDisplayRenderSubStatus(t *testing.T) {
-	var buf bytes.Buffer
-	pd := NewPhaseDisplay(&buf)
-
-	pd.RenderSubStatus(SymbolPending, "mini-local", "timeout (2s)")
-
-	output := buf.String()
-	assert.Contains(t, output, SymbolPending)
-	assert.Contains(t, output, "mini-local")
-	assert.Contains(t, output, "timeout (2s)")
-	// Should be indented
-	assert.True(t, strings.HasPrefix(output, "  "))
-}
-
 func TestPhaseDisplayDivider(t *testing.T) {
 	var buf bytes.Buffer
 	pd := NewPhaseDisplay(&buf)
@@ -124,15 +110,6 @@ func TestPhaseDisplayCommandPrompt(t *testing.T) {
 	assert.Contains(t, output, "pytest -n auto")
 }
 
-func TestPhaseDisplayNewline(t *testing.T) {
-	var buf bytes.Buffer
-	pd := NewPhaseDisplay(&buf)
-
-	pd.Newline()
-
-	assert.Equal(t, "\n", buf.String())
-}
-
 func TestPhaseDuration(t *testing.T) {
 	start := time.Now()
 	p := Phase{
@@ -153,54 +130,6 @@ func TestPhaseDurationInProgress(t *testing.T) {
 	// Duration should be approximately 100ms (with some tolerance)
 	d := p.Duration()
 	assert.GreaterOrEqual(t, d, 90*time.Millisecond)
-}
-
-func TestFormatPhase(t *testing.T) {
-	tests := []struct {
-		name        string
-		symbol      string
-		symbolColor string
-		phaseName   string
-		timing      string
-		wantSymbol  string
-		wantName    string
-	}{
-		{
-			name:        "success with timing",
-			symbol:      SymbolComplete,
-			symbolColor: "2",
-			phaseName:   "Connected",
-			timing:      "0.3s",
-			wantSymbol:  SymbolComplete,
-			wantName:    "Connected",
-		},
-		{
-			name:        "failed with timing",
-			symbol:      SymbolFail,
-			symbolColor: "1",
-			phaseName:   "Failed",
-			timing:      "1.0s",
-			wantSymbol:  SymbolFail,
-			wantName:    "Failed",
-		},
-		{
-			name:        "in progress no timing",
-			symbol:      SymbolProgress,
-			symbolColor: "4",
-			phaseName:   "Connecting",
-			timing:      "",
-			wantSymbol:  SymbolProgress,
-			wantName:    "Connecting",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := FormatPhase(tt.symbol, ColorSuccess, tt.phaseName, tt.timing)
-			// Result contains ANSI codes, so just check the text is present
-			assert.NotEmpty(t, result)
-		})
-	}
 }
 
 func TestFormatDivider(t *testing.T) {

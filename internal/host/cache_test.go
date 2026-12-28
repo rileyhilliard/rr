@@ -70,22 +70,6 @@ func TestConnectionCache_Clear_NotFound(t *testing.T) {
 	cache.Clear("nonexistent")
 }
 
-func TestConnectionCache_CloseAll(t *testing.T) {
-	cache := NewConnectionCache()
-
-	// Add multiple connections
-	cache.Set("host1", &Connection{Name: "host1"})
-	cache.Set("host2", &Connection{Name: "host2"})
-	cache.Set("host3", &Connection{Name: "host3"})
-
-	// Close all
-	cache.CloseAll()
-
-	if cache.Size() != 0 {
-		t.Errorf("cache size = %d after CloseAll, want 0", cache.Size())
-	}
-}
-
 func TestConnectionCache_Hosts(t *testing.T) {
 	cache := NewConnectionCache()
 

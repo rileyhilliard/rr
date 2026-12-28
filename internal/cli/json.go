@@ -109,20 +109,6 @@ func WriteJSONSuccess(w io.Writer, data interface{}) error {
 	return writeJSONEnvelope(w, env)
 }
 
-// WriteJSONError writes an error response to the writer.
-func WriteJSONError(w io.Writer, code, message, suggestion string, details interface{}) error {
-	env := JSONEnvelope{
-		Success: false,
-		Error: &JSONError{
-			Code:       code,
-			Message:    message,
-			Suggestion: suggestion,
-			Details:    details,
-		},
-	}
-	return writeJSONEnvelope(w, env)
-}
-
 // WriteJSONFromError converts a Go error to a JSON error response. The
 // returned error is always an ExitError(1): the envelope already reported
 // the failure, so callers returning it up to Execute() get a non-zero exit

@@ -145,61 +145,6 @@ func TestStreamHandlerConcurrent(t *testing.T) {
 	assert.Equal(t, 100, h.StderrLines())
 }
 
-func TestLineWriter(t *testing.T) {
-	var buf bytes.Buffer
-	lw := NewLineWriter(&buf)
-
-	// Write data without newline
-	_, err := lw.Write([]byte("partial"))
-	require.NoError(t, err)
-	assert.Empty(t, buf.String())
-
-	// Complete with newline
-	_, err = lw.Write([]byte(" line\n"))
-	require.NoError(t, err)
-	assert.Equal(t, "partial line\n", buf.String())
-}
-
-func TestLineWriterFlush(t *testing.T) {
-	var buf bytes.Buffer
-	lw := NewLineWriter(&buf)
-
-	_, err := lw.Write([]byte("no newline"))
-	require.NoError(t, err)
-	assert.Empty(t, buf.String())
-
-	err = lw.Flush()
-	require.NoError(t, err)
-	assert.Equal(t, "no newline", buf.String())
-}
-
-func TestCopyLines(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	h := NewStreamHandler(&stdout, &stderr)
-
-	input := strings.NewReader("line1\nline2\nline3\n")
-
-	err := CopyLines(input, h, false)
-	require.NoError(t, err)
-
-	assert.Equal(t, "line1\nline2\nline3\n", stdout.String())
-	assert.Equal(t, 3, h.StdoutLines())
-}
-
-func TestCopyLinesStderr(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	h := NewStreamHandler(&stdout, &stderr)
-
-	input := strings.NewReader("error1\nerror2\n")
-
-	err := CopyLines(input, h, true)
-	require.NoError(t, err)
-
-	assert.Empty(t, stdout.String())
-	assert.Equal(t, "error1\nerror2\n", stderr.String())
-	assert.Equal(t, 2, h.StderrLines())
-}
-
 func TestStreamHandlerStdoutStderr(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	h := NewStreamHandler(&stdout, &stderr)

@@ -1325,8 +1325,7 @@ rr/
 │   │   ├── marker.go            # .rr-source provenance marker
 │   │   ├── prune.go             # Stale worktree dir pruning
 │   │   ├── pull.go              # rsync from remote to local
-│   │   ├── rsync.go             # rsync discovery and version checks
-│   │   └── progress.go
+│   │   └── rsync.go             # rsync discovery and version checks
 │   ├── exec/                    # Command execution
 │   │   ├── executor.go          # Missing-tool detection
 │   │   ├── task.go              # Task/step execution, BuildRemoteCommand
@@ -1368,7 +1367,6 @@ rr/
 │   ├── output/                  # Output handling
 │   │   ├── stream.go            # StreamHandler, line buffering, log tee
 │   │   ├── formatter.go         # Formatter interface, Generic/Passthrough formatters
-│   │   ├── state.go             # Phase tracking
 │   │   └── formatters/
 │   │       ├── detect.go        # Framework detection, summary/failure extraction
 │   │       ├── pytest.go

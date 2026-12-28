@@ -262,6 +262,10 @@ func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, h
 }
 
 // handlePullError wraps rsync exit errors with helpful messages for pull operations.
+// It shares the exit-code table with handleRsyncError, but a pull has no
+// progress output to point at, so the error carries the tail of rsync's own
+// stderr, and the suggestions for exit codes 3, 11 and 23 name the pull's
+// sides: the remote paths are the source and the local disk is the destination.
 func handlePullError(err error, hostName string, stderrOutput string) error {
 	exitErr, ok := err.(*exec.ExitError)
 	if !ok {
@@ -270,55 +274,54 @@ func handlePullError(err error, hostName string, stderrOutput string) error {
 			"Try running rsync manually to diagnose")
 	}
 
-	exitCode := exitErr.ExitCode()
-	var msg, suggestion string
-
-	// Check for rsync version incompatibility
 	if isRsyncVersionError(stderrOutput) {
-		return errors.New(errors.ErrSync,
-			"rsync version too old",
-			rsyncVersionSuggestion())
+		return handleRsyncError(err, hostName, stderrOutput)
 	}
 
-	// Check for common pull-specific errors
+	tail := lastLines(stderrOutput, pullErrorTailLines)
+	cause := err
+	if tail != "" {
+		cause = fmt.Errorf("%w:\n  %s", err, strings.ReplaceAll(tail, "\n", "\n  "))
+	}
+
 	if strings.Contains(stderrOutput, "No such file or directory") {
-		return errors.New(errors.ErrSync,
+		return errors.WrapWithCode(cause, errors.ErrSync,
 			"Remote file or pattern not found",
 			"Check that the file exists on the remote host.")
 	}
 
-	switch exitCode {
-	case 1:
-		msg = "rsync syntax or usage error"
-		suggestion = "Check your rsync configuration for invalid options"
-	case 2:
-		msg = "rsync protocol incompatibility"
-		suggestion = "Ensure rsync versions are compatible on local and remote"
-	case 3:
-		msg = "File selection error"
+	exitCode := exitErr.ExitCode()
+	msg, suggestion, known := rsyncExitDescription(exitCode, hostName)
+
+	switch {
+	case exitCode == 3:
 		suggestion = "Check that the remote paths exist and are readable"
-	case 5:
-		msg = "Error starting client-server protocol"
-		suggestion = "Check SSH connection and remote rsync installation"
-	case 10:
-		msg = "Error in socket I/O"
-		suggestion = "Check network connectivity to the remote host"
-	case 11:
-		msg = "Error in file I/O"
-		suggestion = "Check disk space and file permissions locally"
-	case 12:
-		msg = "Error in rsync protocol data stream"
-		suggestion = "This may indicate a corrupted transfer, try again"
-	case 23:
-		msg = "Partial transfer due to error"
-		suggestion = "Some files may not exist or have permission issues"
-	case 255:
-		msg = fmt.Sprintf("SSH connection to '%s' failed", hostName)
-		suggestion = "Check that the host is reachable: ssh " + hostName
-	default:
-		msg = fmt.Sprintf("rsync exited with code %d", exitCode)
-		suggestion = "Check the output above for specific error details"
+	case exitCode == 11:
+		suggestion = "Check disk space and file permissions on the local destination"
+	case exitCode == 23:
+		suggestion = "Some files may be missing or unreadable on the remote host, or the local destination may not be writable"
+	case !known && tail != "":
+		suggestion = "rsync's own error says what went wrong"
+	case !known:
+		suggestion = "Run rsync manually to see the error details"
 	}
 
-	return errors.WrapWithCode(err, errors.ErrSync, msg, suggestion)
+	return errors.WrapWithCode(cause, errors.ErrSync, msg, suggestion)
+}
+
+// pullErrorTailLines caps how much of rsync's stderr goes into a pull error.
+const pullErrorTailLines = 5
+
+// lastLines returns the last n non-blank lines of s, trimmed, joined by newlines.
+func lastLines(s string, n int) string {
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

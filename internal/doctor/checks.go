@@ -2,7 +2,6 @@ package doctor
 
 import (
 	"fmt"
-	"sync"
 )
 
 // CheckStatus represents the result status of a check.
@@ -69,33 +68,6 @@ func RunAll(checks []Check) []CheckResult {
 		results[i] = check.Run()
 	}
 	return results
-}
-
-// RunAllParallel executes all checks in parallel and returns the results.
-func RunAllParallel(checks []Check) []CheckResult {
-	results := make([]CheckResult, len(checks))
-	var wg sync.WaitGroup
-
-	for i, check := range checks {
-		wg.Add(1)
-		go func(idx int, c Check) {
-			defer wg.Done()
-			results[idx] = c.Run()
-		}(i, check)
-	}
-
-	wg.Wait()
-	return results
-}
-
-// GroupByCategory organizes checks by their category.
-func GroupByCategory(checks []Check) map[string][]Check {
-	grouped := make(map[string][]Check)
-	for _, check := range checks {
-		cat := check.Category()
-		grouped[cat] = append(grouped[cat], check)
-	}
-	return grouped
 }
 
 // CountByStatus counts results by status.

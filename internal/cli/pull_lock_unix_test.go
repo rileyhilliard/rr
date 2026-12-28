@@ -449,3 +449,18 @@ func signalSelfOnceWritten(t *testing.T, path string, sig os.Signal) {
 		signal.Stop(caught)
 	})
 }
+
+// The JSON error of a failed rr pull has what rsync said, not only the
+// meaning of its exit code.
+func TestPull_ErrorCauseHasRsyncsOwnError(t *testing.T) {
+	startPullTestHost(t, `echo 'rsync: [sender] send_files failed to open "/srv/secret": Permission denied (13)' >&2; exit 23`)
+
+	var err error
+	runCaptured(t, func() { err = pullCommand([]string{"secret"}, "", "", "", "", false) })
+
+	result := ErrorToJSON(err)
+	require.NotNil(t, result)
+	assert.Equal(t, ErrCodeRsyncFailed, result.Code)
+	assert.Equal(t, "Partial transfer due to error", result.Message)
+	assert.Equal(t, `exit status 23: rsync: [sender] send_files failed to open "/srv/secret": Permission denied (13)`, result.Cause)
+}

@@ -246,13 +246,6 @@ func TestGetPreferredKey_WithMockKeys(t *testing.T) {
 	}
 }
 
-func TestHasAnyKey(t *testing.T) {
-	// This depends on filesystem state
-	// Just verify it returns a boolean without error
-	result := HasAnyKey()
-	_ = result // Just verify no panic
-}
-
 func TestGenerateKey_ValidKeyTypes(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -502,12 +495,6 @@ func TestFindLocalKeys_Structure(t *testing.T) {
 		assert.True(t, strings.HasSuffix(key.PublicPath, ".pub"), "PublicPath should end with .pub")
 		assert.Equal(t, key.Path+".pub", key.PublicPath, "PublicPath should be Path + .pub")
 	}
-}
-
-func TestHasAnyKey_ReturnsBoolean(t *testing.T) {
-	// Verify HasAnyKey returns a boolean and doesn't panic
-	result := HasAnyKey()
-	assert.IsType(t, true, result)
 }
 
 func TestDefaultKeyPaths_WhenHomeNotSet(t *testing.T) {

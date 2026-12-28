@@ -29,53 +29,6 @@ func TestRenderCardDivider(t *testing.T) {
 	}
 }
 
-func TestTruncateErrorMsg(t *testing.T) {
-	tests := []struct {
-		name   string
-		errMsg string
-		maxLen int
-		expect string
-	}{
-		{
-			name:   "short message",
-			errMsg: "Error",
-			maxLen: 20,
-			expect: "Error",
-		},
-		{
-			name:   "message with colon",
-			errMsg: "connection: refused",
-			maxLen: 20,
-			expect: "refused",
-		},
-		{
-			name:   "long message truncated",
-			errMsg: "This is a very long error message that should be truncated",
-			maxLen: 20,
-			expect: "This is a very lo...",
-		},
-		{
-			name:   "very short max",
-			errMsg: "Error message",
-			maxLen: 4,
-			expect: "E...",
-		},
-		{
-			name:   "max length too short for ellipsis",
-			errMsg: "Error",
-			maxLen: 3,
-			expect: "Error",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := truncateErrorMsg(tt.errMsg, tt.maxLen)
-			assert.Equal(t, tt.expect, result)
-		})
-	}
-}
-
 func TestParseErrorParts(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -164,17 +117,6 @@ func TestRenderCardLine(t *testing.T) {
 			assert.NotEmpty(t, result)
 		})
 	}
-}
-
-func TestRenderLoadAvg(t *testing.T) {
-	loadAvg := [3]float64{1.23, 2.34, 3.45}
-	result := RenderLoadAvg(loadAvg)
-
-	assert.NotEmpty(t, result)
-	assert.Contains(t, result, "Load")
-	assert.Contains(t, result, "1.23")
-	assert.Contains(t, result, "2.34")
-	assert.Contains(t, result, "3.45")
 }
 
 func TestModel_renderHostLine(t *testing.T) {

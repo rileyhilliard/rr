@@ -202,7 +202,7 @@ rootCmd.AddCommand(myCmd)
 ```
 
 3. Add the command name to `ReservedTaskNames` in `internal/config/validate.go` so a task in `.rr.yaml` can't shadow it
-4. Support both output modes: structured JSON is the default, and `--pretty` switches to human output. Check `PrettyMode()` and use the helpers in `internal/cli/json.go` (`WriteJSONSuccess`, `WriteJSONError`, `WritePhaseEvent`)
+4. Support both output modes: structured JSON is the default, and `--pretty` switches to human output. Check `PrettyMode()` and use the helpers in `internal/cli/json.go` (`WriteJSONSuccess`, `WritePhaseEvent`)
 5. Add tests in a `*_test.go` file alongside your command
 6. Regenerate shell completions with `make completions` (writes `completions/`, which release archives include)
 
