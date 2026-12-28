@@ -238,30 +238,54 @@ func DetectWorktree() WorktreeInfo {
 // detectWorktreeIn is DetectWorktree for dir (the current directory when
 // empty).
 func detectWorktreeIn(dir string) WorktreeInfo {
-	out, err := gitOutput(dir, "rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel")
-	if err != nil {
+	paths, ok := gitPathsIn(dir)
+	if !ok {
 		return WorktreeInfo{}
 	}
 
-	lines := strings.Split(out, "\n")
-	if len(lines) < 3 {
-		return WorktreeInfo{}
-	}
-
-	gitDir := gitPathFrom(dir, strings.TrimSpace(lines[0]))
-	commonDir := gitPathFrom(dir, strings.TrimSpace(lines[1]))
-	topLevel := strings.TrimSpace(lines[2])
-
-	if sameDir(gitDir, commonDir) {
+	if sameDir(paths.gitDir, paths.commonDir) {
 		// Main checkout: --git-dir and --git-common-dir are the same .git
-		return WorktreeInfo{TopLevel: topLevel}
+		return WorktreeInfo{TopLevel: paths.topLevel}
 	}
 
 	return WorktreeInfo{
 		IsLinked: true,
-		Name:     sanitizeWorktreeName(filepath.Base(topLevel)),
-		TopLevel: topLevel,
+		Name:     sanitizeWorktreeName(filepath.Base(paths.topLevel)),
+		TopLevel: paths.topLevel,
 	}
+}
+
+// GitCommonDir returns the git directory shared by every worktree of the
+// clone containing dir, or "" outside a git checkout.
+func GitCommonDir(dir string) string {
+	paths, _ := gitPathsIn(dir)
+	return paths.commonDir
+}
+
+// gitPaths is where git keeps a checkout and its data. gitDir is the
+// checkout's own, commonDir the one it shares with the clone's other worktrees.
+type gitPaths struct {
+	gitDir    string
+	commonDir string
+	topLevel  string
+}
+
+// gitPathsIn returns the paths of the checkout containing dir (the current
+// directory when empty). ok is false outside a git checkout.
+func gitPathsIn(dir string) (paths gitPaths, ok bool) {
+	out, err := gitOutput(dir, "rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel")
+	if err != nil {
+		return gitPaths{}, false
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) < 3 {
+		return gitPaths{}, false
+	}
+	return gitPaths{
+		gitDir:    gitPathFrom(dir, strings.TrimSpace(lines[0])),
+		commonDir: gitPathFrom(dir, strings.TrimSpace(lines[1])),
+		topLevel:  strings.TrimSpace(lines[2]),
+	}, true
 }
 
 // gitPathFrom returns a path git printed while running in dir as one that
