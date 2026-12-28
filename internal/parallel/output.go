@@ -103,7 +103,8 @@ func (m *OutputManager) InitTasks(tasks []TaskInfo) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for _, task := range tasks {
+	for i := range tasks {
+		task := &tasks[i]
 		tid := task.ID()
 		m.taskStatus[tid] = TaskPending
 		m.taskOutput[tid] = &bytes.Buffer{}
@@ -112,7 +113,8 @@ func (m *OutputManager) InitTasks(tasks []TaskInfo) {
 	if m.progress != nil {
 		// Convert to ui.TaskInit to avoid circular imports
 		taskInits := make([]ui.TaskInit, len(tasks))
-		for i, t := range tasks {
+		for i := range tasks {
+			t := &tasks[i]
 			taskInits[i] = ui.TaskInit{Name: t.Name, Index: t.Index}
 		}
 		m.progress.InitTasks(taskInits)
@@ -120,7 +122,7 @@ func (m *OutputManager) InitTasks(tasks []TaskInfo) {
 }
 
 // TaskSyncing is called when a worker picks up a task and begins syncing.
-// The task is assigned to a host but not yet executing (connecting, syncing, waiting for lock).
+// The task is assigned to a host but not yet executing (syncing, running setup).
 func (m *OutputManager) TaskSyncing(taskName string, taskIndex int, host string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -218,6 +220,11 @@ func (m *OutputManager) TaskRequeued(taskName string, taskIndex int, unavailable
 	defer m.mu.Unlock()
 
 	tid := taskID(taskName, taskIndex)
+	if current := m.taskHosts[tid]; current != "" && current != unavailableHost {
+		// Another host has it already, so its state isn't ours to reset.
+		m.warnLocked(unavailableHost + " unavailable")
+		return
+	}
 	m.taskStatus[tid] = TaskPending
 	delete(m.taskHosts, tid) // Clear host assignment
 
@@ -244,6 +251,28 @@ func (m *OutputManager) TaskRequeued(taskName string, taskIndex int, unavailable
 			ui.SymbolWarning, unavailableHost, taskName)
 	case OutputNone:
 		// Structured mode: the caller reports the re-queue as an event.
+	}
+}
+
+// Warn prints a warning line that isn't about one task, such as a host that's
+// locked. Like a re-queue warning it shows in every mode but none, where the
+// caller reports it as an event.
+func (m *OutputManager) Warn(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.warnLocked(msg)
+}
+
+// warnLocked is Warn for callers that hold mu.
+func (m *OutputManager) warnLocked(msg string) {
+	switch m.mode {
+	case OutputProgress:
+		if m.progress != nil {
+			m.progress.Warn(msg)
+		}
+	case OutputStream, OutputVerbose, OutputQuiet:
+		fmt.Fprintf(m.w, "%s %s\n", ui.SymbolWarning, msg)
+	case OutputNone:
 	}
 }
 

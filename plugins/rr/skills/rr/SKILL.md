@@ -1,6 +1,6 @@
 ---
 name: rr
-description: Sync code and run commands on remote machines. Use when running tests, builds, or commands remotely, syncing files to hosts, setting up remote development, or troubleshooting rr configuration.
+description: Sync code and run commands on remote machines. Use when running tests, builds or linters in a project that has a .rr.yaml, running commands remotely, syncing files to hosts, setting up remote development, or troubleshooting rr configuration.
 user-invocable: true
 allowed-tools:
   - Bash
@@ -25,9 +25,22 @@ rr tasks               # List tasks
 rr setup               # Set up rr in this project: writes .rr.yaml, prints next steps + guide
 rr provision           # Install missing tools on hosts
 rr doctor              # Diagnose issues
+rr ps                  # Who holds each host, and who is waiting
 rr unlock <host>       # Release a stuck lock
 rr monitor --once --json  # One-shot host metrics snapshot
 ```
+
+## Running Tests While You Work
+
+In a project with a `.rr.yaml`, run tests with its tasks (`rr tasks` lists them) instead of calling the test runner on this machine.
+
+1. **While editing, run only what the change affects.** Name the test file or filter: `rr test src/cart.test.ts`, `rr test -- -k checkout`, `rr test -- ./internal/lock/... -run TestAcquire`. That's one command on one free host, back in seconds, and it leaves the other hosts to other runs.
+2. **When the work is done, run the whole suite once.** `rr test` with no args. If the task has `shards:`, the suite is split over the hosts.
+3. **When it fails, read before rerunning.** `details.failures` has the failed tests, and `log_file` the full output. Rerun only those tests.
+
+If a run waits for a host, let it wait: `rr ps` shows who holds each host. Don't fall back to running the suite locally, and don't unlock a host whose holder is alive.
+
+A command refused with "Run this through rr" comes from the project's `rr hook`. Run the command it names, in place of the one it refused, and keep anything else you had on the line. `RR_LOCAL=1` in front runs the original here, for the rare test that needs this machine. It covers the rest of the line too.
 
 ## Two-Config System
 
@@ -76,8 +89,10 @@ rr ships default sync excludes (`.git`, `.venv`, `node_modules`, caches, agent d
 | `rr status` | Host connectivity and which remote dir this tree syncs to |
 | `rr provision` | Install missing tools on hosts |
 | `rr doctor` | Diagnose issues |
+| `rr ps` | Show which run holds each host and which are waiting |
 | `rr unlock [host]` / `rr unlock --all` | Release stuck locks |
-| `rr prune` | Remove remote dirs left by deleted git worktrees |
+| `rr prune` | Remove synced directories nothing needs any more. Syncs do this by themselves for the host they use |
+| `rr hook` | Hook for Claude Code and Codex that stops local test commands a task covers (`replaces:`) |
 | `rr host list/add/remove` | Manage hosts |
 | `rr setup` | Set up rr in the current project |
 | `rr setup <host>` | Set up SSH keys for one host |
@@ -206,7 +221,7 @@ Useful `details` keys on the result event:
 
 | Key | Meaning |
 |-----|---------|
-| `summary` | Test counts (pytest, jest/vitest, go test only) |
+| `summary` | Test counts (pytest, jest, vitest, go test, Playwright, `node --test`, `bun test`) |
 | `failures` | Failed tests with `name`, `file` (file:line), `message` |
 | `no_tests` | The runner reported collecting zero tests. Exit code may still be 0. |
 | `piped_exit_code` | Zero tests plus a pipe: the exit code is the last pipeline stage's, not the runner's |
@@ -216,7 +231,7 @@ Useful `details` keys on the result event:
 | `path_rewrites` | Number of local paths rewritten to remote paths |
 | `remote_cwd` | Subdirectory the command ran in |
 
-Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, parsed test failures or an `output_tail`). Use `--stream` to see live output prefixed with `[host:task]`.
+Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `hosts` (subtasks run per host), `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, parsed test failures or an `output_tail`). Those counts are subtasks; `summary` has the tests, added up. Use `--stream` to see live output prefixed with `[host:task]`.
 
 ```bash
 rr test 2>/dev/null          # stdout only: drops phase events, the result event, AND the command's own stderr
@@ -230,7 +245,7 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 
 - **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. Set `shell: "bash -o pipefail -c"` on the host, or check `details.summary`/`failures`.
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-run`, or paths.
-- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (1m) for one to free up, then fails, or runs locally when `local_fallback: always` (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m).
+- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (1m) for one to free up, then fails, or runs locally when `local_fallback: always` (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.
 - **A `local: true` host runs in your checkout.** It's a host in rotation (locked, selected in order), but it doesn't sync: the run sees your working tree as it is, and its output files land there. `--local`, local mode and fallback runs go through it too, with its lock, setup and `require` checks. Projects with no `hosts:` list include it automatically. If rr is killed, the job it started keeps the lock until it exits.
 - **Parallel subtasks on the same host share one remote directory.** Have each write reports to its own path (`reports/unit.xml`, not `reports/junit.xml` for all). Pulled files land locally in `<dest>/<subtask>_<index>/`, named like the subtask's log file (`test:unit` first in the list lands in `test-unit_0/`).
@@ -278,13 +293,17 @@ tasks:
       - test                         # Then this
 ```
 
-Subtask `pull:` runs after all subtasks finish, pass or fail, into `<dest>/<subtask>_<index>/`. A failed pull doesn't change the exit code. Subtasks get the same env and setup as single tasks: host `env`, then `defaults.env`, then task `env`; host `setup_commands` and `defaults.setup` run after `cd` into the project dir.
+Subtask `pull:` runs as soon as that subtask ends, pass or fail, into `<dest>/<subtask>_<index>/`. A failed pull doesn't change the exit code. Subtasks get the same env and setup as single tasks: host `env`, then `defaults.env`, then task `env`; host `setup_commands` and `defaults.setup` run after `cd` into the project dir.
 
 Parallel task flags: `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`, `--local`, `--host`, `--tag`. `--dry-run` shows the flattened subtask list and commands.
 
 Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task, `--from <task>` starts partway through the chain.
 
-`--repeat N` on `rr run` or a single-command task runs it N times in parallel across hosts for flake detection.
+`shards: N` on a `run:` task splits its whole suite over the hosts when it's run without args. See [tasks.md](reference/tasks.md#sharded-tasks).
+
+`setup:` works on `run:` and `steps:` tasks too: once per host before the task or its shards. Use it for what isn't synced, such as `setup: "[ -f node_modules/.package-lock.json ] || npm ci"`.
+
+`--repeat N` on `rr run` or a single-command task runs it N times in parallel across hosts for flake detection. With args it repeats the filtered run: `rr test --repeat 20 src/cart.test.ts`.
 
 **See [tasks.md](reference/tasks.md) for details.**
 
@@ -305,7 +324,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 | `SSH_HOST_KEY` | Host not in `~/.ssh/known_hosts` yet: verify the fingerprint, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit` |
 | "command not found" | Add `setup_commands` or `shell: "zsh -l -c"` to the host; check `require` |
 | Sync slow | Add large dirs to `sync.exclude` |
-| `LOCK_HELD` / lock timeout | Wait, or `rr unlock <host>` / `rr unlock --all` if the holder is gone |
+| `LOCK_HELD` / lock timeout | See who holds it with `rr ps`. Wait, or `rr unlock <host>` / `rr unlock --all` if the holder is gone |
 | `LOCK_FAILED` | The host can't create or write the lock. No other run holds it, so don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir` |
 | Unknown task flag error | Put task args after `--` |
 
@@ -314,6 +333,8 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 ## Setting Up a Project
 
 When asked to set up rr (or a project has no `.rr.yaml`, or hosts are missing), run `rr setup` from the project root and follow what it returns. It writes a `.rr.yaml` with `require:` and `tasks:` for the detected stack when there isn't one (an existing file is left alone), and returns `data.next_steps` in order plus `data.guide`, the how-to and failure fixes for each step. Hosts need details only the user has, so it never adds them: ask the user, then `rr host add`. Run `rr setup` again to see what's left.
+
+Two settings make a project work well for agents, so suggest them if they're missing: `replaces:` with the `rr hook` hook ([tasks.md](reference/tasks.md#commands-a-task-replaces)), and `shards:` on a test task that takes more than a minute or so when there are several hosts ([tasks.md](reference/tasks.md#sharded-tasks)).
 
 ## Reference Files
 

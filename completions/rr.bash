@@ -535,6 +535,37 @@ _rr_help()
     noun_aliases=()
 }
 
+_rr_hook()
+{
+    last_command="rr_hook"
+
+    command_aliases=()
+
+    commands=()
+
+    flags=()
+    two_word_flags=()
+    local_nonpersistent_flags=()
+    flags_with_completion=()
+    flags_completion=()
+
+    flags+=("--config=")
+    two_word_flags+=("--config")
+    flags+=("--machine")
+    flags+=("-m")
+    flags+=("--no-color")
+    flags+=("--no-phases")
+    flags+=("--no-strict-host-key-checking")
+    flags+=("--pretty")
+    flags+=("-p")
+    flags+=("--quiet")
+    flags+=("-q")
+
+    must_have_one_flag=()
+    must_have_one_noun=()
+    noun_aliases=()
+}
+
 _rr_host_add()
 {
     last_command="rr_host_add"
@@ -937,6 +968,41 @@ _rr_prune()
     noun_aliases=()
 }
 
+_rr_ps()
+{
+    last_command="rr_ps"
+
+    command_aliases=()
+
+    commands=()
+
+    flags=()
+    two_word_flags=()
+    local_nonpersistent_flags=()
+    flags_with_completion=()
+    flags_completion=()
+
+    flags+=("--host=")
+    two_word_flags+=("--host")
+    local_nonpersistent_flags+=("--host")
+    local_nonpersistent_flags+=("--host=")
+    flags+=("--config=")
+    two_word_flags+=("--config")
+    flags+=("--machine")
+    flags+=("-m")
+    flags+=("--no-color")
+    flags+=("--no-phases")
+    flags+=("--no-strict-host-key-checking")
+    flags+=("--pretty")
+    flags+=("-p")
+    flags+=("--quiet")
+    flags+=("-q")
+
+    must_have_one_flag=()
+    must_have_one_noun=()
+    noun_aliases=()
+}
+
 _rr_pull()
 {
     last_command="rr_pull"
@@ -1311,12 +1377,18 @@ _rr_root_command()
     commands+=("doctor")
     commands+=("exec")
     commands+=("help")
+    commands+=("hook")
     commands+=("host")
     commands+=("init")
     commands+=("logs")
     commands+=("monitor")
     commands+=("provision")
     commands+=("prune")
+    commands+=("ps")
+    if [[ -z "${BASH_VERSION:-}" || "${BASH_VERSINFO[0]:-}" -gt 3 ]]; then
+        command_aliases+=("locks")
+        aliashash["locks"]="ps"
+    fi
     commands+=("pull")
     commands+=("run")
     commands+=("setup")

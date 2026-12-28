@@ -133,7 +133,7 @@ func Sync(opts SyncOptions) error {
 		progress = itemized
 	}
 
-	err = rrsync.SyncWithOptions(conn, workDir, syncCfg, progress, syncCommandOptions(opts.DryRun))
+	err = rrsync.SyncWithOptions(conn, workDir, syncCfg, progress, syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved)))
 	if err != nil {
 		syncing.fail(err)
 		return err
@@ -321,8 +321,8 @@ func (b *lockedBuffer) String() string {
 // nothing, so its invalidation notice says what it would remove: a "Would
 // invalidate" line with --pretty, the usual invalidated event with
 // details.dry_run set otherwise.
-func syncCommandOptions(dryRun bool) *rrsync.SyncOptions {
-	opts := syncOptions()
+func syncCommandOptions(dryRun bool, idleAfter time.Duration) *rrsync.SyncOptions {
+	opts := syncOptions(idleAfter)
 	if !dryRun {
 		return opts
 	}

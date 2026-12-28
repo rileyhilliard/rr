@@ -1,165 +1,193 @@
 package sync
 
 import (
-	"encoding/json"
-	"fmt"
-	"path"
-	"regexp"
+	stderrors "errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
-	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/internal/util"
 )
 
-// Worktree isolation gives every linked worktree its own remote directory
-// ("<repo>@<worktree>" beside "<repo>"), each with its own preserved
-// node_modules and .venv. Nothing removed those directories when the local
-// worktree went away, so a machine that churns through worktrees fills the
-// remote disk. Pruning compares the remote "<repo>@*" siblings with the
-// worktrees git still knows about locally and removes the rest.
+// Every project and every linked worktree ("<repo>@<worktree>") syncs to its
+// own directory on a host, each with its own preserved node_modules and .venv.
+// Nothing on the host notices when the local side goes away, so a machine that
+// churns through worktrees fills the host's disk. A prune pass lists the
+// directories beside the project's own, asks cleanup.go which ones nothing
+// needs, and hands those to trash.go.
 
-// worktreeSuffixRe matches what sanitizeWorktreeName can produce. Anything
-// else beside the project dir is not ours to delete.
-var worktreeSuffixRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+// PruneReason says why a remote directory is no longer needed.
+type PruneReason string
+
+const (
+	// PruneWorktreeGone is a "<repo>@<worktree>" directory of this project
+	// whose worktree git no longer lists.
+	PruneWorktreeGone PruneReason = "worktree_gone"
+	// PruneSourceGone is a directory synced from this machine, from a local
+	// directory that no longer exists.
+	PruneSourceGone PruneReason = "source_gone"
+	// PruneIdle is a directory synced from this machine and not synced again
+	// for longer than PruneOptions.IdleAfter.
+	PruneIdle PruneReason = "idle"
+)
+
+// PrunedDir is a remote directory a prune pass removed, or would remove.
+type PrunedDir struct {
+	Dir      string      `json:"dir"`
+	Reason   PruneReason `json:"reason"`
+	Source   string      `json:"source,omitempty"`   // the local directory it was synced from
+	SyncedAt time.Time   `json:"synced_at,omitzero"` // its last sync, from its marker
+}
 
 // PruneOptions tunes a prune pass.
 type PruneOptions struct {
 	// DryRun lists what would be removed without removing it.
 	DryRun bool
+	// Requested means the user asked for this pass, rather than a sync running
+	// it by itself. Only a requested pass goes by markers an older rr wrote,
+	// which don't say whether the project allows pruning or which directory
+	// they were written for.
+	Requested bool
+	// IdleAfter is how long a directory may go without a sync before it's
+	// removed. 0 keeps idle directories.
+	IdleAfter time.Duration
 	// Pruned is called with each remote directory removed (or, with DryRun,
 	// each that would be). Nil means silent.
-	Pruned func(remoteDir string)
+	Pruned func(PrunedDir)
 }
 
-// PruneStaleWorktrees removes remote per-worktree sync directories for
-// worktrees that no longer exist locally. It returns the directories removed
-// (or, in dry-run mode, the candidates). localDir is the tree being synced.
+// Prune removes the synced directories on the host that nothing needs any
+// more, and returns them (or, in dry-run mode, the candidates). localDir is the
+// project's local root. The directories are out of the way when it returns;
+// their contents are deleted in the background on the host. The caller holds
+// the host's lock, unless this is a dry run: a marker can't tell that a run is
+// using its directory right now.
 //
-// It does nothing when: the connection is nil or runs in place (see
-// host.Connection.InPlace); the host dir does not end in ${PROJECT} (the
-// remote layout is not "<parent>/<repo>@<wt>"); or git cannot list the
-// local worktrees (an unknown live set must never be treated as empty).
-func PruneStaleWorktrees(conn *host.Connection, localDir string, opts PruneOptions) ([]string, error) {
+// It does nothing when the connection is nil or runs in place (see
+// host.Connection.InPlace), or when the host dir doesn't end in ${PROJECT}:
+// then the directories beside it aren't rr's.
+//
+// One directory that can't be removed doesn't stop the others. The ErrSync
+// error covers the directories that failed, a host that couldn't be asked, and
+// earlier removals the host still hasn't finished after a day.
+func Prune(conn *host.Connection, localDir string, opts PruneOptions) ([]PrunedDir, error) {
 	if conn == nil || conn.InPlace() || conn.Client == nil {
 		return nil, nil
 	}
-	remoteDir := strings.TrimSuffix(config.ExpandRemote(conn.Host.Dir), "/")
-	if path.Base(remoteDir) != config.ProjectName() {
-		return nil, nil
-	}
-	live, ok := config.ListWorktreeNames(localDir)
-	if !ok {
+	parent, currentDir := splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
+	if currentDir != config.ProjectName() || !holdsSyncedDirs(parent) {
 		return nil, nil
 	}
 
-	stale, err := staleWorktreeDirs(conn, remoteDir, config.ProjectBaseName(), live, localMachine(localDir))
-	if err != nil || len(stale) == 0 {
+	dirs, trash, err := listRemoteDirs(conn, parent)
+	if err != nil {
 		return nil, err
 	}
 
-	return pruneDirs(conn, stale, opts)
+	// Without git's list there's no telling a deleted worktree from a live one,
+	// and a nil list turns that rule off.
+	liveWorktrees, _ := config.ListWorktreeNames(localDir)
+	garbage := findGarbage(parent, dirs, cleanupRules{
+		currentDir:    currentDir,
+		project:       config.ProjectBaseName(),
+		liveWorktrees: liveWorktrees,
+		self:          localMachine(localDir),
+		now:           time.Now(),
+		idleAfter:     opts.IdleAfter,
+		requested:     opts.Requested,
+		local:         diskTree{},
+	})
+
+	pruned, err := pruneDirs(conn, parent, currentDir, garbage, opts)
+	if !opts.DryRun && (len(pruned) > 0 || len(trash) > 0) {
+		err = stderrors.Join(err, emptyTrash(conn, parent))
+	}
+	return pruned, stderrors.Join(err, overdueTrashError(parent, trash))
 }
 
-// pruneDirs removes the given directories and reports each one, stopping at
-// the first failure. A directory is reported only once it is actually gone,
-// so a failed rm never surfaces as a "pruned" event; in dry-run mode nothing
-// is removed and every candidate is reported.
-func pruneDirs(conn *host.Connection, stale []string, opts PruneOptions) ([]string, error) {
-	var done []string
-	for _, dir := range stale {
+// splitRemoteDir splits a remote directory into its parent and its name. It
+// keeps the parent as written: resolving a ".." here could name a different
+// directory than the host does.
+func splitRemoteDir(remoteDir string) (parent, name string) {
+	remoteDir = strings.TrimRight(remoteDir, "/")
+	slash := strings.LastIndex(remoteDir, "/")
+	return strings.TrimRight(remoteDir[:slash+1], "/"), remoteDir[slash+1:]
+}
+
+// holdsSyncedDirs reports whether parent can be a directory rr keeps synced
+// directories in. The filesystem root (empty once split) and a bare relative
+// name can't.
+func holdsSyncedDirs(parent string) bool {
+	return parent != "" && parent != "." && parent != "/"
+}
+
+// findGarbage returns the directories the rules say can go.
+func findGarbage(parent string, dirs []syncedDir, rules cleanupRules) []PrunedDir {
+	var garbage []PrunedDir
+	for _, dir := range dirs {
+		reason, ok := rules.garbageReason(dir)
+		if !ok {
+			continue
+		}
+		found := PrunedDir{Dir: parent + "/" + dir.name, Reason: reason}
+		if dir.marker != nil {
+			found.Source = dir.marker.SourcePath
+			found.SyncedAt = dir.marker.SyncedAt
+		}
+		garbage = append(garbage, found)
+	}
+	return garbage
+}
+
+// pruneDirs removes the given directories and reports each one once it's out
+// of the way, so a failed removal never shows up as pruned. In dry-run mode
+// nothing is removed and every directory is reported.
+func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []PrunedDir, opts PruneOptions) ([]PrunedDir, error) {
+	var pruned []PrunedDir
+	var failures []error
+	for _, dir := range garbage {
 		if !opts.DryRun {
-			if err := removeRemoteDir(conn, dir); err != nil {
-				return done, err
+			name := strings.TrimPrefix(dir.Dir, parent+"/")
+			if err := moveToTrash(conn, parent, currentDir, name); err != nil {
+				failures = append(failures, err)
+				continue
 			}
 		}
-		done = append(done, dir)
+		pruned = append(pruned, dir)
 		if opts.Pruned != nil {
 			opts.Pruned(dir)
 		}
 	}
-	return done, nil
+	return pruned, stderrors.Join(failures...)
 }
 
-// staleWorktreeDirs lists "<parent>/<base>@<wt>" directories beside remoteDir
-// whose <wt> is not in live. The current remote dir is never a candidate.
-// A directory whose provenance marker names another machine is kept: that
-// machine's worktrees are not in our live set, so we cannot judge them.
-// Directories without a marker (synced by an rr that predates markers) are
-// treated as ours.
-func staleWorktreeDirs(conn *host.Connection, remoteDir, base string, live map[string]bool, self machine) ([]string, error) {
-	parent := path.Dir(remoteDir)
-	if base == "" || parent == "." || parent == "/" {
-		return nil, nil
-	}
+// diskTree is the localTree of the machine running rr.
+type diskTree struct{}
 
-	// ls the siblings by name; the glob is outside the quotes on purpose.
-	listCmd := fmt.Sprintf("cd %s 2>/dev/null && ls -1d %s@* 2>/dev/null",
-		util.ShellQuotePreserveTilde(parent), util.ShellQuote(base))
-	stdout, _, _, err := conn.Client.Exec(listCmd)
-	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrSync,
-			"Couldn't list remote worktree directories",
-			"Check the SSH connection.")
+func (diskTree) exists(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	if stderrors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-
-	current := path.Base(remoteDir)
-	var stale []string
-	for _, line := range strings.Split(string(stdout), "\n") {
-		name := strings.TrimSpace(line)
-		if name == "" || name == current || !strings.HasPrefix(name, base+"@") {
-			continue
-		}
-		wt := name[len(base)+1:]
-		if !worktreeSuffixRe.MatchString(wt) || live[wt] {
-			continue
-		}
-		dir := parent + "/" + name
-		if marker, ok := readMarker(conn, dir); ok && !marker.syncedBy(self) {
-			continue
-		}
-		stale = append(stale, dir)
-	}
-	return stale, nil
+	return err == nil, err
 }
 
-// readMarker reads the provenance marker in a remote dir; ok is false when
-// there is no readable marker.
-func readMarker(conn *host.Connection, remoteDir string) (marker SourceMarker, ok bool) {
-	catCmd := fmt.Sprintf("cat %s 2>/dev/null", util.ShellQuotePreserveTilde(remoteDir+"/"+sourceMarkerFile))
-	stdout, _, exitCode, err := conn.Client.Exec(catCmd)
-	if err != nil || exitCode != 0 {
-		return SourceMarker{}, false
-	}
-	var m SourceMarker
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(stdout))), &m); err != nil {
-		return SourceMarker{}, false
-	}
-	return m, true
+func (diskTree) resolve(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
 }
 
-// removeRemoteDir deletes one remote directory. The path must be a
-// "<repo>@<worktree>" directory (the only thing prune ever produces); the
-// check is a last guard against a malformed path reaching rm -rf.
-func removeRemoteDir(conn *host.Connection, dir string) error {
-	base := path.Base(dir)
-	if !strings.Contains(base, "@") || path.Dir(dir) == "/" || path.Dir(dir) == "." {
-		return errors.New(errors.ErrSync,
-			fmt.Sprintf("Refusing to remove %s", dir),
-			"Prune only removes <repo>@<worktree> directories beside the project's remote dir.")
+func (diskTree) isEmptyDir(path string) (bool, error) {
+	entries, err := os.ReadDir(path)
+	return len(entries) == 0, err
+}
+
+func (diskTree) allowsPrune(source string) bool {
+	cfg, err := config.ReadSyncConfig(filepath.Join(source, config.ConfigFileName))
+	if stderrors.Is(err, fs.ErrNotExist) {
+		return true // no config, so the default
 	}
-	rmCmd := fmt.Sprintf("rm -rf %s", util.ShellQuotePreserveTilde(dir))
-	_, stderr, exitCode, err := conn.Client.Exec(rmCmd)
-	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrSync,
-			fmt.Sprintf("Failed to remove stale remote directory %s", dir),
-			"Check SSH connection and remote permissions.")
-	}
-	if exitCode != 0 {
-		return errors.New(errors.ErrSync,
-			fmt.Sprintf("Failed to remove stale remote directory %s", dir),
-			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
-	}
-	return nil
+	return err == nil && cfg.PruneWorktreesEnabled()
 }

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,14 +19,21 @@ import (
 
 // The wait across several hosts takes its turn too: a free host with another
 // run ahead in its queue isn't taken until that run leaves, and the ticket
-// is gone afterwards, whether the wait got a host or gave up.
+// is gone afterwards, whether the wait got a host or gave up. A run of the
+// same directory that's coming back to the host goes first wherever its
+// ticket sorts.
 func TestFindAvailableHost_WaitsItsTurn(t *testing.T) {
+	dir := t.TempDir()
+	resumesHere := fmt.Sprintf("9999999999-1-aaaaaaaa-r%x", sha256.Sum256([]byte(dir)))[:len("9999999999-1-aaaaaaaa-r")+8]
 	tests := []struct {
 		name       string
+		ahead      string
 		aheadLeave bool
 	}{
-		{"run ahead leaves", true},
-		{"run ahead stays", false},
+		{"run ahead leaves", "1000000000-1-other", true},
+		{"run ahead stays", "1000000000-1-other", false},
+		{"run resuming in its directory leaves", resumesHere, true},
+		{"run resuming in its directory stays", resumesHere, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -32,7 +41,7 @@ func TestFindAvailableHost_WaitsItsTurn(t *testing.T) {
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			hosts := map[string]config.Host{
-				"dev":    {Local: true, Dir: t.TempDir()},
+				"dev":    {Local: true, Dir: dir},
 				"remote": {SSH: []string{"nonexistent-host-rr-test.invalid"}, Dir: "~"},
 			}
 			ctx, lockCfg := localHostWorkflow(t, hosts, []string{"dev", "remote"}, config.LocalFallbackNever)
@@ -40,7 +49,7 @@ func TestFindAvailableHost_WaitsItsTurn(t *testing.T) {
 
 			queue := filepath.Join(lockCfg.Dir, "rr.queue")
 			require.NoError(t, os.MkdirAll(queue, 0o755))
-			ahead := filepath.Join(queue, "1000000000-1-other")
+			ahead := filepath.Join(queue, tt.ahead)
 			require.NoError(t, os.WriteFile(ahead, nil, 0o644))
 			if tt.aheadLeave {
 				onPhaseEvent(t, "connect", "waiting", func() { _ = os.Remove(ahead) })
@@ -78,17 +87,20 @@ func TestFindAvailableHost_LeavesTheOtherQueues(t *testing.T) {
 	other, err := lock.TryAcquire(host.NewLocalHostConnection("one", hosts["one"]), lockCfg, "other run")
 	require.NoError(t, err)
 	queue := filepath.Join(lockCfg.Dir, "rr.queue")
-	var waiting int
+	var waiting []lock.QueuedRun
+	var listErr error
 	onPhaseEvent(t, "connect", "waiting", func() {
-		entries, _ := os.ReadDir(queue)
-		waiting = len(entries)
+		waiting, listErr = lock.ListQueue(host.NewLocalHostConnection("one", hosts["one"]), lockCfg)
 		_ = other.Release()
 	})
 
 	result, err := findAvailableHost(ctx, WorkflowOptions{Command: "rr test"})
 	require.NoError(t, err)
 	require.NotNil(t, result.lock)
-	assert.Equal(t, 2, waiting, "it queued for both hosts")
+	require.NoError(t, listErr)
+	require.Len(t, waiting, 2, "it queued for both hosts")
+	assert.Equal(t, []string{"rr test", "rr test"}, []string{waiting[0].Command, waiting[1].Command})
+	assert.ElementsMatch(t, []string{hosts["one"].Dir, hosts["two"].Dir}, []string{waiting[0].Dir, waiting[1].Dir})
 	left, err := os.ReadDir(queue)
 	require.NoError(t, err)
 	assert.Empty(t, left)

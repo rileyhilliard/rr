@@ -12,6 +12,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/cli"
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/util"
@@ -299,4 +300,43 @@ tasks:
 	}
 	_, err = os.Stat(filepath.Join(pullDest, "report.txt"))
 	assert.True(t, os.IsNotExist(err), "files should land under the subtask dir, not dest itself")
+}
+
+// TestParallelAfterTaskRunsUnderTheLock checks on a real host that a subtask's
+// files are pulled while no other run can overwrite them, and that the lock is
+// gone once the host has nothing left to do.
+func TestParallelAfterTaskRunsUnderTheLock(t *testing.T) {
+	conn := GetSSHConnection(t)
+	RequireRemoteRsync(t, conn)
+	setupParallelSSHHome(t)
+
+	remoteDir := conn.Host.Dir
+	lockDir := fmt.Sprintf("/tmp/rr-after-task-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		CleanupRemoteDir(t, conn, remoteDir)
+		CleanupRemoteDir(t, conn, lockDir)
+	})
+
+	proj := projectConfig(config.DefaultConfig().Sync)
+	proj.Lock.Enabled = true
+	proj.Lock.Dir = lockDir
+	resolved := &config.ResolvedConfig{Project: proj, ProjectRoot: TempSyncDirWithFiles(t, map[string]string{"a.txt": "a"})}
+
+	var after []string
+	tasks := []parallel.TaskInfo{
+		{Name: "fails", Index: 0, Command: "exit 3"},
+		{Name: "passes", Index: 1, Command: "cat a.txt"},
+	}
+	h := config.Host{SSH: []string{parallelTestAlias}, Dir: remoteDir}
+	result := runOrchestrator(t, tasks, h, resolved, parallel.Config{
+		OutputMode: parallel.OutputQuiet,
+		AfterTask: func(_ context.Context, task parallel.TaskInfo, _ parallel.TaskResult) {
+			assert.True(t, lock.IsLocked(conn, proj.Lock), "%s", task.Name)
+			after = append(after, task.Name)
+		},
+	})
+
+	assert.Equal(t, 1, result.Passed)
+	assert.Equal(t, []string{"fails", "passes"}, after)
+	assert.False(t, lock.IsLocked(conn, proj.Lock), "unlocked after the run")
 }

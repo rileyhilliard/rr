@@ -16,6 +16,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -606,28 +607,28 @@ func TestRequeuedEvent(t *testing.T) {
 	tests := []struct {
 		name       string
 		cause      error
-		wantReason string
+		wantReason parallel.RequeueReason
 	}{
 		{
 			name:       "connection died mid-run",
 			cause:      errors.WrapWithCode(sshutil.ErrConnectionLost, errors.ErrSSH, "Lost the connection to 'm1'", "retry"),
-			wantReason: "connection_lost",
+			wantReason: parallel.ConnectionLost,
 		},
 		{
 			name:       "connection died mid-command",
 			cause:      errors.WrapWithCode(&ssh.ExitMissingError{}, errors.ErrSSH, "Lost the connection before the command finished", "retry"),
-			wantReason: "connection_lost",
+			wantReason: parallel.ConnectionLost,
 		},
 		{
 			name:       "host never reached",
 			cause:      errors.New(errors.ErrSSH, "Couldn't connect to 'm1'", "retry"),
-			wantReason: "connect_failed",
+			wantReason: parallel.ConnectFailed,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out := captureStderr(t, func() { requeuedEvent("test-api", "m1", tt.cause) })
+			out := captureStderr(t, func() { requeuedEvent("test-api", "m1", tt.wantReason, tt.cause) })
 
 			var event map[string]interface{}
 			require.NoError(t, json.Unmarshal([]byte(out), &event))
@@ -635,11 +636,21 @@ func TestRequeuedEvent(t *testing.T) {
 			assert.Equal(t, "warn", event["status"])
 			assert.Equal(t, "m1", event["host"])
 			details := event["details"].(map[string]interface{})
-			assert.Equal(t, tt.wantReason, details["reason"])
+			assert.Equal(t, string(tt.wantReason), details["reason"])
 			assert.Equal(t, "test-api", details["task"])
 			assert.Equal(t, "SSH_CONNECTION_FAILED", details["error"].(map[string]interface{})["code"])
 		})
 	}
+
+	t.Run("no subtask left to move", func(t *testing.T) {
+		out := captureStderr(t, func() {
+			requeuedEvent("", "m1", parallel.ConnectFailed, errors.New(errors.ErrSSH, "Couldn't connect to 'm1'", "retry"))
+		})
+		var event map[string]interface{}
+		require.NoError(t, json.Unmarshal([]byte(out), &event))
+		assert.Equal(t, "m1", event["host"])
+		assert.NotContains(t, event["details"], "task")
+	})
 }
 
 func TestWritePhaseEvent_SuppressPhasesBehavior(t *testing.T) {

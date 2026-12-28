@@ -121,7 +121,9 @@ var (
 	// jest prints no summary at all when it matches nothing, so its only
 	// signal is this message; vitest emits the "No test files found" variant.
 	jestNoTestsFoundPattern = regexp.MustCompile(`(?i)^\s*No test(?:s| files) found`)
-	jestTimeSummaryPattern  = regexp.MustCompile(`Time:\s+(.+)`)
+	// The whole message, on a line of its own, is enough to tell the runner by.
+	jestExitingWithoutTestsPattern = regexp.MustCompile(`(?m)^\s*No test(?:s| files) found, exiting with code \d+\s*$`)
+	jestTimeSummaryPattern         = regexp.MustCompile(`Time:\s+(.+)`)
 
 	// Vitest's default reporter. Summary: "Tests  1 failed | 468 passed (469)".
 	vitestTestSummaryPattern = regexp.MustCompile(`^\s*Tests\s{2,}(.*\d+\s+\w+.*?)\s+\((\d+)\)\s*$`)
@@ -460,6 +462,11 @@ func (f *JestFormatter) Detect(command string, output []byte) int {
 	// Check for Jest summary line patterns
 	if jestSuiteSummaryPattern.MatchString(outStr) || jestTestSummaryPattern.MatchString(outStr) {
 		return 70
+	}
+
+	// A run whose filter matched no test file prints only this.
+	if jestExitingWithoutTestsPattern.MatchString(outStr) {
+		return 60
 	}
 
 	return 0

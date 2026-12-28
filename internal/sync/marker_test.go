@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
@@ -52,7 +54,7 @@ func TestWriteSourceMarker(t *testing.T) {
 	conn := markerTestConn(mock)
 	localDir := t.TempDir()
 
-	writeSourceMarker(conn, localDir)
+	writeSourceMarker(conn, localDir, true, false)
 
 	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
 	require.NoError(t, err)
@@ -66,10 +68,138 @@ func TestWriteSourceMarker(t *testing.T) {
 	assert.False(t, marker.SyncedAt.IsZero())
 }
 
+// Another project's prune pass goes by these. "Off" has to be written out: left
+// unset, it would read as an older rr's marker.
+func TestWriteSourceMarker_RecordsWhatPruningNeeds(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		mock := sshtesting.NewMockClient("test-host")
+		writeSourceMarker(markerTestConn(mock), t.TempDir(), allowed, false)
+
+		data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+		require.NoError(t, err)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(data, &fields))
+		assert.Equal(t, allowed, fields["auto_prune"])
+		assert.Equal(t, "myapp", fields["remote_dir"])
+	}
+}
+
+// The marker names only the last tree that synced. Once another one has, that
+// stays on record, or cleanup would go by whoever happened to be last.
+func TestSourceMarker_RemembersThatADirectoryIsShared(t *testing.T) {
+	requireRsync(t)
+	conn := shellHostConn(t, "sh", "myapp")
+	mine, theirs := t.TempDir(), t.TempDir()
+	syncFrom := func(localDir string) SourceMarker {
+		t.Helper()
+		// rsync stops at once, after the marker is written.
+		require.Error(t, SyncWithOptions(conn, localDir, badRsyncFlagCfg(), nil, nil))
+		return readMarkerFile(t, conn.Host.Dir)
+	}
+
+	assert.False(t, syncFrom(mine).Shared, "the first sync")
+	assert.False(t, syncFrom(mine).Shared, "the same tree again")
+	assert.True(t, syncFrom(theirs).Shared, "another tree")
+	assert.True(t, syncFrom(theirs).Shared, "the other tree again")
+
+	require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), []byte("not json"), 0o600))
+	assert.True(t, syncFrom(mine).Shared, "whoever wrote a broken marker may still need the directory")
+}
+
+func TestMarkUsed(t *testing.T) {
+	conn := shellHostConn(t, "sh", "myapp")
+	MarkUsed(conn)
+	assert.NoFileExists(t, filepath.Join(conn.Host.Dir, sourceMarkerFile), "a run without a sync doesn't make the directory ours")
+
+	old := SourceMarker{SourcePath: "/code/app", RemoteDir: "myapp", SyncedAt: time.Now().Add(-20 * 24 * time.Hour).UTC()}
+	writeMarkerFile(t, conn.Host.Dir, old)
+	MarkUsed(conn)
+	got := readMarkerFile(t, conn.Host.Dir)
+	assert.WithinDuration(t, time.Now(), got.UsedAt, time.Minute)
+	got.UsedAt = time.Time{}
+	assert.Equal(t, old, got, "the rest of the marker stays")
+
+	first, err := MarkerStamp(conn)
+	require.NoError(t, err)
+	MarkUsed(conn)
+	second, err := MarkerStamp(conn)
+	require.NoError(t, err)
+	assert.Equal(t, first, second, "a marker from the last hour is recent enough")
+}
+
+func readMarkerFile(t *testing.T, dir string) SourceMarker {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, sourceMarkerFile))
+	require.NoError(t, err)
+	var marker SourceMarker
+	require.NoError(t, json.Unmarshal(data, &marker))
+	return marker
+}
+
+func TestMarkerStamp(t *testing.T) {
+	t.Run("changes with every sync and only then", func(t *testing.T) {
+		conn := shellHostConn(t, "sh", "myapp")
+		stamp := func() string {
+			t.Helper()
+			text, err := MarkerStamp(conn)
+			require.NoError(t, err)
+			return text
+		}
+		assert.Empty(t, stamp(), "nothing synced yet")
+
+		localDir := t.TempDir()
+		writeSourceMarker(conn, localDir, true, false)
+		first := stamp()
+		assert.Contains(t, first, localDir)
+		assert.Equal(t, first, stamp())
+
+		writeSourceMarker(conn, localDir, true, false)
+		assert.NotEqual(t, first, stamp())
+	})
+
+	t.Run("a marker that can't be read is an error, not a missing one", func(t *testing.T) {
+		conn := shellHostConn(t, "sh", "myapp")
+		require.NoError(t, os.Mkdir(filepath.Join(conn.Host.Dir, sourceMarkerFile), 0o755))
+		stamp, err := MarkerStamp(conn)
+		assert.Empty(t, stamp)
+		assert.True(t, errors.IsCode(err, errors.ErrSync), "got %v", err)
+	})
+
+	t.Run("a connection that runs in place has none", func(t *testing.T) {
+		stamp, err := MarkerStamp(&host.Connection{IsLocal: true})
+		require.NoError(t, err)
+		assert.Empty(t, stamp)
+	})
+}
+
+func TestProvablySyncedBy(t *testing.T) {
+	mac := machine{Hostname: "laptop", ID: "id-1", OS: "darwin"}
+	linux := machine{Hostname: "laptop", ID: "id-1", OS: "linux"}
+	tests := []struct {
+		name   string
+		marker SourceMarker
+		self   machine
+		want   bool
+	}{
+		{"same ID and hostname", SourceMarker{Hostname: "laptop", MachineID: "id-1"}, linux, true},
+		{"macOS under another hostname", SourceMarker{Hostname: "laptop.lan", MachineID: "id-1"}, mac, true},
+		{"a container that shares the ID", SourceMarker{Hostname: "3f2a", MachineID: "id-1"}, linux, false},
+		{"another machine with the same hostname", SourceMarker{Hostname: "laptop", MachineID: "id-2"}, mac, false},
+		{"a marker without an ID", SourceMarker{Hostname: "laptop"}, linux, false},
+		{"neither side has an ID", SourceMarker{Hostname: "laptop"}, machine{Hostname: "laptop", OS: "linux"}, false},
+		{"no hostname on either side", SourceMarker{MachineID: "id-1"}, machine{ID: "id-1", OS: "linux"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.marker.provablySyncedBy(tt.self))
+		})
+	}
+}
+
 func TestWriteSourceMarker_NilSafe(t *testing.T) {
 	assert.NotPanics(t, func() {
-		writeSourceMarker(nil, "/tmp/x")
-		writeSourceMarker(&host.Connection{}, "/tmp/x")
+		writeSourceMarker(nil, "/tmp/x", true, false)
+		writeSourceMarker(&host.Connection{}, "/tmp/x", true, false)
 	})
 }
 
@@ -81,18 +211,16 @@ func TestCheckSourceMarker(t *testing.T) {
 	}
 
 	t.Run("no marker means no warning", func(t *testing.T) {
-		mock := sshtesting.NewMockClient("test-host")
 		opts, warnings := collect()
-		checkSourceMarker(markerTestConn(mock), t.TempDir(), opts)
+		checkSourceMarker(shellHostConn(t, "sh", "myapp"), t.TempDir(), opts)
 		assert.Empty(t, *warnings)
 	})
 
 	t.Run("same source and hostname means no warning", func(t *testing.T) {
-		mock := sshtesting.NewMockClient("test-host")
-		conn := markerTestConn(mock)
+		conn := shellHostConn(t, "sh", "myapp")
 		localDir := t.TempDir()
 
-		writeSourceMarker(conn, localDir)
+		writeSourceMarker(conn, localDir, true, false)
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, localDir, opts)
@@ -101,8 +229,7 @@ func TestCheckSourceMarker(t *testing.T) {
 
 	t.Run("same source from this machine under a new hostname means no warning", func(t *testing.T) {
 		isolateGit(t)
-		mock := sshtesting.NewMockClient("test-host")
-		conn := markerTestConn(mock)
+		conn := shellHostConn(t, "sh", "myapp")
 		localDir := newClone(t)
 
 		// Matches by machine ID, or by clone ID on a host without one.
@@ -110,7 +237,7 @@ func TestCheckSourceMarker(t *testing.T) {
 		prev.Hostname = "MacBookAir-5625.lan"
 		data, err := json.Marshal(prev)
 		require.NoError(t, err)
-		require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", data))
+		require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), data, 0o600))
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, localDir, opts)
@@ -118,8 +245,7 @@ func TestCheckSourceMarker(t *testing.T) {
 	})
 
 	t.Run("different source path warns with details", func(t *testing.T) {
-		mock := sshtesting.NewMockClient("test-host")
-		conn := markerTestConn(mock)
+		conn := shellHostConn(t, "sh", "myapp")
 		hostname, _ := os.Hostname()
 
 		prev := SourceMarker{
@@ -130,7 +256,7 @@ func TestCheckSourceMarker(t *testing.T) {
 		}
 		data, err := json.Marshal(prev)
 		require.NoError(t, err)
-		require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", data))
+		require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), data, 0o600))
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, t.TempDir(), opts)
@@ -145,8 +271,7 @@ func TestCheckSourceMarker(t *testing.T) {
 	})
 
 	t.Run("different hostname warns", func(t *testing.T) {
-		mock := sshtesting.NewMockClient("test-host")
-		conn := markerTestConn(mock)
+		conn := shellHostConn(t, "sh", "myapp")
 		localDir := t.TempDir()
 
 		prev := SourceMarker{
@@ -155,7 +280,7 @@ func TestCheckSourceMarker(t *testing.T) {
 		}
 		data, err := json.Marshal(prev)
 		require.NoError(t, err)
-		require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", data))
+		require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), data, 0o600))
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, localDir, opts)
@@ -165,9 +290,8 @@ func TestCheckSourceMarker(t *testing.T) {
 	})
 
 	t.Run("unparseable marker is ignored", func(t *testing.T) {
-		mock := sshtesting.NewMockClient("test-host")
-		conn := markerTestConn(mock)
-		require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", []byte("not json")))
+		conn := shellHostConn(t, "sh", "myapp")
+		require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), []byte("not json"), 0o600))
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, t.TempDir(), opts)
@@ -175,10 +299,40 @@ func TestCheckSourceMarker(t *testing.T) {
 	})
 
 	t.Run("nil options are safe", func(t *testing.T) {
-		mock := sshtesting.NewMockClient("test-host")
 		assert.NotPanics(t, func() {
-			checkSourceMarker(markerTestConn(mock), "/tmp/x", nil)
+			checkSourceMarker(shellHostConn(t, "sh", "myapp"), "/tmp/x", nil)
 			checkSourceMarker(nil, "/tmp/x", &SyncOptions{Warn: func(SyncWarning) {}})
 		})
 	})
+}
+
+// Another project's cleanup removes directories nobody synced to for a while,
+// and it may not share this project's lock. So the marker has to be fresh
+// before rsync starts, not only once it's done.
+func TestSync_MarkerIsFreshBeforeRsyncStarts(t *testing.T) {
+	requireRsync(t)
+	mock := sshtesting.NewMockClient("test-host")
+	conn := markerTestConn(mock)
+	projectDir := t.TempDir()
+	t.Chdir(projectDir)
+	projectDir, err := os.Getwd()
+	require.NoError(t, err)
+	old, err := json.Marshal(SourceMarker{SourcePath: projectDir, SyncedAt: time.Now().Add(-20 * 24 * time.Hour)})
+	require.NoError(t, err)
+	require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", old))
+
+	require.Error(t, SyncWithOptions(conn, ".", badRsyncFlagCfg(), nil, &SyncOptions{DryRun: true}))
+	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	require.NoError(t, err)
+	assert.Equal(t, old, data, "a dry run isn't a sync")
+
+	// rsync stops at once, so what's there now was written before it.
+	require.Error(t, SyncWithOptions(conn, ".", badRsyncFlagCfg(), nil, nil))
+
+	data, err = mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	require.NoError(t, err)
+	var marker SourceMarker
+	require.NoError(t, json.Unmarshal(data, &marker))
+	assert.WithinDuration(t, time.Now(), marker.SyncedAt, time.Minute)
+	assert.Equal(t, projectDir, marker.SourcePath, "a relative directory is recorded in full")
 }

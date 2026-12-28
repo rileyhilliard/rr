@@ -196,7 +196,7 @@ func TestBuildSubtaskInfos_ForwardArgsAppended(t *testing.T) {
 	}
 	args := []string{"-k", "bond", "-v"}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a", "sub-b"}, args)
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a", "sub-b"}, args, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 2)
 	assert.Equal(t, "pytest tests/a '-k' 'bond' '-v'", infos[0].Command)
@@ -216,7 +216,7 @@ func TestBuildSubtaskInfos_ForwardArgsRejectsStepsSubtask(t *testing.T) {
 		ForwardArgs: true,
 	}
 
-	_, err := buildSubtaskInfos(proj, parentTask, []string{"multi-step"}, []string{"-k", "bond"})
+	_, err := buildSubtaskInfos(proj, parentTask, []string{"multi-step"}, []string{"-k", "bond"}, shardPolicy{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "uses steps and cannot accept forwarded args")
 }
@@ -234,7 +234,7 @@ func TestBuildSubtaskInfos_NoForwardArgsIgnoresArgs(t *testing.T) {
 		ForwardArgs: false,
 	}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a"}, []string{"-k", "bond"})
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a"}, []string{"-k", "bond"}, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "pytest tests/a", infos[0].Command, "args should not be appended when forward_args is false")
@@ -278,7 +278,7 @@ func TestExtractTaskFailures_PytestFailures(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -309,7 +309,7 @@ func TestExtractTaskFailures_FallbackToOutputTail(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -337,7 +337,7 @@ func TestExtractTaskFailures_EmptyOutput(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -359,7 +359,7 @@ func TestExtractTaskFailures_StructuredError(t *testing.T) {
 		TaskResults: []parallel.TaskResult{{TaskName: "t1", Host: "m1-linux", ExitCode: -1, Error: cause}},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 	assert.Equal(t, &JSONError{
 		Code:       "SSH_CONNECTION_FAILED",
@@ -379,7 +379,7 @@ func TestExtractTaskFailures_SkipsPassingTasks(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	assert.Empty(t, failures)
 }
 
@@ -399,7 +399,7 @@ func TestExtractTaskFailures_TruncatesLongMessages(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	tests, ok := failures[0]["tests"].([]map[string]string)
@@ -428,7 +428,7 @@ func TestExtractTaskFailures_OutputTailCapped(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	tail, ok := failures[0]["output_tail"].(string)
@@ -460,7 +460,7 @@ func TestRenderParallelResult_MachineMode_IncludesFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "", false)
+		renderParallelResult(result, "", nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -500,7 +500,7 @@ func TestRenderParallelResult_MachineMode_SuccessHasNoFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "", false)
+		renderParallelResult(result, "", nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -527,7 +527,7 @@ func TestRenderParallelResult_MachineMode_NoTests(t *testing.T) {
 	}
 
 	event := resultEvent(t, parseEvents(t, captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "", false)
+		renderParallelResult(result, "", nil, "test", "", false)
 	})))
 
 	assert.Equal(t, true, event.Details["no_tests"])
@@ -545,7 +545,7 @@ func TestBuildSubtaskInfos_PlaceholderSubstitution(t *testing.T) {
 		ForwardArgs: true,
 	}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"})
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"}, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "pytest 'tests/foo.py' -n 4 | grep -v PASS", infos[0].Command)
@@ -562,7 +562,7 @@ func TestBuildSubtaskInfos_PlaceholderDefaultWithoutArgs(t *testing.T) {
 		Parallel: []string{"test-py"},
 	}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, nil)
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, nil, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "pytest . -n 4", infos[0].Command)
@@ -579,7 +579,7 @@ func TestBuildSubtaskInfos_CompoundSubtaskWithoutPlaceholderErrors(t *testing.T)
 		ForwardArgs: true,
 	}
 
-	_, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"})
+	_, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"}, shardPolicy{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "{args} placeholder")
 }
@@ -598,7 +598,7 @@ func TestExtractTaskFailures_OutputTailIsPlainText(t *testing.T) {
 		}},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 	assert.Equal(t, "No test files found, exiting with code 1\nfilter: foo", failures[0]["output_tail"])
 }

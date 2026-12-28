@@ -12,10 +12,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
-	"github.com/rileyhilliard/rr/internal/host"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
-	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -240,142 +237,6 @@ func TestResolveWorkDir(t *testing.T) {
 	}
 }
 
-func TestHostWorker_EnsureSync_FallsBackToCwd(t *testing.T) {
-	// When ProjectRoot is not set, ensureSync should fall back to os.Getwd()
-
-	resolved := &config.ResolvedConfig{
-		ProjectRoot: "", // Empty - should trigger fallback
-		Project:     &config.Config{},
-		Global:      &config.GlobalConfig{},
-	}
-
-	orchestrator := &Orchestrator{
-		resolved:    resolved,
-		syncedHosts: make(map[string]bool),
-	}
-
-	worker := &hostWorker{
-		orchestrator: orchestrator,
-		hostName:     "test-host",
-	}
-
-	// Mark host as synced so ensureSync returns early
-	orchestrator.syncedHosts["test-host"] = true
-
-	// Should not panic or error when ProjectRoot is empty
-	err := worker.ensureSync(context.Background())
-	assert.NoError(t, err)
-}
-
-func TestHostWorker_EnsureSync_NilResolved(t *testing.T) {
-	// When resolved config is nil, ensureSync should fall back to os.Getwd()
-
-	orchestrator := &Orchestrator{
-		resolved:    nil, // Nil config
-		syncedHosts: make(map[string]bool),
-	}
-
-	worker := &hostWorker{
-		orchestrator: orchestrator,
-		hostName:     "test-host",
-	}
-
-	// Mark host as synced so ensureSync returns early
-	orchestrator.syncedHosts["test-host"] = true
-
-	// Should not panic or error when resolved is nil
-	err := worker.ensureSync(context.Background())
-	assert.NoError(t, err)
-}
-
-func TestHostWorker_ExecuteTaskWithRequeue_ContextCancellation(t *testing.T) {
-	// When context is cancelled, the task should NOT be re-queued
-	// (context cancellation is intentional, not a host availability issue)
-
-	orchestrator := &Orchestrator{
-		syncedHosts:      make(map[string]bool),
-		unavailableHosts: make(map[string]bool),
-	}
-
-	worker := &hostWorker{
-		orchestrator: orchestrator,
-		hostName:     "test-host",
-		host:         config.Host{SSH: []string{"nonexistent-host"}},
-	}
-
-	task := TaskInfo{
-		Name:    "test-task",
-		Index:   0,
-		Command: "echo hello",
-	}
-
-	// Create a cancelled context
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately
-
-	result, shouldRequeue := worker.executeTaskWithRequeue(ctx, task)
-
-	// Should NOT re-queue when context is cancelled
-	assert.False(t, shouldRequeue, "should not re-queue when context is cancelled")
-	assert.NotNil(t, result.Error, "should have an error")
-	assert.Equal(t, 1, result.ExitCode, "exit code should be 1")
-}
-
-func TestHostWorker_ExecuteTaskWithRequeue_ContextTimeout(t *testing.T) {
-	// When context times out, the task should NOT be re-queued
-
-	orchestrator := &Orchestrator{
-		syncedHosts:      make(map[string]bool),
-		unavailableHosts: make(map[string]bool),
-	}
-
-	worker := &hostWorker{
-		orchestrator: orchestrator,
-		hostName:     "test-host",
-		host:         config.Host{SSH: []string{"nonexistent-host"}},
-	}
-
-	task := TaskInfo{
-		Name:    "test-task",
-		Index:   0,
-		Command: "echo hello",
-	}
-
-	// Create an already-expired context
-	ctx, cancel := context.WithTimeout(context.Background(), 0)
-	defer cancel()
-
-	result, shouldRequeue := worker.executeTaskWithRequeue(ctx, task)
-
-	// Should NOT re-queue when context times out
-	assert.False(t, shouldRequeue, "should not re-queue when context times out")
-	assert.NotNil(t, result.Error, "should have an error")
-	assert.Equal(t, 1, result.ExitCode, "exit code should be 1")
-}
-
-// TestHostWorker_DeadConnectionRequeues pins the fix for a laptop going to
-// sleep mid-run: the worker kept its dead connection, and every task still
-// queued for that host failed in microseconds instead of moving to another
-// host.
-func TestHostWorker_DeadConnectionRequeues(t *testing.T) {
-	client := sshtesting.NewMockClient("test-host")
-	worker := &hostWorker{
-		orchestrator: &Orchestrator{
-			syncedHosts:      make(map[string]bool),
-			unavailableHosts: make(map[string]bool),
-		},
-		hostName: "test-host",
-		conn:     &host.Connection{Name: "test-host", Client: client},
-	}
-
-	require.NoError(t, worker.ensureConnection(context.Background()), "a live connection is reused")
-
-	require.NoError(t, client.Close())
-	result, requeue := worker.executeTaskWithRequeue(context.Background(), TaskInfo{Name: "test-task", Command: "echo hello"})
-	assert.True(t, requeue, "a task for a dead connection goes back to the queue")
-	assert.True(t, sshutil.IsConnectionLost(result.Error), "the re-queue notice gets the cause")
-}
-
 // A host that accepts connections but never answers is given up on after the
 // configured probe_timeout, as in a single run.
 func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
@@ -404,10 +265,31 @@ func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
 		host:         box,
 	}
 
-	err = worker.ensureConnection(context.Background())
+	err = worker.ensureConnection()
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "within 300ms")
+}
+
+func TestConnectTimeout(t *testing.T) {
+	configured := &config.ResolvedConfig{Global: &config.GlobalConfig{
+		Defaults: config.GlobalDefaults{ProbeTimeout: 5 * time.Second},
+	}}
+	tests := []struct {
+		name     string
+		flag     time.Duration
+		resolved *config.ResolvedConfig
+		want     time.Duration
+	}{
+		{name: "the flag wins over the config", flag: 9 * time.Second, resolved: configured, want: 9 * time.Second},
+		{name: "the config without a flag", resolved: configured, want: 5 * time.Second},
+		{name: "the default without either", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, connectTimeout(Config{ProbeTimeout: tt.flag}, tt.resolved))
+		})
+	}
 }
 
 // TestHostWorker_FullCommand_MergesEnvAndSetup checks that parallel subtasks

@@ -145,7 +145,7 @@ func (p *ParallelProgress) InitTasks(tasks interface{}) {
 	p.renderLocked()
 }
 
-// TaskSyncing updates a task to syncing state (connecting/syncing/waiting for lock).
+// TaskSyncing updates a task to syncing state (syncing files or running setup).
 func (p *ParallelProgress) TaskSyncing(name string, index int, host string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -230,16 +230,21 @@ func (p *ParallelProgress) TaskRequeued(name string, index int, unavailableHost 
 		}
 	}
 
-	// Print warning line (not part of the animated display)
-	// We print above the animated area by clearing current display,
-	// printing warning, then re-rendering the task list
-	if p.isTTY {
-		warningStyle := lipgloss.NewStyle().Foreground(ColorWarning)
-		warning := fmt.Sprintf("%s %s unavailable, re-queuing %s\n",
-			warningStyle.Render(SymbolWarning),
-			unavailableHost,
-			name)
+	p.warnLocked(fmt.Sprintf("%s unavailable, re-queuing %s", unavailableHost, name))
+}
 
+// Warn prints a warning line above the task list.
+func (p *ParallelProgress) Warn(msg string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.warnLocked(msg)
+}
+
+// warnLocked prints a permanent warning line above the animated area by
+// clearing the current display, printing the line, then re-rendering the task
+// list. Must be called with lock held.
+func (p *ParallelProgress) warnLocked(msg string) {
+	if p.isTTY {
 		// Move cursor up, clear lines, print warning, then re-render
 		if p.lineCount > 0 {
 			fmt.Fprintf(p.output, "\x1b[%dA", p.lineCount)
@@ -251,8 +256,8 @@ func (p *ParallelProgress) TaskRequeued(name string, index int, unavailableHost 
 			fmt.Fprintf(p.output, "\x1b[%dA", p.lineCount)
 		}
 
-		// Print warning (permanent line)
-		fmt.Fprint(p.output, warning)
+		warningStyle := lipgloss.NewStyle().Foreground(ColorWarning)
+		fmt.Fprintf(p.output, "%s %s\n", warningStyle.Render(SymbolWarning), msg)
 
 		// Reset line count since we printed new content
 		p.lineCount = 0
@@ -320,7 +325,7 @@ func (p *ParallelProgress) renderTaskLine(task taskEntry) string {
 		symbol = SymbolPending
 		style = p.mutedStyle
 	case TaskStatusSyncing:
-		// Slow pulsing animation for syncing (waiting for lock/sync)
+		// Slow pulsing animation for syncing
 		symbol = SymbolSyncing
 		// Slower color pulse to differentiate from running
 		colorIdx := (p.frame / 4) % len(GradientColors)

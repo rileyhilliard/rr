@@ -708,3 +708,30 @@ func TestBuildRemoteCommand_LocalHostKeepsEnvironment(t *testing.T) {
 	assert.Equal(t, "from-rc", run(&config.Host{SSH: []string{"box"}, Shell: "sh"}),
 		"a remote host still sources rc files, since sshd doesn't")
 }
+
+// The task's setup runs before its command, with the same env, and its failure
+// keeps the command from running.
+func TestExecuteTask_Setup(t *testing.T) {
+	steps := []config.TaskStep{{Name: "one", Run: "echo one"}, {Name: "two", Run: "echo two"}}
+	tests := []struct {
+		name string
+		task config.TaskConfig
+		want string
+		code int
+	}{
+		{"before a run", config.TaskConfig{Setup: `echo "setup $FROM"`, Run: "echo ran"}, "setup env\nran\n", 0},
+		{"once before all steps", config.TaskConfig{Setup: "echo setup", Steps: steps}, "setup\none\ntwo\n", 0},
+		{"fails before a run", config.TaskConfig{Setup: "echo broken; exit 3", Run: "echo ran"}, "broken\n", 3},
+		{"fails before the steps", config.TaskConfig{Setup: "exit 3", Steps: steps}, "", 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			result, err := ExecuteTask(context.Background(), createLocalConn(), &tt.task, nil, map[string]string{"FROM": "env"}, "", &stdout, &stderr, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, stdout.String())
+			assert.Equal(t, tt.code, result.ExitCode)
+			assert.Equal(t, tt.code != 0, result.SetupFailed)
+		})
+	}
+}

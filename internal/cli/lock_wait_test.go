@@ -65,9 +65,14 @@ func TestRun_LockWaitReportsHolder(t *testing.T) {
 
 // recordJobProbe returns a command that waits for job_pgid to appear in the
 // lock's info file, then copies the file and its own process group into dir.
+// It matches the field with its value: the file also records this command, so
+// a bare job_pgid would match before rr has written the field. If the field
+// never appears, the probe fails rather than copying a file without it.
 func recordJobProbe(lockDir, dir string) string {
 	info := filepath.Join(lockDir, "info.json")
-	return `for i in $(seq 50); do grep -q job_pgid '` + info + `' && break; sleep 0.1; done; ` +
+	recorded := `grep -Eq '"job_pgid":[0-9]+' '` + info + `'`
+	return `for i in $(seq 100); do ` + recorded + ` && break; sleep 0.1; done; ` +
+		recorded + ` || { echo "rr never recorded the job"; exit 1; }; ` +
 		`cp '` + info + `' '` + filepath.Join(dir, "info.out") + `'; ` +
 		`ps -o pgid= -p $$ > '` + filepath.Join(dir, "pgid.out") + `'`
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
@@ -28,6 +29,19 @@ const (
 	OutputNone OutputMode = "none"
 )
 
+// RequeueReason is why a task has to go to another host. The values are part
+// of the structured output.
+type RequeueReason string
+
+const (
+	ConnectFailed       RequeueReason = "connect_failed"       // the host was never reached
+	ConnectionLost      RequeueReason = "connection_lost"      // its connection died
+	LockFailed          RequeueReason = "lock_failed"          // it can't be locked at all
+	LockLost            RequeueReason = "lock_lost"            // another run took its lock over
+	SyncFailed          RequeueReason = "sync_failed"          // the project couldn't be synced to it
+	MissingRequirements RequeueReason = "missing_requirements" // it can't run this one task
+)
+
 // Config holds configuration for parallel execution.
 type Config struct {
 	MaxParallel int           // Max concurrent tasks (0 = unlimited)
@@ -36,34 +50,60 @@ type Config struct {
 	OutputMode  OutputMode    // How to display output
 	SaveLogs    bool          // Write output to log files
 	LogDir      string        // Directory for log files
-	Setup       string        // Command to run once per host before subtasks
+	Setup       string        // Command to run once per host before subtasks (each task can have its own too)
 
 	// Subdir is where under its working directory every task's command runs,
 	// once setup has run. The caller has Checked it against every host's dir.
 	Subdir rrexec.Subdir
 
-	// SyncOptions returns the sync options for a host's one sync (nil
-	// callback or nil result: sync's defaults). The CLI supplies it so
-	// parallel syncs get the same notices as single runs without this
-	// package importing cli.
+	// SyncOptions returns the sync options for a host's sync (nil callback or
+	// nil result: sync's defaults). It's asked again if the host syncs again,
+	// after giving up its lock for a while. The CLI supplies it so parallel
+	// syncs get the same notices as single runs without this package
+	// importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
 
-	// OnRequeue, if set, is called when a task goes back to the queue
-	// because its host became unavailable, with the reason
-	// (sshutil.IsConnectionLost when the host's connection died after the
-	// worker connected), so the CLI can report it as a structured event.
-	OnRequeue func(taskName, hostName string, cause error)
+	// ProbeTimeout bounds each connection attempt to a host (0 = the
+	// configured probe_timeout).
+	ProbeTimeout time.Duration
+
+	// CheckTask, if set, reports whether a connected host can run a task (its
+	// required tools are there). On an error that task stays off that host for
+	// the rest of the run and goes to another; the host still gets others.
+	CheckTask func(conn *host.Connection, task TaskInfo) error
+
+	// AfterTask, if set, is called on the worker after each task that ran on
+	// a host, while the worker still holds that host's lock. The CLI pulls
+	// the task's files here, before another run can overwrite them. Workers
+	// call it concurrently, and the others go on running tasks meanwhile. It
+	// isn't called once the user stopped the run, which also ends ctx.
+	// Fail-fast doesn't end it: a failed task's files are worth having.
+	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
+
+	// OnRequeue, if set, is called when a task has to go to another host, so
+	// the CLI can report it as a structured event. With MissingRequirements
+	// that's the one task CheckTask kept off the host. With any other reason
+	// the host left the run. For a host that had no task yet, taskName is the
+	// one it would have run next, empty for none.
+	OnRequeue func(taskName, hostName string, reason RequeueReason, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
-	// dead-holder lock was stolen) so the CLI can report them. The lock
-	// package doesn't print them itself.
+	// dead-holder lock was stolen, or the host dropped out of the run because
+	// it didn't get its lock) so the CLI can report them as
+	// events. The output manager shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
-	// OnLockWait, if set, is called once per host when its worker finds the
+	// OnLockWait, if set, is called once per wait when a worker finds its
 	// host's lock held and starts waiting, with the holder (nil when its
 	// info can't be read), so the CLI can say who the run is waiting on.
 	// Workers call it concurrently.
 	OnLockWait func(hostName string, holder *lock.LockInfo)
+
+	// OnYield, if set, is called when a host with subtasks left goes to runs
+	// that were waiting for it. The host carries on with this run after them.
+	// holder is the run that has it now, nil when that isn't known yet.
+	// Workers call it concurrently.
+	OnYield func(hostName string, holder *lock.LockInfo)
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -85,6 +125,10 @@ type Result struct {
 	HostsUsed   []string      // Hosts that executed tasks
 	Passed      int           // Count of passed tasks
 	Failed      int           // Count of failed tasks
+
+	// HostReached is whether rr connected to any host, even if nothing ran
+	// there. It's false for a run with no hosts.
+	HostReached bool
 }
 
 // Success returns true if all tasks passed.
@@ -99,8 +143,9 @@ type TaskResult struct {
 	Command   string // Original command (for formatter detection)
 	Host      string
 	Alias     string // SSH alias the host was reached through (empty if never connected)
+	Ran       bool   // The command started: false when setup failed or no host took the task
 	ExitCode  int
-	Duration  time.Duration
+	Duration  time.Duration // How long the command ran, without sync and setup
 	Error     error
 	Output    []byte // Captured stdout+stderr for summary
 	StartTime time.Time
@@ -112,6 +157,9 @@ func (r *TaskResult) ID() string {
 	return taskID(r.TaskName, r.TaskIndex)
 }
 
+// NoHost is TaskResult.Host for a task that never got a host to run on.
+const NoHost = "none"
+
 // Success returns true if the task passed (exit code 0).
 func (r *TaskResult) Success() bool {
 	return r.ExitCode == 0 && r.Error == nil
@@ -122,7 +170,7 @@ type TaskStatus int
 
 const (
 	TaskPending TaskStatus = iota
-	TaskSyncing            // Assigned to host, connecting/syncing/waiting for lock
+	TaskSyncing            // Assigned to host, syncing or running setup
 	TaskRunning            // Actually executing the command
 	TaskPassed
 	TaskFailed
@@ -154,17 +202,29 @@ type TaskInfo struct {
 	Env     map[string]string // Environment variables
 	WorkDir string            // Working directory on remote
 
+	// Setup is the task's own setup command. It runs with the task's Env, once
+	// per host however many tasks share both, after Config.Setup.
+	Setup string
+
 	// AllowedHosts restricts which hosts may run this task (from the
 	// subtask's `hosts:` list). Empty means any host.
 	AllowedHosts []string
+
+	// Require lists the tools the subtask itself needs, from its `require:`.
+	// The orchestrator doesn't read it; Config.CheckTask does.
+	Require []string
 
 	// Timeout is the subtask's own `timeout:`, 0 for none. Config.Timeout
 	// applies as well, so the shorter one stops it.
 	Timeout time.Duration
 
 	// Pull is the subtask's `pull:` config. The orchestrator doesn't act on
-	// it; the caller pulls after the run finishes.
+	// it; the caller pulls in Config.AfterTask.
 	Pull []config.PullItem
+
+	// Estimate is how long the task took in earlier runs, 0 when unknown.
+	// The scheduler starts long tasks first.
+	Estimate time.Duration
 }
 
 // withTimeout bounds ctx by the shorter of the run's per-task timeout and the

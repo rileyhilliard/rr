@@ -129,7 +129,17 @@ Run with: `rr test-all`, `rr quick-check`
 
 ### Setup Phase (Once Per Host)
 
-When parallel subtasks need shared setup (dependencies, migrations, etc.), use `setup` to avoid redundant work:
+`setup` runs before a task's command, once per host. Use it for what isn't synced, such as `node_modules`:
+
+```yaml
+tasks:
+  test:
+    setup: "[ -f node_modules/.package-lock.json ] || npm ci"
+    run: npx vitest run {args}
+    shards: 6
+```
+
+It also runs before every filtered run, so it has to be quick when there's nothing to do. On a parallel task it runs before the subtasks:
 
 ```yaml
 tasks:
@@ -149,9 +159,9 @@ tasks:
 ```
 
 **How it works:**
-- Setup runs exactly once per host, after file sync but before any subtasks
-- If a host runs 3 subtasks, setup runs once (not 3 times)
-- Setup failure aborts all subtasks on that host
+- Setup runs once per host, after file sync but before any subtasks or shards. If a host runs 3 of them, setup runs once
+- Subtasks with their own `setup` run it after the parallel task's. The same `setup` and `env` on two subtasks runs once
+- When setup fails, nothing that needs it runs on that host, and the result has the reason
 - Works with both remote and local execution
 
 **Common use cases:**
@@ -220,21 +230,46 @@ tasks:
     fail_fast: false
 ```
 
-Each instance runs independently and is distributed across available hosts via work-stealing. This is useful for detecting flaky tests by running the same test suite multiple times in parallel.
+Each instance runs independently and is shared out over the available hosts. This is useful for detecting flaky tests by running the same test suite multiple times in parallel.
 
 For ad-hoc flake detection without config changes, use `--repeat` (on `rr run` and single-command tasks without `depends`):
 
 ```bash
 rr test --repeat 5           # Run test task 5x
+rr test --repeat 20 a.test   # Repeat a filtered run
 rr run --repeat 5 "pytest"   # Run raw command 5x
 ```
+
+### Sharded Tasks
+
+`shards: N` splits one suite over the hosts, with no subtasks to write:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    shards: 6
+  test-api:
+    run: uv run pytest --splits {shards} --group {shard} {args}   # Any runner without --shard=i/N
+    shards: 4
+  test-node:
+    run: node --test --test-shard={shard}/{shards} {args}
+    shards: 4
+```
+
+- `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end. With an npm script, write `npm test -- {args}`: npm keeps options in front of the `--`, and rr refuses the task without it.
+- `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole. `--dry-run` shows the commands of any of these. Only a task with `shards:` has these flags.
+- The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
+- Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
+- Shards on one host share its directory: put `{shard}` in the name of any report they write.
+- `go test` has no shard flag. Split by package with a parallel task instead.
 
 ### Parallel Task Options
 
 | Field | Default | Purpose |
 |-------|---------|---------|
 | `parallel` | required | List of subtask names |
-| `setup` | none | Command to run once per host before subtasks. Parallel tasks only: on any other task it never runs, and rr warns |
+| `setup` | none | Command to run once per host before subtasks. Works on `run` and `steps` tasks too |
 | `fail_fast` | `false` | Stop on first failure |
 | `timeout` | none | Per-subtask timeout |
 | `max_parallel` | unlimited | Max concurrent tasks |
@@ -263,9 +298,9 @@ tasks:
         dest: ./artifacts
 ```
 
-Pulls run after every subtask finishes, pass or fail, one at a time from the host each subtask ran on. Each subtask's files land in `<dest>/<name>_<index>/`, named like the subtask's log file: its name with `/ \ : * ? " < > |` replaced by `-`, then its position in the `parallel:` list (here `./artifacts/test-unit_0/unit.xml` and `./artifacts/test-integration_1/integration.xml`), so shards can't overwrite each other locally. A failed pull is reported (a `pull` `failed` event with `details.task`) and doesn't change the exit code. Nothing is pulled for local runs or after Ctrl+C.
+Each subtask's files are pulled as soon as it ends, pass or fail, before its host runs anything else. They land in `<dest>/<name>_<index>/`, named like the subtask's log file: its name with `/ \ : * ? " < > |` replaced by `-`, then its position in the `parallel:` list (here `./artifacts/test-unit_0/unit.xml` and `./artifacts/test-integration_1/integration.xml`), so shards can't overwrite each other locally. A failed pull is reported (a `pull` `failed` event with `details.task`) and doesn't change the exit code. After a local run the files are copied from the project directory. Nothing more is pulled after Ctrl+C.
 
-Subtasks that run on the same host share one remote directory, so they must write to distinct paths. Two subtasks both writing `reports/junit.xml` on one host overwrite each other before the pull.
+Subtasks that run on the same host share one remote directory, so they must write to distinct paths. Two subtasks both writing `reports/junit.xml` on one host can mix up: if the second writes nothing, its pull copies the first one's file.
 
 ### Forwarding Args to Subtasks
 
@@ -314,15 +349,11 @@ rr test-all --dry-run   # Preview what would run
 rr test-all --local     # Run on this machine (the local host, if configured)
 ```
 
-### Work-Stealing Distribution
+### How Subtasks Are Shared Out
 
-Tasks are distributed using a work-stealing queue. All subtasks go into a shared channel, and each host pulls tasks as it becomes available.
+Each free host takes one subtask, runs it and comes back for the next, so fast hosts run more. A host takes subtasks pinned to it (`hosts:`) first, then the longest, going by earlier runs. List order doesn't matter, and there's no need to balance the list by hand: write more, smaller subtasks (or `shards: N`, about twice the number of hosts) and let rr place them. The result's `details.hosts` shows how many each host ran.
 
-**Performance-based optimization:** After the first task completes on each host, rr tracks completion times to identify slow hosts. Slow hosts wait before grabbing additional tasks, giving fast hosts priority. This improves distribution across heterogeneous machines (e.g., M4 vs M1).
-
-For example, with 6 tasks across 3 hosts of varying speeds:
-- Without optimization: 2-2-2 distribution (round-robin pattern)
-- With optimization: 3-2-1 distribution (fast host grabs more work)
+Between subtasks, runs from other directories that are waiting for the host go first (a `lock` `yielded` event). So a long gate doesn't block a teammate's or another agent's short run for more than one subtask. A single command holds its host until it ends.
 
 ### Log Storage
 
@@ -331,6 +362,32 @@ Task output is saved to `~/.rr/logs/<task>-<timestamp>/`:
 - `summary.json` with timing and results
 
 Single-command runs (`rr run`, `rr exec`, single tasks) also log to `~/.rr/logs/<name>-<timestamp>/output.log`, reported as `details.log_file`. Manage with `rr logs` and `rr logs clean`.
+
+## Commands a Task Replaces
+
+`replaces:` lists the local commands a task stands in for. `rr hook`, run by Claude Code or Codex before each shell command, refuses those and names the rr command with the same arguments:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    replaces: [vitest run, npm test]              # Anywhere in the project
+  test-api:
+    run: cd apps/api && uv run pytest {args}
+    replaces: [{command: pytest, in: apps/api}]   # In one directory; path args are relative to it
+```
+
+- An entry matches commands that start with its words, with or without `npx`, `pnpm`, `yarn`, `timeout 60`, `env` and the like in front. The longest match wins.
+- List `vitest run`, not `vitest`, which also covers `vitest list` and watch mode.
+- Give the task a place for args (`{args}` in a compound command), or the agent is told it can only run all of it.
+
+The hook goes in `.claude/settings.json` (Claude Code) and `.codex/hooks.json` (Codex):
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rr hook", "timeout": 10}]}]}}
+```
+
+Test it: `echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook` prints the rr command and exits 2. These runs aren't refused: `RR_LOCAL=1` in front (it covers the command and the rest of the line), a config file outside the project, `CI` set, no hosts configured, help and list flags, snapshot updates (`-u`), `--ui`, `--debug`, `--watch`, and anything rr can't parse.
 
 ## Host Restrictions
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -38,6 +39,20 @@ func parsePhaseEvents(t *testing.T, out string) []PhaseEvent {
 	return events
 }
 
+// pullSubtaskFiles pulls each task's files in task order, as the workers do
+// after each task that ran.
+func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts map[string]config.Host, localDir string, pull pullFunc) {
+	puller := &subtaskPuller{hosts: hosts, localDir: localDir, pull: pull, notices: &parallelSyncNotices{}}
+	for t := range tasks {
+		for i := range result.TaskResults {
+			if result.TaskResults[i].TaskIndex == tasks[t].Index {
+				puller.pullFiles(context.Background(), tasks[t], result.TaskResults[i])
+			}
+		}
+	}
+	puller.notices.flush()
+}
+
 func TestBuildSubtaskInfos_CarriesPull(t *testing.T) {
 	pull := []config.PullItem{{Src: "junit.xml"}, {Src: "coverage/", Dest: "reports"}}
 	proj := &config.Config{Tasks: map[string]config.TaskConfig{
@@ -46,7 +61,7 @@ func TestBuildSubtaskInfos_CarriesPull(t *testing.T) {
 	}}
 	parent := &config.TaskConfig{Parallel: []string{"shard-1", "shard-2"}}
 
-	infos, err := buildSubtaskInfos(proj, parent, []string{"shard-1", "shard-2"}, nil)
+	infos, err := buildSubtaskInfos(proj, parent, []string{"shard-1", "shard-2"}, nil, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 2)
 	assert.Equal(t, pull, infos[0].Pull)
@@ -257,20 +272,27 @@ func TestPullSubtaskFiles_LocalRunCopiesInPlace(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestPullSubtaskFiles_NeverConnectedSkips checks a subtask assigned to a
-// host whose worker never connected (fail-fast cancelled it during connect)
-// isn't pulled: the result names the host but has no alias, and nothing ran
-// there.
-func TestPullSubtaskFiles_NeverConnectedSkips(t *testing.T) {
-	hosts := map[string]config.Host{"box-a": {Dir: "~/rr/proj"}}
-	tasks := []parallel.TaskInfo{{Name: "a", Pull: []config.PullItem{{Src: "x"}}}}
-	result := &parallel.Result{TaskResults: []parallel.TaskResult{{TaskName: "a", Host: "box-a", ExitCode: 1}}}
-	called := false
-	pullSubtaskFiles(tasks, result, hosts, "", func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
-		called = true
-		return nil
+// In pretty mode a pull happens right away, but its lines wait for the live
+// display to close, failures included.
+func TestSubtaskPuller_PrettyHoldsItsLines(t *testing.T) {
+	withPrettyOutput(t)
+	notices := &parallelSyncNotices{}
+	pulled := 0
+	puller := &subtaskPuller{hosts: map[string]config.Host{"box-a": {}}, notices: notices, pull: func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
+		pulled++
+		return fmt.Errorf("no such file junit.xml")
+	}}
+
+	during := captureStdout(t, func() {
+		puller.pullFiles(context.Background(), parallel.TaskInfo{Name: "unit", Pull: []config.PullItem{{Src: "junit.xml"}}},
+			parallel.TaskResult{TaskName: "unit", Host: "box-a", Alias: "a-lan"})
 	})
-	assert.False(t, called)
+	assert.Equal(t, 1, pulled)
+	assert.Empty(t, during)
+
+	after := captureStdout(t, notices.flush)
+	assert.Contains(t, after, "Pull failed for unit: no such file junit.xml")
+	assert.Equal(t, 1, pulled, "reporting it doesn't pull again")
 }
 
 // TestParallelSyncNotices_Structured checks parallel syncs emit the same
@@ -281,12 +303,13 @@ func TestParallelSyncNotices_Structured(t *testing.T) {
 	defer func() { prettyMode = oldPretty }()
 	prettyMode = false
 
-	notices := &parallelSyncNotices{}
+	notices := &parallelSyncNotices{idleAfter: time.Hour}
 	stderr := captureStderr(t, func() {
 		opts := notices.optionsFor("box-a")
+		assert.Equal(t, time.Hour, opts.PruneIdleAfter)
 		opts.Invalidated("node_modules", "package-lock.json")
 		opts.Warn(rrsync.SyncWarning{Message: "different source", Details: map[string]interface{}{"reason": "source_mismatch"}})
-		opts.Pruned("~/rr/proj@old")
+		opts.Pruned(rrsync.PrunedDir{Dir: "~/rr/proj@old", Reason: rrsync.PruneWorktreeGone})
 	})
 
 	events := parsePhaseEvents(t, stderr)
@@ -309,11 +332,12 @@ func TestParallelSyncNotices_PrettyDeferred(t *testing.T) {
 	defer func() { prettyMode = oldPretty }()
 	prettyMode = true
 
-	notices := &parallelSyncNotices{}
+	notices := &parallelSyncNotices{idleAfter: time.Hour}
 	during := captureStdout(t, func() {
 		opts := notices.optionsFor("box-a")
+		assert.Equal(t, time.Hour, opts.PruneIdleAfter)
 		opts.Invalidated("node_modules", "package-lock.json")
-		opts.Pruned("~/rr/proj@old")
+		opts.Pruned(rrsync.PrunedDir{Dir: "~/rr/proj@old", Reason: rrsync.PruneWorktreeGone})
 	})
 	assert.Empty(t, during)
 

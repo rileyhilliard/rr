@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -65,19 +66,28 @@ func markerFrom(localDir, hostname string) SourceMarker {
 // marker of each directory beside the project's.
 func staleFrom(t *testing.T, clone, hostname string, remote map[string]SourceMarker) []string {
 	t.Helper()
-	siblings := ""
-	for name := range remote {
-		siblings += name + "\n"
-	}
-	conn, mock := pruneTestConn(t, siblings)
-	for name := range remote {
-		writeMarkerFrom(t, mock, "/root/rr/"+name, remote[name])
-	}
 	live, ok := config.ListWorktreeNames(clone)
 	require.True(t, ok)
+	var dirs []syncedDir
+	for name := range remote {
+		marker := remote[name]
+		dirs = append(dirs, syncedDir{name: name, marker: &marker})
+	}
 
-	stale, err := staleWorktreeDirs(conn, "/root/rr/myapp", "myapp", live, machineFor(hostname, noPlatformID, clone))
-	require.NoError(t, err)
+	garbage := findGarbage("/root/rr", dirs, cleanupRules{
+		currentDir:    "myapp",
+		project:       "myapp",
+		liveWorktrees: live,
+		self:          machineFor(hostname, noPlatformID, clone),
+		now:           time.Now().Add(24 * time.Hour),
+		idleAfter:     time.Hour,
+		local:         diskTree{},
+	})
+	var stale []string
+	for _, dir := range garbage {
+		assert.Equal(t, PruneWorktreeGone, dir.Reason)
+		stale = append(stale, dir.Dir)
+	}
 	return stale
 }
 

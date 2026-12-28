@@ -129,8 +129,8 @@ func Sync(conn *host.Connection, localDir string, cfg config.SyncConfig, progres
 // for provenance mismatches).
 //
 // Steps, in order: the remote directory check (see ensureRemoteDir), lockfile
-// invalidation (cfg.Invalidations), rsync, the provenance marker, then
-// worktree pruning. Notices from each step go through the callbacks on opts;
+// invalidation (cfg.Invalidations), the provenance marker, rsync, then a prune
+// pass (see Prune). Notices from each step go through the callbacks on opts;
 // see SyncOptions for the nil defaults and for what DryRun skips.
 func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer, opts *SyncOptions) error {
 	// Skip sync for connections that run in the local project dir (local
@@ -140,6 +140,14 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	}
 	if opts == nil {
 		opts = &SyncOptions{}
+	}
+	// The marker has to say where the directory is, whatever directory a later
+	// run judges it from.
+	localDir, err := filepath.Abs(localDir)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.ErrSync,
+			"Can't tell which directory to sync",
+			"Check that the current directory still exists.")
 	}
 
 	rsyncPath, err := FindRsync()
@@ -170,11 +178,18 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	_ = os.MkdirAll(controlSocketDir, 0700)
 
 	// Warn if the remote dir was last synced from a different tree/machine
-	checkSourceMarker(conn, localDir, opts)
+	shared := checkSourceMarker(conn, localDir, opts)
 
 	args, err := BuildArgs(conn, localDir, cfg)
 	if err != nil {
 		return err
+	}
+
+	// The marker's age is what keeps another project's cleanup away from this
+	// directory (see Prune), so it has to be fresh before rsync starts. That
+	// project may not share our lock.
+	if !opts.DryRun {
+		writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared)
 	}
 
 	cmd := exec.Command(rsyncPath, args...)
@@ -224,22 +239,29 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 		return nil
 	}
 
-	// Record where this sync came from (best-effort)
-	writeSourceMarker(conn, localDir)
+	// Again, in case the synced files had a marker of their own.
+	writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared)
 
-	// Remove per-worktree remote copies whose worktree is gone (best-effort:
-	// a prune failure never fails the sync that just succeeded).
 	if cfg.PruneWorktreesEnabled() {
-		if _, err := PruneStaleWorktrees(conn, localDir, PruneOptions{Pruned: opts.Pruned}); err != nil && opts.Warn != nil {
-			opts.Warn(SyncWarning{
-				Code:    "prune_failed",
-				Message: fmt.Sprintf("couldn't prune stale worktree directories on %s: %v", conn.Name, err),
-				Details: map[string]interface{}{"code": "prune_failed", "error": err.Error()},
-			})
-		}
+		pruneAfterSync(conn, localDir, opts)
 	}
 
 	return nil
+}
+
+// pruneAfterSync removes the directories on the host that nothing needs any
+// more. A failure is a prune_failed warning: it never fails the sync that just
+// succeeded.
+func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) {
+	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, Pruned: opts.Pruned})
+	if err == nil || opts.Warn == nil {
+		return
+	}
+	opts.Warn(SyncWarning{
+		Code:    "prune_failed",
+		Message: fmt.Sprintf("couldn't clean up old synced directories on %s: %v", conn.Name, err),
+		Details: map[string]interface{}{"code": "prune_failed", "error": err.Error()},
+	})
 }
 
 // BuildArgs constructs the rsync command arguments.

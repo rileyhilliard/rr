@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	_ "embed"
 	"fmt"
 	"os"
@@ -90,29 +91,31 @@ func projectSetup() (*ProjectSetupOutput, error) {
 	// Find reports a .rr.yaml above a nested worktree, or a --config path
 	// that doesn't exist, as an error that says how to fix it; writing a new
 	// one here would hide that.
-	existing, err := config.Find(cfgFile)
+	path, err := config.Find(cfgFile)
 	if err != nil {
 		return nil, err
 	}
-	if existing != "" {
-		out.ProjectConfig = existing
-	} else {
-		path := filepath.Join(cwd, config.ConfigFileName)
+	if path == "" {
+		path = filepath.Join(cwd, config.ConfigFileName)
 		vals := &projectConfigValues{require: out.Stack.Require, tasks: out.Stack.Tasks}
 		if err := saveProjectConfig(path, vals); err != nil {
 			return nil, err
 		}
-		out.ProjectConfig = path
 		out.Created = append(out.Created, path)
 	}
+	out.ProjectConfig = path
+	project, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
 
-	out.NextSteps = projectSetupNextSteps(out)
+	out.NextSteps = projectSetupNextSteps(out, project)
 	return out, nil
 }
 
 // projectSetupNextSteps lists what's left, in order, as commands or short
 // instructions an agent can act on.
-func projectSetupNextSteps(out *ProjectSetupOutput) []string {
+func projectSetupNextSteps(out *ProjectSetupOutput, project *config.Config) []string {
 	var steps []string
 
 	if len(out.Hosts) == 0 {
@@ -133,7 +136,6 @@ func projectSetupNextSteps(out *ProjectSetupOutput) []string {
 
 	steps = append(steps,
 		"rr doctor",
-		`rr exec "echo rr-test-ok"`,
 		`rr run "ls -la"`,
 		"rr doctor --requirements",
 	)
@@ -144,7 +146,51 @@ func projectSetupNextSteps(out *ProjectSetupOutput) []string {
 			final = "rr test"
 		}
 	}
-	return append(steps, final)
+	steps = append(steps, final)
+
+	if len(out.Hosts) > 1 && !anyTask(project, config.IsShardedTask) {
+		steps = append(steps, fmt.Sprintf(
+			"If the tests take more than a minute, set `shards: %d` on the test task, so `rr test` splits them over your hosts (guide section 2)", 2*len(out.Hosts)))
+	}
+	if !replacesCommands(project) {
+		steps = append(steps, "Set `replaces` on the test task to the commands it stands in for (guide section 7)")
+	}
+	if !hasAgentHook(filepath.Dir(out.ProjectConfig)) {
+		steps = append(steps, "Add `rr hook` as a PreToolUse hook, so coding agents don't run tests on this machine (guide section 7)")
+	}
+	return steps
+}
+
+func anyTask(project *config.Config, is func(*config.TaskConfig) bool) bool {
+	for name := range project.Tasks {
+		if task := project.Tasks[name]; is(&task) {
+			return true
+		}
+	}
+	return false
+}
+
+// agentHookFiles are where Claude Code and Codex read hooks from, in a project
+// or in the user's home directory.
+var agentHookFiles = []string{".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"}
+
+// hasAgentHook reports whether a coding agent runs `rr hook` in the project.
+// A file that can't be read counts as not having it: the step it leaves in the
+// list then points there.
+func hasAgentHook(projectRoot string) bool {
+	dirs := []string{projectRoot}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, home)
+	}
+	for _, dir := range dirs {
+		for _, file := range agentHookFiles {
+			data, err := os.ReadFile(filepath.Join(dir, file))
+			if err == nil && bytes.Contains(data, []byte("rr hook")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func printProjectSetup(out *ProjectSetupOutput) {

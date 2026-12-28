@@ -98,12 +98,12 @@ func taskWarnings(cfg *Config, path string) []Warning {
 			})
 		}
 
-		if !parallel && task.Setup != "" {
+		if !parallel && task.Run == "" && len(task.Steps) == 0 && task.Setup != "" {
 			warnings = append(warnings, Warning{
 				File:       path,
 				Key:        "tasks." + name + ".setup",
-				Message:    fmt.Sprintf("'setup' on task '%s' never runs; it only applies to parallel tasks", name),
-				Suggestion: "Chain it into the task's run (setup && command) or make it the first step, or use project 'defaults.setup' to run it before every command.",
+				Message:    fmt.Sprintf("'setup' on task '%s' never runs; the task has no command of its own", name),
+				Suggestion: "Move it to the task under 'depends' that needs it.",
 			})
 		}
 

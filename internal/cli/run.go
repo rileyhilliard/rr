@@ -2,14 +2,11 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -747,13 +744,14 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
-	syncNotices := &parallelSyncNotices{}
+	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		Subdir:      subdir,
 		SyncOptions: syncNotices.optionsFor,
 	}
+	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 
 	// Set up log writer
 	var logWriter *logs.LogWriter
@@ -781,25 +779,12 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	// Create orchestrator
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
-	// Create context with signal handling
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		cancel()
-	}()
-
-	// Execute
-	result, err := orchestrator.Run(ctx)
-	syncNotices.flush()
+	result, _, err := executeParallel(orchestrator, syncNotices, logWriter, "repeat")
 	if err != nil {
-		return 1, err
+		return errorExitCode(err), err
 	}
 
 	warnMissingSubdir(result, subdir)
 
-	return renderParallelResult(result, logWriter, "repeat", target.reason, true), nil
+	return renderParallelResult(result, resolved.ProjectRoot, logWriter, "repeat", target.reason, true), nil
 }

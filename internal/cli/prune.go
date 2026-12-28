@@ -1,13 +1,16 @@
 package cli
 
 import (
+	stderrors "errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/ui"
 )
@@ -20,17 +23,17 @@ type PruneOptions struct {
 
 // hostPruneOutcome records the result of pruning one host.
 type hostPruneOutcome struct {
-	Host    string   `json:"host"`
-	Status  string   `json:"status"`           // pruned | clean | skipped | failed
-	Reason  string   `json:"reason,omitempty"` // why it was skipped
-	Removed []string `json:"removed,omitempty"`
-	Error   string   `json:"error,omitempty"`
+	Host    string             `json:"host"`
+	Status  string             `json:"status"`            // pruned | clean | busy | skipped | failed
+	Reason  string             `json:"reason,omitempty"`  // why it was skipped, or who keeps it busy
+	Removed []rrsync.PrunedDir `json:"removed,omitempty"` // set on a failed host too, when some went
+	Error   string             `json:"error,omitempty"`
 }
 
-// pruneCommand removes remote "<repo>@<worktree>" sync directories whose
-// worktree no longer exists locally. Syncs do this on their own (see
-// sync.prune_worktrees); the command exists for hosts that have not been
-// synced to since a worktree was removed, and for --dry-run inspection.
+// pruneCommand removes the synced directories nothing needs any more from the
+// project's hosts. Syncs do this by themselves on the host they use (see
+// sync.prune_worktrees); the command covers hosts no sync has reached lately,
+// directories an older rr synced, and --dry-run.
 func pruneCommand(opts PruneOptions) error {
 	resolved, err := config.LoadResolved(Config())
 	if err != nil {
@@ -40,6 +43,9 @@ func pruneCommand(opts PruneOptions) error {
 		return errors.New(errors.ErrConfig,
 			"No project found",
 			"Run rr prune from inside a project with a .rr.yaml.")
+	}
+	if err := config.ValidateGlobal(resolved.Global); err != nil {
+		return err
 	}
 
 	// ResolveHosts validates --host against the global config and returns
@@ -54,18 +60,18 @@ func pruneCommand(opts PruneOptions) error {
 			"Prune only applies to remote hosts. Add hosts to ~/.rr/config.yaml.")
 	}
 
+	pruneOpts := rrsync.PruneOptions{
+		DryRun:    opts.DryRun,
+		Requested: true,
+		IdleAfter: config.PruneIdleAfter(resolved),
+	}
+	lockCfg := resolved.Project.Lock
 	outcomes := make([]hostPruneOutcome, 0, len(hostOrder))
 	for _, name := range hostOrder {
-		outcomes = append(outcomes, pruneHost(name, hosts[name], resolved.ProjectRoot, opts.DryRun))
+		outcomes = append(outcomes, pruneHost(name, hosts[name], resolved.ProjectRoot, lockCfg, pruneOpts))
 	}
 
-	failed := 0
-	for _, o := range outcomes {
-		if o.Status == "failed" {
-			failed++
-		}
-	}
-
+	busy, failed := hostsWithStatus(outcomes, "busy"), hostsWithStatus(outcomes, "failed")
 	if PrettyMode() {
 		for _, o := range outcomes {
 			printPruneOutcome(o, opts.DryRun)
@@ -74,78 +80,163 @@ func pruneCommand(opts PruneOptions) error {
 		_ = WriteJSONSuccess(os.Stdout, map[string]interface{}{
 			"hosts":   outcomes,
 			"dry_run": opts.DryRun,
-			"failed":  failed,
+			"busy":    len(busy),
+			"failed":  len(failed),
 		})
 	}
 
-	if failed > 0 {
-		return errors.New(errors.ErrSync,
-			"Some hosts could not be pruned",
-			"Check the SSH connection and try again.")
-	}
-	return nil
+	return unprunedHostsError(busy, failed)
 }
 
-// pruneHost connects to one host and prunes it.
-func pruneHost(hostName string, hostCfg config.Host, projectRoot string, dryRun bool) hostPruneOutcome {
-	outcome := hostPruneOutcome{Host: hostName}
+// hostsWithStatus returns the names of the hosts whose outcome is status.
+func hostsWithStatus(outcomes []hostPruneOutcome, status string) []string {
+	var names []string
+	for _, o := range outcomes {
+		if o.Status == status {
+			names = append(names, o.Host)
+		}
+	}
+	return names
+}
 
+// unprunedHostsError is what rr prune ends with when it had to leave hosts
+// out: ErrSync when any failed, ErrLock when they were only busy, or nil.
+func unprunedHostsError(busy, failed []string) error {
+	busyMessage := fmt.Sprintf("Not pruned because another run is using it: %s", strings.Join(busy, ", "))
+	const retryLater = "Run rr prune again later."
+	switch {
+	case len(failed) == 0 && len(busy) == 0:
+		return nil
+	case len(failed) == 0:
+		return errors.New(errors.ErrLock, busyMessage, retryLater)
+	}
+	message := fmt.Sprintf("Could not be pruned: %s", strings.Join(failed, ", "))
+	if len(busy) > 0 {
+		message += ". " + busyMessage
+	}
+	return errors.New(errors.ErrSync, message,
+		"The error for each host says why. Fix those and run rr prune again.")
+}
+
+// pruneDialTimeout is how long to wait for each host's connection.
+const pruneDialTimeout = 5 * time.Second
+
+// pruneHost connects to one host and prunes it.
+func pruneHost(hostName string, hostCfg config.Host, projectRoot string, lockCfg config.LockConfig, opts rrsync.PruneOptions) hostPruneOutcome {
 	// A local host runs in the checkout itself: nothing was synced to it,
 	// so there's nothing to check.
 	if hostCfg.Local {
-		outcome.Status = "skipped"
-		outcome.Reason = "in_place"
-		return outcome
+		return hostPruneOutcome{Host: hostName, Status: "skipped", Reason: "in_place"}
 	}
 
-	var conn *host.Connection
-	var connErr error
-	for _, alias := range hostCfg.SSH {
-		client, latency, err := host.ProbeAndConnect(alias, 5*time.Second)
-		if err == nil {
-			conn = &host.Connection{Name: hostName, Alias: alias, Client: client, Host: hostCfg, Latency: latency}
-			break
-		}
-		connErr = err
-	}
-	if conn == nil {
-		outcome.Status = "failed"
-		outcome.Error = fmt.Sprintf("could not connect: %v", connErr)
-		return outcome
+	selector := host.NewSelector(map[string]config.Host{hostName: hostCfg})
+	selector.SetTimeout(pruneDialTimeout)
+	conn, err := selector.SelectHost(hostName)
+	if err != nil {
+		return hostPruneOutcome{Host: hostName, Status: "failed", Error: fmt.Sprintf("could not connect: %v", err)}
 	}
 	defer conn.Close()
+	return pruneConnectedHost(conn, projectRoot, lockCfg, opts)
+}
 
-	removed, err := rrsync.PruneStaleWorktrees(conn, projectRoot, rrsync.PruneOptions{DryRun: dryRun})
-	if err != nil {
+// pruneConnectedHost prunes the host behind conn, holding its lock. The markers
+// can't tell that a run is using its directory: they only say when one last
+// started. A busy host is left for later. A dry run
+// changes nothing, so it doesn't need the lock.
+func pruneConnectedHost(conn *host.Connection, projectRoot string, lockCfg config.LockConfig, opts rrsync.PruneOptions) hostPruneOutcome {
+	outcome := hostPruneOutcome{Host: conn.Name}
+	if lockCfg.Enabled && !opts.DryRun {
+		hostLock, err := lock.TryAcquire(conn, lockCfg, "prune", lock.WithWarnFunc(lockWarn(conn.Name)))
+		if stderrors.Is(err, lock.ErrLocked) {
+			outcome.Status = "busy"
+			outcome.Reason = describeBusyHost(conn, lockCfg)
+			return outcome
+		}
+		if err != nil {
+			outcome.Status = "failed"
+			outcome.Error = err.Error()
+			return outcome
+		}
+		hostLock.StartHeartbeat()
+		defer releasePruneLock(hostLock, conn.Name)
+	}
+
+	removed, err := rrsync.Prune(conn, projectRoot, opts)
+	outcome.Removed = removed
+	switch {
+	case err != nil:
 		outcome.Status = "failed"
 		outcome.Error = err.Error()
-		return outcome
-	}
-	outcome.Removed = removed
-	if len(removed) == 0 {
+	case len(removed) == 0:
 		outcome.Status = "clean"
-	} else {
+	default:
 		outcome.Status = "pruned"
 	}
 	return outcome
 }
 
+// describeBusyHost says who holds the host's lock. Nobody does when the lock is
+// free but other runs are in line for it, or when it was just given back.
+func describeBusyHost(conn *host.Connection, lockCfg config.LockConfig) string {
+	if holder := lock.GetLockInfo(conn, lockCfg); holder != nil {
+		return holder.Describe()
+	}
+	return "another run is about to use it"
+}
+
+// releasePruneLock gives the host back. When that fails, the pruning is still
+// done, so it's only a warning.
+func releasePruneLock(hostLock *lock.Lock, hostName string) {
+	if err := hostLock.Release(); err != nil {
+		lockWarn(hostName)(fmt.Sprintf("Couldn't release the lock on %s: %v", hostName, err))
+	}
+}
+
+// printPruneOutcome prints one host's result, then the directories removed
+// there. A failed host can have both.
 func printPruneOutcome(o hostPruneOutcome, dryRun bool) {
+	verb := "removed"
+	if dryRun {
+		verb = "would remove"
+	}
 	switch o.Status {
 	case "pruned":
-		verb := "removed"
-		if dryRun {
-			verb = "would remove"
-		}
-		fmt.Printf("%s %s: %s %d stale worktree dir(s)\n", ui.SymbolSuccess, o.Host, verb, len(o.Removed))
-		for _, d := range o.Removed {
-			fmt.Printf("    %s\n", d)
-		}
+		fmt.Printf("%s %s: %s %d synced dir(s)\n", ui.SymbolSuccess, o.Host, verb, len(o.Removed))
 	case "clean":
-		fmt.Printf("%s %s: no stale worktree dirs\n", ui.SymbolPending, o.Host)
+		fmt.Printf("%s %s: nothing to remove\n", ui.SymbolPending, o.Host)
+	case "busy":
+		fmt.Printf("%s %s: busy, not pruned: %s\n", ui.SymbolSkipped, o.Host, o.Reason)
 	case "skipped":
 		fmt.Printf("%s %s: skipped (local host, runs in place; nothing synced to prune)\n", ui.SymbolSkipped, o.Host)
 	default:
 		fmt.Printf("%s %s: %s\n", ui.SymbolFail, o.Host, o.Error)
+		if len(o.Removed) > 0 {
+			fmt.Printf("  %s the rest:\n", verb)
+		}
+	}
+	for _, dir := range o.Removed {
+		fmt.Printf("    %s (%s)\n", dir.Dir, describePrunedDir(dir))
+	}
+}
+
+// describePrunedDir says in words why a directory isn't needed any more, with
+// its source and last sync when they're known.
+func describePrunedDir(dir rrsync.PrunedDir) string {
+	lastSync := ""
+	if !dir.SyncedAt.IsZero() {
+		lastSync = dir.SyncedAt.Local().Format(time.DateOnly)
+	}
+	switch dir.Reason {
+	case rrsync.PruneWorktreeGone:
+		if dir.Source == "" || lastSync == "" {
+			return "its git worktree is gone"
+		}
+		return fmt.Sprintf("git worktree %s is gone, last synced %s", dir.Source, lastSync)
+	case rrsync.PruneSourceGone:
+		return fmt.Sprintf("%s no longer exists, last synced %s", dir.Source, lastSync)
+	case rrsync.PruneIdle:
+		return fmt.Sprintf("not synced from %s since %s", dir.Source, lastSync)
+	default:
+		return string(dir.Reason)
 	}
 }

@@ -1,0 +1,109 @@
+node:internal/modules/cjs/loader:1568
+  throw err;
+  ^
+
+Error: Cannot find module './missing.js'
+Require stack:
+- /home/dev/shop/test/load.test.js
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+    at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+    at Module._load (node:internal/modules/cjs/loader:1341:5)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+    at Module.require (node:internal/modules/cjs/loader:1674:12)
+    at require (node:internal/modules/helpers:157:16)
+    at Object.<anonymous> (/home/dev/shop/test/load.test.js:1:1)
+    at Module._compile (node:internal/modules/cjs/loader:1929:14) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [
+    '/home/dev/shop/test/load.test.js'
+  ]
+}
+
+Node.js v24.21.0
+✖ test/load.test.js (68.045083ms)
+✔ adds (0.437417ms)
+▶ cart
+  ▶ totals
+    ✖ applies the discount (0.589208ms)
+    ✔ rounds (0.064834ms)
+  ✖ totals (0.796208ms)
+  ﹣ charges a card (0.5335ms) # no gateway
+  ✔ refunds (0.293333ms) # TODO
+✖ cart (2.208792ms)
+▶ parent
+  ✖ child fails (0.07ms)
+✖ parent (0.304417ms)
+✖ times out (51.512791ms)
+✔ works (0.396ms)
+﹣ also works (0.060042ms) # SKIP
+⚠ later (0.09275ms) # TODO
+ℹ tests 12
+ℹ suites 2
+ℹ pass 3
+ℹ fail 4
+ℹ cancelled 1
+ℹ skipped 2
+ℹ todo 2
+ℹ duration_ms 404.067292
+
+✖ failing tests:
+
+test at test/load.test.js:1:1
+✖ test/load.test.js (68.045083ms)
+  'test failed'
+
+test at test/math.test.js:8:5
+✖ applies the discount (0.589208ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  90 !== 80
+  
+      at TestContext.<anonymous> (/home/dev/shop/test/math.test.js:9:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at node:internal/test_runner/test:1903:71
+      at node:internal/per_context/primordials:504:82
+      at new Promise (<anonymous>)
+      at new SafePromise (node:internal/per_context/primordials:478:3)
+      at node:internal/per_context/primordials:504:9
+      at Array.map (<anonymous>) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 90,
+    expected: 80,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/math.test.js:18:11
+✖ child fails (0.07ms)
+  Error: server said no
+    status: 500
+      at TestContext.<anonymous> (/home/dev/shop/test/math.test.js:19:11)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (/home/dev/shop/test/math.test.js:18:11)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Suite.postRun (node:internal/test_runner/test:1542:19)
+
+test at test/math.test.js:23:1
+✖ times out (51.512791ms)
+  'test timed out after 50ms'
+
+test at test/ok.test.js:4:1
+⚠ later (0.09275ms) # TODO
+  Error: not yet
+      at TestContext.<anonymous> (/home/dev/shop/test/ok.test.js:4:45)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)

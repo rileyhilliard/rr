@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -14,14 +14,12 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/exec"
-	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/internal/output/formatters"
 	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/internal/parallel/logs"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/util"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // ParallelTaskOptions configures parallel task execution.
@@ -39,6 +37,11 @@ type ParallelTaskOptions struct {
 	Local       bool          // Force local execution
 	Timeout     time.Duration // Per-task timeout
 	Args        []string      // Extra args forwarded to subtasks when forward_args is true
+
+	// Shards runs TaskName, a task with 'shards:', split into this many
+	// subtasks. 0 runs a parallel task.
+	Shards       int
+	ProbeTimeout time.Duration // SSH connection timeout, 0 for the configured one
 }
 
 // RunParallelTask executes a parallel task group.
@@ -50,49 +53,19 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 1, err
 	}
 
-	// Get the parallel task
-	task, err := config.GetTask(resolved.Project, opts.TaskName)
+	sharded := opts.Shards > 0
+	if sharded && target.local {
+		return runWholeLocally(resolved.Project, opts)
+	}
+
+	task, flattenedNames, tasks, err := planSubtasks(resolved, target, &opts)
 	if err != nil {
 		return 1, err
 	}
 
-	if !config.IsParallelTask(task) {
-		return 1, errors.New(errors.ErrConfig,
-			fmt.Sprintf("Task '%s' is not a parallel task", opts.TaskName),
-			"Parallel tasks must have a 'parallel' field with subtask names.")
-	}
-
-	// Flatten nested parallel references into a list of executable tasks
-	flattenedNames, err := config.FlattenParallelTasks(opts.TaskName, resolved.Project.Tasks)
-	if err != nil {
-		return 1, errors.WrapWithCode(err, errors.ErrConfig,
-			"Failed to flatten parallel tasks",
-			"Check for circular references or missing tasks.")
-	}
-
-	rewriteForwardArgs(resolved, task, &opts)
-
-	// Build TaskInfo for each flattened subtask
-	tasks, err := buildSubtaskInfos(resolved.Project, task, flattenedNames, opts.Args)
+	hostOrder, hosts, err := parallelHosts(resolved, target, opts)
 	if err != nil {
 		return 1, err
-	}
-
-	// Resolve hosts - hostOrder preserves priority from config (none for a
-	// local target)
-	hostOrder, hosts, err := resolveTargetHosts(resolved, target, opts.Host)
-	if err != nil {
-		return 1, err
-	}
-
-	// Filter by tag if specified
-	if opts.Tag != "" {
-		hosts, hostOrder = filterHostsByTag(hosts, hostOrder, opts.Tag)
-		if len(hosts) == 0 {
-			return 1, errors.New(errors.ErrConfig,
-				fmt.Sprintf("No hosts found with tag '%s'", opts.Tag),
-				"Check your host tags in ~/.rr/config.yaml.")
-		}
 	}
 
 	if err := applySubtaskHosts(tasks, target, hostOrder); err != nil {
@@ -101,30 +74,30 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 	// If dry run, just show the plan
 	if opts.DryRun {
-		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hosts, task.Setup, resolved.Project.Tasks)
+		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hostOrder, hosts, task.Setup, resolved.Project.Tasks)
 		return 0, nil
-	}
-
-	// Structured mode prints no human progress: stdout carries only the
-	// subtasks' output, and progress goes out as events on stderr. An explicit
-	// stream or verbose mode still prints task output.
-	outputMode := determineOutputMode(opts, task)
-	if !PrettyMode() && (outputMode == parallel.OutputProgress || outputMode == parallel.OutputQuiet) {
-		outputMode = parallel.OutputNone
 	}
 
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
-	syncNotices := &parallelSyncNotices{}
+	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
 		MaxParallel: task.MaxParallel,
 		FailFast:    task.FailFast,
-		OutputMode:  outputMode,
+		OutputMode:  determineOutputMode(opts, task),
 		SaveLogs:    !opts.NoLogs,
 		Setup:       task.Setup,
 		SyncOptions: syncNotices.optionsFor,
 	}
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
+	if sharded {
+		parallelCfg.ProbeTimeout = opts.ProbeTimeout
+	}
+	parallelCfg.CheckTask = checkTaskTools(resolved)
+	// Pull every subtask's files, pass or fail: a failed shard's junit and
+	// coverage files are what you need to debug it. Skipped on Ctrl+C.
+	puller := &subtaskPuller{hosts: hosts, localDir: resolved.ProjectRoot, pull: rrsync.Pull, notices: syncNotices}
+	parallelCfg.AfterTask = puller.pullFiles
 
 	// Apply CLI overrides
 	if opts.FailFast {
@@ -167,14 +140,58 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		emitLocalConnect(target)
 	}
 
+	recordDurations := estimateDurations(tasks, opts.Args)
+
 	// Create orchestrator with host priority order preserved
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
-	// Create context with signal handling for graceful cancellation
+	result, stopped, err := executeParallel(orchestrator, syncNotices, logWriter, opts.TaskName)
+	if err != nil {
+		return errorExitCode(err), err
+	}
+	recordDurations(result.TaskResults)
+
+	if sharded && !stopped && noHostReached(result) {
+		if logWriter != nil {
+			writeTaskLogs(logWriter, result, opts.TaskName)
+		}
+		return singleRunInstead(opts)
+	}
+
+	// Every subtask passed but the files aren't all here, so this is neither a
+	// success nor a failed subtask. A single run ends the same way.
+	if puller.interrupted.Load() && result.Success() {
+		if logWriter != nil {
+			writeTaskLogs(logWriter, result, opts.TaskName)
+		}
+		return 130, nil
+	}
+
+	return renderParallelResult(result, resolved.ProjectRoot, logWriter, opts.TaskName, target.reason, sharded), nil
+}
+
+// estimateDurations sets how long each subtask should take, from the project's
+// earlier runs, so the long ones start first. The func it returns records how
+// long they took this time. A run with forwarded args does neither: it's
+// usually a filtered one, and says nothing about the whole subtask.
+func estimateDurations(tasks []parallel.TaskInfo, forwardedArgs []string) (record func([]parallel.TaskResult)) {
+	if len(forwardedArgs) > 0 {
+		return func([]parallel.TaskResult) {}
+	}
+	history := parallel.LoadHistory(config.ProjectBaseName())
+	for i := range tasks {
+		tasks[i].Estimate = history.Estimate(tasks[i].Name)
+	}
+	return history.Record
+}
+
+// executeParallel runs the orchestrator until it finishes or Ctrl+C or SIGTERM
+// stops it, which stopped reports. When it was stopped before any subtask
+// started, it saves the logs and returns the INTERRUPTED error.
+func executeParallel(orchestrator *parallel.Orchestrator, syncNotices *parallelSyncNotices, logWriter *logs.LogWriter, taskName string) (result *parallel.Result, stopped bool, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Handle SIGINT/SIGTERM to cancel running tasks
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
@@ -182,49 +199,100 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		cancel()
 	}()
 
-	// Execute
-	result, err := orchestrator.Run(ctx)
+	result, err = orchestrator.Run(ctx)
 	syncNotices.flush()
 	if err != nil {
-		return 1, err
+		return nil, false, err
 	}
+	stopped = ctx.Err() != nil
 	if stopErr := interruptedBeforeRunning(ctx, result); stopErr != nil {
 		if logWriter != nil {
-			writeTaskLogs(logWriter, result, opts.TaskName)
+			writeTaskLogs(logWriter, result, taskName)
 		}
-		return 130, stopErr
+		return result, stopped, stopErr
 	}
-
-	// Pull every subtask's files, pass or fail: a failed shard's junit and
-	// coverage files are what you need to debug it. Skipped on Ctrl+C.
-	if ctx.Err() == nil {
-		pullSubtaskFiles(tasks, result, hosts, resolved.ProjectRoot, rrsync.Pull)
-	}
-
-	return renderParallelResult(result, logWriter, opts.TaskName, target.reason, false), nil
+	return result, stopped, nil
 }
 
-// setParallelEventHooks makes workers report re-queues, lock waits and lock
-// warnings the way a single run does. Re-queues and lock waits are events
-// in structured mode only: pretty mode shows a re-queued or waiting subtask
-// in the live display, which has no line for the holder. lockTimeout is how
-// long a worker waits for a host's lock.
-func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
-	if !PrettyMode() {
-		cfg.OnRequeue = requeuedEvent
-		cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
-			lockWaitingEvent(hostName, holder, lockTimeout)
+// parallelHosts returns the hosts the run may use, in config priority order
+// (none for a bare local target), narrowed by --host and --tag.
+func parallelHosts(resolved *config.ResolvedConfig, target execTarget, opts ParallelTaskOptions) ([]string, map[string]config.Host, error) {
+	hostOrder, hosts, err := resolveTargetHosts(resolved, target, opts.Host)
+	if err != nil || opts.Tag == "" {
+		return hostOrder, hosts, err
+	}
+	hosts, hostOrder = filterHostsByTag(hosts, hostOrder, opts.Tag)
+	if len(hosts) == 0 {
+		return nil, nil, errors.New(errors.ErrConfig,
+			fmt.Sprintf("No hosts found with tag '%s'", opts.Tag),
+			"Check your host tags in ~/.rr/config.yaml.")
+	}
+	return hostOrder, hosts, nil
+}
+
+// planSubtasks works out what the run consists of: the parallel task (for a
+// sharded task, the group its shards form), the tasks it names once nested
+// groups are flattened, and one TaskInfo per command. It rewrites forwarded
+// path args in opts to project-relative form.
+func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *ParallelTaskOptions) (*config.TaskConfig, []string, []parallel.TaskInfo, error) {
+	task, err := config.GetTask(resolved.Project, opts.TaskName)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	var names []string
+	switch {
+	case opts.Shards > 0:
+		names = []string{opts.TaskName}
+		task = shardGroup(opts.TaskName, task)
+	case !config.IsParallelTask(task):
+		return nil, nil, nil, errors.New(errors.ErrConfig,
+			fmt.Sprintf("Task '%s' is not a parallel task", opts.TaskName),
+			"Parallel tasks must have a 'parallel' field with subtask names.")
+	default:
+		names, err = config.FlattenParallelTasks(opts.TaskName, resolved.Project.Tasks)
+		if err != nil {
+			return nil, nil, nil, errors.WrapWithCode(err, errors.ErrConfig,
+				"Failed to flatten parallel tasks",
+				"Check for circular references or missing tasks.")
 		}
+	}
+
+	rewriteForwardArgs(resolved, task, opts)
+	infos, err := buildSubtaskInfos(resolved.Project, task, names, opts.Args, shardPolicy{override: opts.Shards, whole: target.local})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return task, names, infos, nil
+}
+
+// setParallelEventHooks makes structured mode report re-queues, lock waits and
+// lock warnings as events, the way a single run does, and turns off human
+// progress: stdout then carries only the subtasks' output. An explicit stream
+// or verbose mode still prints task output. Pretty mode needs no hooks, since
+// the output manager prints these as warning lines above its live display.
+// lockTimeout is how long a worker waits for a host's lock.
+func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
+	if PrettyMode() {
+		return
+	}
+	if cfg.OutputMode == parallel.OutputProgress || cfg.OutputMode == parallel.OutputQuiet {
+		cfg.OutputMode = parallel.OutputNone
+	}
+	cfg.OnRequeue = requeuedEvent
+	cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
+		lockWaitingEvent(hostName, holder, lockTimeout)
 	}
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
+	cfg.OnYield = lockYieldedEvent
 }
 
-// interruptedBeforeRunning returns the lock wait's INTERRUPTED error when
-// the user stopped the run (ctx cancelled) while every subtask was still
-// waiting for its host's lock, so none ran: the run then fails the way a
-// single run's interrupted wait does, exit 130, rather than as failed
-// subtasks an agent would retry. It returns nil when any subtask ended
-// another way (ran, failed to connect), and the result is reported as usual.
+// interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
+// the run (ctx cancelled) before any subtask started, usually while every host
+// was locked: the run then fails the way a single run's interrupted lock wait
+// does, exit 130, rather than as failed subtasks an agent would retry. It
+// returns nil when any subtask ended another way (ran, failed to connect), and
+// the result is reported as usual.
 func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) error {
 	if ctx.Err() == nil || len(result.TaskResults) == 0 {
 		return nil
@@ -240,8 +308,8 @@ func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) erro
 // renderParallelResult writes the logs and reports the run's result.
 // localReason is the target's reason when it was local (see execTarget),
 // recorded as details.local_reason; empty for a remote target. repeated is for
-// the runs of --repeat.
-func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, taskName, localReason string, repeated bool) int {
+// the runs of --repeat and for shards.
+func renderParallelResult(result *parallel.Result, projectRoot string, logWriter *logs.LogWriter, taskName, localReason string, repeated bool) int {
 	if logWriter != nil {
 		writeTaskLogs(logWriter, result, taskName)
 	}
@@ -251,7 +319,7 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 		logDir = logWriter.Dir()
 	}
 
-	outcomes := parseTaskOutcomes(result)
+	outcomes := parseTaskOutcomes(result, projectRoot)
 	noTests := tasksWithoutTests(result, outcomes)
 
 	if PrettyMode() {
@@ -271,6 +339,10 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 			"total":  result.Passed + result.Failed,
 			"passed": result.Passed,
 			"failed": result.Failed,
+			"hosts":  subtasksPerHost(result),
+		}
+		if summary, ok := formatters.TotalSummary(outcomes); ok {
+			details["summary"] = summary
 		}
 		if logDir != "" {
 			details["log_dir"] = logDir
@@ -302,17 +374,29 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 	return 0
 }
 
+// subtasksPerHost counts the subtasks that ran on each host, so a caller can
+// see whether the run spread out. Ones that never started aren't counted.
+func subtasksPerHost(result *parallel.Result) map[string]int {
+	counts := make(map[string]int)
+	for i := range result.TaskResults {
+		if result.TaskResults[i].Ran {
+			counts[result.TaskResults[i].Host]++
+		}
+	}
+	return counts
+}
+
 const maxOutputTailLines = 20
 const maxFailureMessageLen = 500
 
 // parseTaskOutcomes parses each subtask's output once (see
 // formatters.ParseRunOutcome). The result is index-aligned with
 // result.TaskResults.
-func parseTaskOutcomes(result *parallel.Result) []formatters.Outcome {
+func parseTaskOutcomes(result *parallel.Result, projectRoot string) []formatters.Outcome {
 	outcomes := make([]formatters.Outcome, len(result.TaskResults))
 	for i := range result.TaskResults {
 		tr := &result.TaskResults[i]
-		outcomes[i] = formatters.ParseRunOutcome(tr.Command, tr.Output)
+		outcomes[i] = formatters.ParseRunOutcome(tr.Command, projectRoot, tr.Output)
 	}
 	return outcomes
 }
@@ -371,15 +455,23 @@ func extractTaskFailures(result *parallel.Result, outcomes []formatters.Outcome,
 // form so they resolve after each worker cds into its host's project dir.
 // Skipped for --local runs, where local paths are already correct.
 func rewriteForwardArgs(resolved *config.ResolvedConfig, task *config.TaskConfig, opts *ParallelTaskOptions) {
-	if !task.ForwardArgs || len(opts.Args) == 0 || opts.Local ||
-		resolved.ProjectRoot == "" || !config.ResolveRewritePaths(resolved) {
-		return
+	if task.ForwardArgs && !opts.Local {
+		opts.Args = rewriteArgsForHosts(resolved, opts.Args)
 	}
-	rewritten, n := RewriteArgsToRelative(opts.Args, resolved.ProjectRoot)
-	if n > 0 {
-		opts.Args = rewritten
-		announcePathRewrites(n, resolved.ProjectRoot, ".")
+}
+
+// rewriteArgsForHosts returns args with local absolute paths in the project
+// made relative to it, and says so when there were any.
+func rewriteArgsForHosts(resolved *config.ResolvedConfig, args []string) []string {
+	if len(args) == 0 || resolved.ProjectRoot == "" || !config.ResolveRewritePaths(resolved) {
+		return args
 	}
+	rewritten, n := RewriteArgsToRelative(args, resolved.ProjectRoot)
+	if n == 0 {
+		return args
+	}
+	announcePathRewrites(n, resolved.ProjectRoot, ".")
+	return rewritten
 }
 
 // applySubtaskHosts settles subtask host restrictions for the run. A local
@@ -402,7 +494,8 @@ func applySubtaskHosts(tasks []parallel.TaskInfo, target execTarget, hostOrder [
 // checkSubtaskHosts fails when a restricted subtask has none of its allowed
 // hosts among the hosts selected for this run.
 func checkSubtaskHosts(tasks []parallel.TaskInfo, hostOrder []string) error {
-	for _, t := range tasks {
+	for i := range tasks {
+		t := &tasks[i]
 		if len(t.AllowedHosts) == 0 {
 			continue
 		}
@@ -427,12 +520,27 @@ func checkSubtaskHosts(tasks []parallel.TaskInfo, hostOrder []string) error {
 // subtask's {args} placeholder or appended (shell-quoted) to simple commands.
 // {args:-default} defaults apply even when no args are forwarded.
 // Multi-step subtasks cannot accept forwarded args.
-func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string) ([]parallel.TaskInfo, error) {
+//
+// A subtask with 'shards:' expands to one TaskInfo per shard, as policy says.
+func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string, policy shardPolicy) ([]parallel.TaskInfo, error) {
 	tasks := make([]parallel.TaskInfo, 0, len(flattenedNames))
-	for i, subtaskName := range flattenedNames {
+	for _, subtaskName := range flattenedNames {
 		subtask, err := config.GetTask(proj, subtaskName)
 		if err != nil {
 			return nil, err
+		}
+
+		forwarded := args
+		if !forwardTask.ForwardArgs {
+			forwarded = nil // still expands {args:-default} placeholders
+		}
+		if split := policy.shardsFor(subtask, forwarded); split > 0 {
+			infos, err := shardInfos(subtaskName, subtask, split, forwarded, len(tasks))
+			if err != nil {
+				return nil, err
+			}
+			tasks = append(tasks, infos...)
+			continue
 		}
 
 		cmd := subtask.Run
@@ -447,11 +555,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 		}
 
 		if subtask.Run != "" {
-			forwarded := args
-			if !forwardTask.ForwardArgs {
-				forwarded = nil // still expands {args:-default} placeholders
-			}
-			cmd, err = exec.ApplyTaskArgs(subtask.Run, forwarded)
+			cmd, err = exec.ApplyTaskArgs(subtask.SingleRun(), forwarded)
 			if err != nil {
 				return nil, errors.New(errors.ErrConfig,
 					fmt.Sprintf("subtask '%s' is a compound command and has no {args} placeholder for forwarded args", subtaskName),
@@ -461,29 +565,25 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 
 		tasks = append(tasks, parallel.TaskInfo{
 			Name:         subtaskName,
-			Index:        i,
+			Index:        len(tasks),
 			Command:      cmd,
 			Env:          subtask.Env,
+			Setup:        subtask.Setup,
 			AllowedHosts: subtask.Hosts,
 			Pull:         subtask.Pull,
+			Require:      subtask.Require,
 			Timeout:      taskTimeout(subtask),
 		})
 	}
 	return tasks, nil
 }
 
-// requeuedEvent reports a subtask moved off a host that became unavailable;
-// the host is dropped for the rest of the run. The reason is connection_lost
-// when the host's connection died mid-run, connect_failed when the host was
-// never reached.
-func requeuedEvent(taskName, hostName string, cause error) {
-	reason := "connect_failed"
-	if sshutil.IsConnectionLost(cause) {
-		reason = "connection_lost"
-	}
-	details := map[string]interface{}{
-		"reason": reason,
-		"task":   taskName,
+// requeuedEvent reports a subtask that has to go to another host, and why.
+// taskName is empty when that host left no subtask to move.
+func requeuedEvent(taskName, hostName string, reason parallel.RequeueReason, cause error) {
+	details := map[string]interface{}{"reason": reason}
+	if taskName != "" {
+		details["task"] = taskName
 	}
 	if cause != nil {
 		details["error"] = ErrorToJSON(cause)
@@ -499,10 +599,13 @@ func requeuedEvent(taskName, hostName string, cause error) {
 
 // parallelSyncNotices hands parallel workers the same sync callbacks a single
 // run uses. Workers sync concurrently, so callbacks are serialized. Structured
-// mode emits the sync phase events right away, with the host set since each
-// host syncs once for all its subtasks. Pretty mode holds the lines until
-// flush, because printing under the live progress display garbles it.
+// mode emits the sync phase events right away, with the host set since a sync
+// is for all the host's subtasks. Pretty mode holds the lines, and those of
+// pulls (see subtaskPuller), until flush, because printing under the live
+// progress display garbles it.
 type parallelSyncNotices struct {
+	idleAfter time.Duration // SyncOptions.PruneIdleAfter for every host
+
 	mu      sync.Mutex
 	pending []func()
 }
@@ -510,18 +613,22 @@ type parallelSyncNotices struct {
 // optionsFor returns the sync options for one host's sync.
 func (n *parallelSyncNotices) optionsFor(hostName string) *rrsync.SyncOptions {
 	if !PrettyMode() {
-		base := structuredSyncOptions(hostName)
+		base := structuredSyncOptions(hostName, n.idleAfter)
 		return &rrsync.SyncOptions{
 			Invalidated: func(dir, lockfile string) { n.now(func() { base.Invalidated(dir, lockfile) }) },
 			Warn:        func(w rrsync.SyncWarning) { n.now(func() { base.Warn(w) }) },
-			Pruned:      func(dir string) { n.now(func() { base.Pruned(dir) }) },
+			Pruned:      func(p rrsync.PrunedDir) { n.now(func() { base.Pruned(p) }) },
+
+			PruneIdleAfter: base.PruneIdleAfter,
 		}
 	}
-	base := prettySyncOptions()
+	base := prettySyncOptions(n.idleAfter)
 	return &rrsync.SyncOptions{
 		Invalidated: func(dir, lockfile string) { n.later(func() { base.Invalidated(dir, lockfile) }) },
 		Warn:        func(w rrsync.SyncWarning) { n.later(func() { base.Warn(w) }) },
-		Pruned:      func(dir string) { n.later(func() { base.Pruned(dir) }) },
+		Pruned:      func(p rrsync.PrunedDir) { n.later(func() { base.Pruned(p) }) },
+
+		PruneIdleAfter: base.PruneIdleAfter,
 	}
 }
 
@@ -547,73 +654,6 @@ func (n *parallelSyncNotices) flush() {
 	for _, fn := range pending {
 		fn()
 	}
-}
-
-// pullSubtaskFiles runs each subtask's `pull:` after the whole parallel run
-// has finished, whatever the subtask's exit code. Pulls run one at a time in
-// subtask order, from the host the subtask ran on, through the alias that
-// reached it. Each subtask's files land in <dest>/<stem>/, where <stem> is
-// its log file's name without .log (see subtaskPullDir), so shards with the
-// same output paths don't overwrite each other locally. A subtask that ran in
-// place (on a local host, or bare with --local and no local host) is copied
-// from the dir it ran in: the local host's dir, or localDir for a bare run.
-// Subtasks that ran nowhere (no host available, cancelled before
-// connecting) are skipped.
-// A failed pull is reported but doesn't change the run's exit code, same as
-// single tasks.
-func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts map[string]config.Host, localDir string, pull pullFunc) {
-	ranOn := make(map[int]*parallel.TaskResult, len(result.TaskResults))
-	for i := range result.TaskResults {
-		ranOn[result.TaskResults[i].TaskIndex] = &result.TaskResults[i]
-	}
-
-	for _, t := range tasks {
-		tr, ok := ranOn[t.Index]
-		if !ok || len(t.Pull) == 0 {
-			continue
-		}
-		opts := rrsync.PullOptions{Patterns: subtaskPullItems(t.Pull, subtaskPullDir(t))}
-		hostCfg, known := hosts[tr.Host]
-		if !known {
-			if tr.Host == host.LocalAlias { // bare local run (no local host)
-				pullAndReport(context.Background(), host.LocalRunConnection("", config.Host{}, ""), opts, inPlacePull(localDir), t.Name)
-			}
-			continue // otherwise "none": the subtask never ran
-		}
-		if tr.Alias == "" {
-			continue // never connected (e.g. cancelled by fail-fast): nothing ran there
-		}
-		conn := &host.Connection{Name: tr.Host, Alias: tr.Alias, Host: hostCfg}
-		if hostCfg.Local {
-			pullAndReport(context.Background(), conn, opts, inPlacePull(hostCfg.Dir), t.Name)
-			continue
-		}
-		pullAndReport(context.Background(), conn, opts, pull, t.Name)
-	}
-}
-
-// subtaskPullDir names the directory a subtask's pulled files land in: the
-// stem of its log file, <name>_<index> with the characters logs replaces in
-// file names (/ \ : * ? " < > |) turned into '-'. The index is unique within
-// the run and the stem ends in it, so no two subtasks share a directory, even
-// a task listed twice or one named like another's stem, and a name with a
-// slash stays one level deep.
-func subtaskPullDir(t parallel.TaskInfo) string {
-	return strings.TrimSuffix(filepath.Base(logs.TaskLogPath("", t.Name, t.Index)), ".log")
-}
-
-// subtaskPullItems rewrites a subtask's pull items so each lands in
-// <dest>/<dir>/ (./<dir>/ when dest is unset).
-func subtaskPullItems(items []config.PullItem, dir string) []config.PullItem {
-	out := make([]config.PullItem, 0, len(items))
-	for _, item := range items {
-		dest := item.Dest
-		if dest == "" {
-			dest = "."
-		}
-		out = append(out, config.PullItem{Src: item.Src, Dest: filepath.Join(dest, dir)})
-	}
-	return out
 }
 
 // writeTaskLogs writes task outputs to log files, warning on errors.
@@ -710,12 +750,21 @@ func filterHostsByTag(hosts map[string]config.Host, hostOrder []string, tag stri
 }
 
 // renderDryRunPlan shows what would be executed without actually running.
-func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
-	fmt.Printf("Dry run for parallel task: %s\n\n", taskName)
+func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
+	fmt.Printf("Dry run for task: %s\n\n", taskName)
 
-	if setup != "" {
+	setups := []string{setup}
+	for i := range tasks {
+		if !slices.Contains(setups, tasks[i].Setup) {
+			setups = append(setups, tasks[i].Setup)
+		}
+	}
+	if setups = slices.DeleteFunc(setups, func(s string) bool { return s == "" }); len(setups) > 0 {
 		fmt.Println("Setup (runs once per host):")
-		fmt.Printf("  $ %s\n\n", setup)
+		for _, s := range setups {
+			fmt.Printf("  $ %s\n", s)
+		}
+		fmt.Println()
 	}
 
 	// Check if any expansion happened
@@ -734,8 +783,13 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 	}
 
 	fmt.Printf("Tasks to execute (%d total):\n", len(tasks))
-	for i, task := range tasks {
-		fmt.Printf("  %d. %s\n", i+1, task.Name)
+	for i := range tasks {
+		task := &tasks[i]
+		fmt.Printf("  %d. %s", i+1, task.Name)
+		if len(task.AllowedHosts) > 0 {
+			fmt.Printf(" (only on: %s)", strings.Join(task.AllowedHosts, ", "))
+		}
+		fmt.Println()
 		if task.Command != "" {
 			fmt.Printf("     $ %s\n", task.Command)
 		}
@@ -743,10 +797,10 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 
 	fmt.Println()
 	fmt.Println("Available hosts:")
-	if len(hosts) == 0 {
+	if len(hostOrder) == 0 {
 		fmt.Println("  (local execution)")
 	} else {
-		for name := range hosts {
+		for _, name := range hostOrder {
 			fmt.Printf("  - %s", name)
 			if len(hosts[name].Tags) > 0 {
 				fmt.Printf(" [%s]", hosts[name].Tags)

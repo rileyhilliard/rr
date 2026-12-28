@@ -15,6 +15,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -286,7 +287,7 @@ func TestCheckHosts_LocalHost(t *testing.T) {
 // Prune checks nothing on a local host, so it reports it skipped, with the
 // reason, in both output modes.
 func TestPrune_LocalHostIsSkipped(t *testing.T) {
-	outcome := pruneHost("dev", config.Host{Local: true}, t.TempDir(), false)
+	outcome := pruneHost("dev", config.Host{Local: true}, t.TempDir(), config.LockConfig{}, rrsync.PruneOptions{})
 	assert.Equal(t, "skipped", outcome.Status)
 	assert.Equal(t, "in_place", outcome.Reason)
 	assert.Empty(t, outcome.Error)

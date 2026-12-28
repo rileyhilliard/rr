@@ -14,6 +14,9 @@ type LockInfo struct {
 	PID          int       `json:"pid"`
 	Command      string    `json:"command,omitempty"`
 	MachineToken string    `json:"machine_token,omitempty"`
+	// Dir is the directory the holder's run works in on the host. Empty in a
+	// lock written before this field existed.
+	Dir string `json:"dir,omitempty"`
 	// JobPGID is the process group of the job a local host is running under
 	// this lock, set once the job starts (see Lock.SetJobPGID). The job runs
 	// in its own session, so it outlives a killed rr; while the group exists

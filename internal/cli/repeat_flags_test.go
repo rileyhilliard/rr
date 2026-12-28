@@ -87,7 +87,7 @@ func TestRunTaskRepeated_DependenciesSuggestion(t *testing.T) {
 	withGlobalHosts(t)
 	inProject(t, "version: 1\ntasks:\n  prep:\n    run: \"true\"\n  t:\n    depends: [prep]\n    run: \"true\"\n")
 
-	_, err := runTaskRepeated("t", 2, "", "", true)
+	_, err := runTaskRepeated("t", nil, 2, "", "", true)
 
 	requireConfigErrorWithSuggestion(t, err, "tasks that have dependencies")
 	assert.NotContains(t, err.Error(), "--skip-deps")

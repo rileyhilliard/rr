@@ -6,16 +6,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 )
 
-// sourceMarkerFile is written to the remote sync root after every sync,
-// recording where the tree came from. rsync protects it via a filter rule
+// sourceMarkerFile is written to the remote sync root before and after every
+// rsync, recording where the tree came from. The first write keeps other
+// projects' cleanup away while rsync runs. rsync protects it via a filter rule
 // in BuildArgs so --delete never removes it.
 const sourceMarkerFile = ".rr-source"
 
@@ -32,6 +35,28 @@ type SourceMarker struct {
 	Head       string    `json:"head,omitempty"`
 	Worktree   string    `json:"worktree,omitempty"`
 	SyncedAt   time.Time `json:"synced_at"`
+	// RemoteDir is the name of the remote directory this sync wrote to. A copy
+	// or a rename made on the host carries the marker along, but not the name.
+	// Empty means an older rr wrote the marker.
+	RemoteDir string `json:"remote_dir,omitempty"`
+	// AutoPrune is the project's sync.prune_worktrees at the time of the sync:
+	// whether rr may remove this directory once nothing needs it. Nil means an
+	// rr from before the field wrote the marker, so the choice isn't known.
+	AutoPrune *bool `json:"auto_prune,omitempty"`
+	// Shared means that more than one checkout or machine syncs to this
+	// directory. The rest of the marker describes only the last of them, so
+	// what became of that one doesn't settle whether the directory is needed.
+	Shared bool `json:"shared,omitempty"`
+	// UsedAt is when a run that didn't sync last used the directory. See MarkUsed.
+	UsedAt time.Time `json:"used_at,omitzero"`
+}
+
+// lastUsed is when the directory was last synced to or run in.
+func (s SourceMarker) lastUsed() time.Time {
+	if s.UsedAt.After(s.SyncedAt) {
+		return s.UsedAt
+	}
+	return s.SyncedAt
 }
 
 // SyncWarning is a non-fatal condition surfaced during sync.
@@ -45,7 +70,7 @@ type SyncWarning struct {
 type SyncOptions struct {
 	// DryRun previews the sync without changing the remote tree: rsync runs
 	// with --dry-run, stale directories are reported through Invalidated but
-	// not deleted, and the provenance marker and worktree pruning are
+	// not deleted, and the provenance marker and the prune pass are
 	// skipped. The remote sync dir is still created if missing, since rsync
 	// needs it to exist.
 	DryRun bool
@@ -54,15 +79,18 @@ type SyncOptions struct {
 	Invalidated InvalidationNotifyFunc
 	// Warn receives non-fatal warnings (nil to ignore).
 	Warn func(SyncWarning)
-	// Pruned receives each stale per-worktree remote directory removed after
-	// a sync (nil to ignore). See PruneStaleWorktrees.
-	Pruned func(remoteDir string)
+	// Pruned receives each remote directory removed after a sync because
+	// nothing needs it any more (nil to ignore).
+	Pruned func(PrunedDir)
+	// PruneIdleAfter is PruneOptions.IdleAfter for the prune after the sync.
+	PruneIdleAfter time.Duration
 }
 
 // machine identifies the machine running rr, for comparing against markers.
 type machine struct {
 	Hostname string
 	ID       string // util.MachineID(); "" when the platform has none
+	OS       string // runtime.GOOS
 	CloneID  string // the synced clone's ID; only set when ID is ""
 }
 
@@ -76,7 +104,7 @@ func localMachine(localDir string) machine {
 // as in most slim containers, the clone gets one: a recreated container
 // usually has a new hostname, while the clone's volume stays.
 func machineFor(hostname, platformID, localDir string) machine {
-	m := machine{Hostname: hostname, ID: platformID}
+	m := machine{Hostname: hostname, ID: platformID, OS: runtime.GOOS}
 	if platformID == "" {
 		m.CloneID = cloneID(localDir)
 	}
@@ -110,6 +138,18 @@ func (s SourceMarker) syncedBy(m machine) bool {
 	return s.Hostname == m.Hostname
 }
 
+// provablySyncedBy is the stricter form of syncedBy for deciding to delete
+// something because of what this machine's disk looks like. Both machine IDs
+// have to be known and equal. Containers can share the ID of their host or
+// image, so the hostname has to match too, except on macOS: there the hostname
+// changes with the network and the ID belongs to the hardware.
+func (s SourceMarker) provablySyncedBy(m machine) bool {
+	if s.MachineID == "" || s.MachineID != m.ID {
+		return false
+	}
+	return m.OS == "darwin" || (s.Hostname != "" && s.Hostname == m.Hostname)
+}
+
 // markerRemotePath returns the remote path of the provenance marker.
 func markerRemotePath(conn *host.Connection) string {
 	remoteDir := strings.TrimSuffix(config.ExpandRemote(conn.Host.Dir), "/")
@@ -118,26 +158,31 @@ func markerRemotePath(conn *host.Connection) string {
 
 // checkSourceMarker warns when the remote dir was last synced from a
 // different local tree or machine - the observable version of what used to
-// be a silent clobber.
-func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) {
-	if opts == nil || opts.Warn == nil || conn == nil || conn.Client == nil {
-		return
+// be a silent clobber. It reports whether more than one tree syncs there, which
+// is also the answer when the marker can't be read.
+func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) (shared bool) {
+	if conn == nil || conn.Client == nil {
+		return false
 	}
 
-	catCmd := fmt.Sprintf("cat %s 2>/dev/null", util.ShellQuotePreserveTilde(markerRemotePath(conn)))
-	stdout, _, exitCode, err := conn.Client.Exec(catCmd)
-	if err != nil || exitCode != 0 {
-		return // no marker (first sync or old rr) - nothing to compare
+	stamp, err := MarkerStamp(conn)
+	if err != nil {
+		return true
 	}
-
+	if stamp == "" {
+		return false // no marker (first sync or old rr) - nothing to compare
+	}
 	var prev SourceMarker
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(stdout))), &prev); err != nil {
-		return
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stamp)), &prev); err != nil {
+		return true
 	}
 
 	current := filepath.Clean(localDir)
 	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine(localDir)) {
-		return
+		return prev.Shared
+	}
+	if opts == nil || opts.Warn == nil {
+		return true
 	}
 
 	prevDesc := prev.SourcePath
@@ -163,16 +208,75 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 			"current_source":    current,
 		},
 	})
+	return true
 }
 
-// writeSourceMarker records this sync's provenance on the remote.
+// MarkerStamp returns the raw text of the remote directory's provenance
+// marker, or "" when there is none. Every sync writes a different one, so two
+// equal stamps mean nobody synced to the directory in between.
+//
+// It returns an ErrSync error when the marker exists but can't be read, and
+// when the host can't be asked. A connection that runs in place has no marker.
+func MarkerStamp(conn *host.Connection) (string, error) {
+	if conn == nil || conn.InPlace() || conn.Client == nil {
+		return "", nil
+	}
+	marker := markerRemotePath(conn)
+	msg := "Couldn't read the sync marker " + marker
+	quoted := util.ShellQuotePreserveTilde(marker)
+	stdout, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("if [ -e %s ]; then cat %s; fi", quoted, quoted))
+	if err != nil {
+		return "", errors.WrapWithCode(err, errors.ErrSync, msg, "Check the SSH connection to the host.")
+	}
+	if exitCode != 0 {
+		return "", errors.New(errors.ErrSync, msg,
+			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+	}
+	return string(stdout), nil
+}
+
+// writeSourceMarker records this sync's provenance on the remote. autoPrune is
+// the project's sync.prune_worktrees setting, and shared is what
+// checkSourceMarker found.
 // Best-effort: failures never fail the sync.
-func writeSourceMarker(conn *host.Connection, localDir string) {
+func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared bool) {
 	if conn == nil || conn.Client == nil {
 		return
 	}
 
 	marker := buildSourceMarker(localDir, localMachine(localDir))
+	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
+	marker.AutoPrune = &autoPrune
+	marker.Shared = shared
+	storeMarker(conn, marker)
+}
+
+// markUsedInterval is how old a marker's last use has to be before MarkUsed
+// writes a new one. The idle limit counts in days.
+const markUsedInterval = time.Hour
+
+// MarkUsed records that a run which doesn't sync, such as rr exec, uses the
+// host's project directory. Without it cleanup takes a directory that's only
+// used that way for an idle one. Best-effort, like the marker itself: a
+// directory without a readable marker is left as it is.
+func MarkUsed(conn *host.Connection) {
+	stamp, err := MarkerStamp(conn)
+	if err != nil || stamp == "" {
+		return
+	}
+	var marker SourceMarker
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stamp)), &marker); err != nil {
+		return
+	}
+	if time.Since(marker.lastUsed()) < markUsedInterval {
+		return
+	}
+	marker.UsedAt = time.Now()
+	storeMarker(conn, marker)
+}
+
+// storeMarker writes marker to the host's project directory.
+func storeMarker(conn *host.Connection, marker SourceMarker) {
 	data, err := json.Marshal(marker)
 	if err != nil {
 		return

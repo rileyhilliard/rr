@@ -823,9 +823,12 @@ func TestTryAcquire_RemovesStaleLock(t *testing.T) {
 	}
 
 	// Should acquire by removing stale lock
-	lock, err := TryAcquire(conn, cfg, "")
+	var warnings []string
+	lock, err := TryAcquire(conn, cfg, "", WithWarnFunc(func(msg string) { warnings = append(warnings, msg) }))
 	require.NoError(t, err)
 	require.NotNil(t, lock)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "stealing stale lock on testhost (holder: old@oldhost")
 
 	// Verify we got the lock
 	assert.Equal(t, "/tmp/rr.lock", lock.Dir)

@@ -2,7 +2,9 @@ package formatters
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/output"
@@ -27,6 +29,28 @@ type Outcome struct {
 	PipedExitCode bool
 }
 
+// TotalSummary adds up the test counts of several runs. ok is false when none
+// of them had any. NoTests is set only when no run ran a test.
+func TotalSummary(outcomes []Outcome) (total TestSummary, ok bool) {
+	total.NoTests = true
+	for i := range outcomes {
+		s := outcomes[i].Summary
+		if s == nil {
+			continue
+		}
+		ok = true
+		total.Passed += s.Passed
+		total.Failed += s.Failed
+		total.Skipped += s.Skipped
+		total.Errors += s.Errors
+		total.NoTests = total.NoTests && s.NoTests
+	}
+	if !ok {
+		return TestSummary{}, false
+	}
+	return total, true
+}
+
 // ansiEscapePattern matches ANSI CSI escape sequences (colors, cursor moves):
 // ESC [, parameter bytes (0x30-0x3F, which includes the ":" in
 // "38:2::255:0:0"), intermediate bytes (0x20-0x2F), a final byte (0x40-0x7E).
@@ -37,10 +61,60 @@ func StripANSI(b []byte) []byte {
 	return ansiEscapePattern.ReplaceAll(b, nil)
 }
 
+// framePositionPattern matches the position that ends a stack trace line:
+// ":10:18", ":10:18)" or ":10".
+var framePositionPattern = regexp.MustCompile(`:(\d+)(?::\d+)?\)?$`)
+
+// lineInFile returns the line number a stack trace line points to when it
+// points into file, and 0 otherwise. Runners name a test file relative to the
+// project, while stack traces have absolute paths.
+func lineInFile(frame, file string) int {
+	position := framePositionPattern.FindStringSubmatchIndex(frame)
+	if position == nil || file == "" {
+		return 0
+	}
+	before, ok := strings.CutSuffix(frame[:position[0]], file)
+	if !ok || (before != "" && !strings.ContainsAny(before[len(before)-1:], "/( ")) {
+		return 0
+	}
+	line, err := strconv.Atoi(frame[position[2]:position[3]])
+	if err != nil {
+		return 0
+	}
+	return line
+}
+
+// joinMessage joins the lines of a failure message, with no blank lines around
+// it and at most one in a row inside, where a code frame was left out.
+func joinMessage(lines []string) string {
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		if line == "" && (len(kept) == 0 || kept[len(kept)-1] == "") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// describeRun is the one-line summary of a finished test run.
+func describeRun(provider output.TestSummaryProvider, exitCode int) string {
+	passed, failed, skipped, errs := provider.GetTestCounts()
+	if passed+failed+skipped+errs == 0 {
+		if exitCode == 0 {
+			return ""
+		}
+		return fmt.Sprintf("Tests failed with exit code %d", exitCode)
+	}
+	return fmt.Sprintf("%d passed, %d failed, %d skipped, %d errors", passed, failed, skipped, errs)
+}
+
 // ParseRunOutcome detects the test framework from the command and its
 // output (the run log) and extracts counts, failures, and the no-tests
 // signal in one pass. Returns a zero Outcome when no framework matches.
-func ParseRunOutcome(command string, log []byte) Outcome {
+// projectDir is the local copy of the project, or "" when there is none.
+func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 	var o Outcome
 	// Runners color their output when the remote gives them a TTY; the
 	// patterns match plain text.
@@ -54,6 +128,9 @@ func ParseRunOutcome(command string, log []byte) Outcome {
 		return o
 	}
 
+	if aware, ok := formatter.(commandAwareFormatter); ok {
+		aware.ReadCommand(command, projectDir)
+	}
 	for _, line := range strings.Split(string(log), "\n") {
 		formatter.ProcessLine(line)
 	}

@@ -1,0 +1,419 @@
+TAP version 13
+# Subtest: helper
+✖ helper (0.429791ms)
+not ok 1 - helper
+  ---
+  duration_ms: 0.429791
+  type: 'test'
+  location: '/home/dev/shop/test/a.test.js:4:1'
+  failureType: 'testCodeFailure'
+  error: 'bad input'
+  code: 'ERR_TEST_FAILURE'
+  name: 'TypeError'
+  stack: |-
+    exports.boom (/home/dev/shop/helper.js:1:30)
+    TestContext.<anonymous> (/home/dev/shop/test/a.test.js:4:22)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+# Subtest: deep \# hash
+✖ deep # hash (0.880375ms)
+not ok 2 - deep \# hash
+  ---
+  duration_ms: 0.880375
+  type: 'test'
+  location: '/home/dev/shop/test/a.test.js:5:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+    
+      {
+    +   a: 1
+    -   a: 2
+      }
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    a: 2
+  actual:
+    a: 1
+  operator: 'deepStrictEqual'
+  stack: |-
+    TestContext.<anonymous> (/home/dev/shop/test/a.test.js:5:34)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: string
+✖ string (0.046209ms)
+not ok 3 - string
+  ---
+  duration_ms: 0.046209
+  type: 'test'
+  location: '/home/dev/shop/test/a.test.js:6:1'
+  failureType: 'testCodeFailure'
+  error: 'plain'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: cause
+✖ cause (0.437292ms)
+not ok 4 - cause
+  ---
+  duration_ms: 0.437292
+  type: 'test'
+  location: '/home/dev/shop/test/a.test.js:7:1'
+  failureType: 'testCodeFailure'
+  error: 'outer'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    TestContext.<anonymous> (/home/dev/shop/test/a.test.js:7:29)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: db
+    # Subtest: reads
+▶ db
+  ✖ reads
+    not ok 1 - reads
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/home/dev/shop/test/a.test.js:8:75'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..1
+✖ db (0.11575ms)
+not ok 5 - db
+  ---
+  duration_ms: 0.11575
+  type: 'suite'
+  location: '/home/dev/shop/test/a.test.js:8:1'
+  failureType: 'hookFailed'
+  error: 'no database'
+  code: 'ERR_TEST_FAILURE'
+  stack: |-
+    SuiteContext.<anonymous> (/home/dev/shop/test/a.test.js:8:45)
+    TestHook.runInAsyncScope (node:async_hooks:227:14)
+    TestHook.run (node:internal/test_runner/test:1402:25)
+    TestHook.run (node:internal/test_runner/test:1757:18)
+    TestHook.run (node:internal/util:581:20)
+    Suite.runHook (node:internal/test_runner/test:1289:20)
+    Suite.run (node:internal/test_runner/test:1899:18)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: parent
+    # Subtest: orphan
+▶ parent
+  ✔ orphan (50.81975ms)
+    ok 1 - orphan
+      ---
+      duration_ms: 50.81975
+      type: 'test'
+      ...
+    1..1
+✔ parent (51.325667ms)
+ok 6 - parent
+  ---
+  duration_ms: 51.325667
+  type: 'test'
+  ...
+# Subtest: a
+    # Subtest: same
+▶ a
+  ✖ same (3.6885ms)
+    not ok 1 - same
+      ---
+      duration_ms: 3.6885
+      type: 'test'
+      location: '/home/dev/shop/test/a.test.js:10:49'
+      failureType: 'testCodeFailure'
+      error: |-
+        The expression evaluated to a falsy value:
+        
+          assert.ok(false)
+        
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: true
+      actual: false
+      operator: '=='
+      stack: |-
+        TestContext.<anonymous> (/home/dev/shop/test/a.test.js:10:73)
+        Test.runInAsyncScope (node:async_hooks:227:14)
+        Test.run (node:internal/test_runner/test:1402:25)
+        Test.start (node:internal/test_runner/test:1262:17)
+        node:internal/test_runner/test:1903:71
+        node:internal/per_context/primordials:504:82
+        new Promise (<anonymous>)
+        new SafePromise (node:internal/per_context/primordials:478:3)
+        node:internal/per_context/primordials:504:9
+        Array.map (<anonymous>)
+      ...
+    1..1
+✖ a (3.842458ms)
+not ok 7 - a
+  ---
+  duration_ms: 3.842458
+  type: 'suite'
+  location: '/home/dev/shop/test/a.test.js:10:29'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: b
+    # Subtest: same
+▶ b
+  ✖ same (0.251542ms)
+    not ok 1 - same
+      ---
+      duration_ms: 0.251542
+      type: 'test'
+      location: '/home/dev/shop/test/a.test.js:10:49'
+      failureType: 'testCodeFailure'
+      error: |-
+        The expression evaluated to a falsy value:
+        
+          assert.ok(false)
+        
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: true
+      actual: false
+      operator: '=='
+      stack: |-
+        TestContext.<anonymous> (/home/dev/shop/test/a.test.js:10:73)
+        Test.runInAsyncScope (node:async_hooks:227:14)
+        Test.run (node:internal/test_runner/test:1402:25)
+        Test.start (node:internal/test_runner/test:1262:17)
+        node:internal/test_runner/test:1903:71
+        node:internal/per_context/primordials:504:82
+        new Promise (<anonymous>)
+        new SafePromise (node:internal/per_context/primordials:478:3)
+        node:internal/per_context/primordials:504:9
+        Array.map (<anonymous>)
+      ...
+    1..1
+✖ b (0.330792ms)
+not ok 8 - b
+  ---
+  duration_ms: 0.330792
+  type: 'suite'
+  location: '/home/dev/shop/test/a.test.js:10:29'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: own error
+    # Subtest: sub
+▶ own error
+  ✖ sub (0.143333ms)
+    not ok 1 - sub
+      ---
+      duration_ms: 0.143333
+      type: 'test'
+      location: '/home/dev/shop/test/a.test.js:11:42'
+      failureType: 'testCodeFailure'
+      error: |-
+        one
+            at the end
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      operator: 'fail'
+      stack: |-
+        the end
+        TestContext.<anonymous> (/home/dev/shop/test/a.test.js:11:69)
+        Test.runInAsyncScope (node:async_hooks:227:14)
+        Test.run (node:internal/test_runner/test:1402:25)
+        Test.start (node:internal/test_runner/test:1262:17)
+        TestContext.test (node:internal/test_runner/test:400:20)
+        TestContext.<anonymous> (/home/dev/shop/test/a.test.js:11:42)
+        Test.runInAsyncScope (node:async_hooks:227:14)
+        Test.run (node:internal/test_runner/test:1402:25)
+        Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+        Suite.postRun (node:internal/test_runner/test:1542:19)
+      ...
+    1..1
+✖ own error (0.273584ms)
+not ok 9 - own error
+  ---
+  duration_ms: 0.273584
+  type: 'test'
+  location: '/home/dev/shop/test/a.test.js:11:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..9
+ℹ tests 11
+# tests 11
+ℹ suites 3
+# suites 3
+ℹ pass 2
+# pass 2
+ℹ fail 8
+# fail 8
+ℹ cancelled 1
+# cancelled 1
+ℹ skipped 0
+# skipped 0
+ℹ todo 0
+# todo 0
+ℹ duration_ms 107.2505
+# duration_ms 107.2505
+
+✖ failing tests:
+
+test at test/a.test.js:4:1
+✖ helper (0.429791ms)
+  TypeError: bad input
+      at exports.boom (/home/dev/shop/helper.js:1:30)
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:4:22)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+
+test at test/a.test.js:5:1
+✖ deep # hash (0.880375ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    {
+  +   a: 1
+  -   a: 2
+    }
+  
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:5:34)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: { a: 1 },
+    expected: { a: 2 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/a.test.js:6:1
+✖ string (0.046209ms)
+  'plain'
+
+test at test/a.test.js:7:1
+✖ cause (0.437292ms)
+  Error: outer
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:7:29)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      ... 4 lines matching cause stack trace ...
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    [cause]: Error: inner
+        at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:7:57)
+        at Test.runInAsyncScope (node:async_hooks:227:14)
+        at Test.run (node:internal/test_runner/test:1402:25)
+        at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+        at Test.postRun (node:internal/test_runner/test:1542:19)
+        at Test.run (node:internal/test_runner/test:1467:12)
+        at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  }
+
+test at test/a.test.js:8:75
+✖ reads
+  'test did not finish before its parent and was cancelled'
+
+test at test/a.test.js:8:1
+✖ db (0.11575ms)
+  Error: no database
+      at SuiteContext.<anonymous> (/home/dev/shop/test/a.test.js:8:45)
+      at TestHook.runInAsyncScope (node:async_hooks:227:14)
+      at TestHook.run (node:internal/test_runner/test:1402:25)
+      at TestHook.run (node:internal/test_runner/test:1757:18)
+      at TestHook.run (node:internal/util:581:20)
+      at Suite.runHook (node:internal/test_runner/test:1289:20)
+      at Suite.run (node:internal/test_runner/test:1899:18)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+
+test at test/a.test.js:10:49
+✖ same (3.6885ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(false)
+  
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:10:73)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at node:internal/test_runner/test:1903:71
+      at node:internal/per_context/primordials:504:82
+      at new Promise (<anonymous>)
+      at new SafePromise (node:internal/per_context/primordials:478:3)
+      at node:internal/per_context/primordials:504:9
+      at Array.map (<anonymous>) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at test/a.test.js:10:49
+✖ same (0.251542ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(false)
+  
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:10:73)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at node:internal/test_runner/test:1903:71
+      at node:internal/per_context/primordials:504:82
+      at new Promise (<anonymous>)
+      at new SafePromise (node:internal/per_context/primordials:478:3)
+      at node:internal/per_context/primordials:504:9
+      at Array.map (<anonymous>) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at test/a.test.js:11:42
+✖ sub (0.143333ms)
+  AssertionError [ERR_ASSERTION]: one
+      at the end
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:11:69)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at TestContext.test (node:internal/test_runner/test:400:20)
+      at TestContext.<anonymous> (/home/dev/shop/test/a.test.js:11:42)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Suite.postRun (node:internal/test_runner/test:1542:19) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'fail',
+    diff: 'simple'
+  }

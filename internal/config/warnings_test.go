@@ -87,10 +87,15 @@ func TestLoad_Warnings(t *testing.T) {
 			contains: "parallel",
 		},
 		{
-			name:     "setup on a non-parallel task",
-			content:  "version: 1\ntasks:\n  a:\n    run: echo a\n    setup: bun install\n",
-			wantKeys: []string{"tasks.a.setup"},
+			name:     "setup on a task with no command of its own",
+			content:  "version: 1\ntasks:\n  a:\n    run: echo a\n  b:\n    depends: [a]\n    setup: bun install\n",
+			wantKeys: []string{"tasks.b.setup"},
 			contains: "never runs",
+		},
+		{
+			name:     "setup on tasks with a command is fine",
+			content:  "version: 1\ntasks:\n  a:\n    run: echo a\n    setup: bun install\n  b:\n    steps: [{run: echo b}]\n    setup: bun install\n",
+			wantKeys: []string{},
 		},
 		{
 			name:     "setup on a parallel task is fine",
@@ -343,4 +348,13 @@ func TestProjectLocalMode(t *testing.T) {
 			assert.Equal(t, tt.want, ProjectLocalMode(r))
 		})
 	}
+}
+
+// A broken file is reported with its path and what the YAML parser said.
+func TestLoad_InvalidYAMLSaysWhere(t *testing.T) {
+	path := writeProjectConfig(t, "version: 1\ntasks:\n  a: [run\n  b: 2\n")
+	_, err := Load(path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), path)
+	assert.Contains(t, err.Error(), "yaml: line ")
 }

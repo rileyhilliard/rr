@@ -3,7 +3,6 @@ package parallel
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +30,6 @@ func TestNewOrchestrator(t *testing.T) {
 	assert.Len(t, orch.hostList, 2)
 	assert.Equal(t, cfg.MaxParallel, orch.config.MaxParallel)
 	assert.True(t, orch.config.FailFast)
-	assert.NotNil(t, orch.syncedHosts)
 	assert.NotNil(t, orch.results)
 }
 
@@ -239,109 +237,6 @@ func TestOrchestrator_LocalExecution_SetupFailure_AbortsAllTasks(t *testing.T) {
 	}
 }
 
-func TestOrchestrator_HostSetupTracking(t *testing.T) {
-	orch := &Orchestrator{
-		setupHosts:  make(map[string]bool),
-		setupErrors: make(map[string]error),
-	}
-
-	// First check should return not attempted
-	attempted, err := orch.checkHostSetup("host1")
-	assert.False(t, attempted)
-	assert.NoError(t, err)
-
-	// Record successful setup
-	orch.recordHostSetup("host1", nil)
-
-	// Second check should return attempted with no error
-	attempted, err = orch.checkHostSetup("host1")
-	assert.True(t, attempted)
-	assert.NoError(t, err)
-
-	// Different host should return not attempted
-	attempted, err = orch.checkHostSetup("host2")
-	assert.False(t, attempted)
-	assert.NoError(t, err)
-
-	// Record failed setup for host2
-	setupErr := fmt.Errorf("setup failed")
-	orch.recordHostSetup("host2", setupErr)
-
-	// Check should return the error
-	attempted, err = orch.checkHostSetup("host2")
-	assert.True(t, attempted)
-	assert.Equal(t, setupErr, err)
-}
-
-func TestOrchestrator_MaxParallelLimiting(t *testing.T) {
-	tests := []struct {
-		name        string
-		numTasks    int
-		numHosts    int
-		maxParallel int
-		wantWorkers int
-	}{
-		{
-			name:        "unlimited - use all hosts",
-			numTasks:    5,
-			numHosts:    3,
-			maxParallel: 0,
-			wantWorkers: 3,
-		},
-		{
-			name:        "max less than hosts",
-			numTasks:    5,
-			numHosts:    3,
-			maxParallel: 2,
-			wantWorkers: 2,
-		},
-		{
-			name:        "more workers than tasks",
-			numTasks:    2,
-			numHosts:    5,
-			maxParallel: 0,
-			wantWorkers: 2,
-		},
-		{
-			name:        "max greater than hosts",
-			numTasks:    10,
-			numHosts:    3,
-			maxParallel: 5,
-			wantWorkers: 3,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Create test tasks
-			tasks := make([]TaskInfo, tt.numTasks)
-			for i := 0; i < tt.numTasks; i++ {
-				tasks[i] = TaskInfo{Name: "task", Command: "echo"}
-			}
-
-			// Create test hosts
-			hosts := make(map[string]config.Host)
-			for i := 0; i < tt.numHosts; i++ {
-				hosts["host"+string(rune('a'+i))] = config.Host{SSH: []string{"h"}, Dir: "~"}
-			}
-
-			cfg := Config{MaxParallel: tt.maxParallel}
-			orch := NewOrchestrator(tasks, hosts, nil, nil, cfg)
-
-			// Calculate expected workers using same logic as Run
-			numWorkers := len(orch.hostList)
-			if cfg.MaxParallel > 0 && cfg.MaxParallel < numWorkers {
-				numWorkers = cfg.MaxParallel
-			}
-			if numWorkers > len(tasks) {
-				numWorkers = len(tasks)
-			}
-
-			assert.Equal(t, tt.wantWorkers, numWorkers)
-		})
-	}
-}
-
 func TestOrchestrator_ContextCancellation(t *testing.T) {
 	tasks := []TaskInfo{{Name: "test", Command: "sleep 10"}}
 	hosts := map[string]config.Host{
@@ -359,24 +254,6 @@ func TestOrchestrator_ContextCancellation(t *testing.T) {
 	// Context cancellation is handled gracefully
 	assert.NoError(t, err)
 	assert.NotNil(t, result)
-}
-
-func TestOrchestrator_MarkHostSynced(t *testing.T) {
-	orch := &Orchestrator{
-		syncedHosts: make(map[string]bool),
-	}
-
-	// First call should return false (not yet synced)
-	alreadySynced := orch.markHostSynced("host1")
-	assert.False(t, alreadySynced)
-
-	// Second call should return true (already synced)
-	alreadySynced = orch.markHostSynced("host1")
-	assert.True(t, alreadySynced)
-
-	// Different host should return false
-	alreadySynced = orch.markHostSynced("host2")
-	assert.False(t, alreadySynced)
 }
 
 func TestTaskResult_Success(t *testing.T) {
@@ -486,19 +363,19 @@ func TestBuildResult(t *testing.T) {
 			{TaskName: "test1", Host: "host1", ExitCode: 0},
 			{TaskName: "test2", Host: "host2", ExitCode: 0},
 			{TaskName: "test3", Host: "host1", ExitCode: 1},
+			{TaskName: "test4", Host: NoHost, ExitCode: 1},
 		},
 	}
 
-	hostsUsed := map[string]bool{"host1": true, "host2": true}
 	duration := 5 * time.Second
 
-	result := orch.buildResult(duration, hostsUsed)
+	result := orch.buildResult(duration)
 
-	assert.Equal(t, 3, len(result.TaskResults))
+	assert.Equal(t, 4, len(result.TaskResults))
 	assert.Equal(t, 2, result.Passed)
-	assert.Equal(t, 1, result.Failed)
+	assert.Equal(t, 2, result.Failed)
 	assert.Equal(t, duration, result.Duration)
-	assert.Len(t, result.HostsUsed, 2)
+	assert.Equal(t, []string{"host1", "host2"}, result.HostsUsed)
 }
 
 // TestOrchestrator_LocalExecution_MultipleTasks verifies that local execution
@@ -558,245 +435,9 @@ func TestOrchestrator_LocalExecution_ManyTasks(t *testing.T) {
 	assert.True(t, result.Success())
 }
 
-func TestOrchestrator_RecordFirstTaskTime(t *testing.T) {
-	t.Run("records first task time and updates fastest", func(t *testing.T) {
-		orch := &Orchestrator{
-			hostFirstTaskTime: make(map[string]time.Duration),
-		}
-
-		// Record first host
-		orch.recordFirstTaskTime("fast-host", 100*time.Millisecond)
-		assert.Equal(t, 100*time.Millisecond, orch.hostFirstTaskTime["fast-host"])
-		assert.Equal(t, 100*time.Millisecond, orch.fastestFirstTask)
-
-		// Record slower host - fastest should not change
-		orch.recordFirstTaskTime("slow-host", 200*time.Millisecond)
-		assert.Equal(t, 200*time.Millisecond, orch.hostFirstTaskTime["slow-host"])
-		assert.Equal(t, 100*time.Millisecond, orch.fastestFirstTask)
-
-		// Record even faster host - fastest should update
-		orch.recordFirstTaskTime("faster-host", 50*time.Millisecond)
-		assert.Equal(t, 50*time.Millisecond, orch.hostFirstTaskTime["faster-host"])
-		assert.Equal(t, 50*time.Millisecond, orch.fastestFirstTask)
-	})
-
-	t.Run("ignores duplicate recordings for same host", func(t *testing.T) {
-		orch := &Orchestrator{
-			hostFirstTaskTime: make(map[string]time.Duration),
-		}
-
-		// Record first time
-		orch.recordFirstTaskTime("host1", 100*time.Millisecond)
-		assert.Equal(t, 100*time.Millisecond, orch.hostFirstTaskTime["host1"])
-
-		// Try to record again with different value - should be ignored
-		orch.recordFirstTaskTime("host1", 50*time.Millisecond)
-		assert.Equal(t, 100*time.Millisecond, orch.hostFirstTaskTime["host1"])
-	})
-
-	t.Run("handles zero duration", func(t *testing.T) {
-		orch := &Orchestrator{
-			hostFirstTaskTime: make(map[string]time.Duration),
-		}
-
-		// Record zero duration (edge case)
-		orch.recordFirstTaskTime("host1", 0)
-		assert.Equal(t, time.Duration(0), orch.hostFirstTaskTime["host1"])
-		assert.Equal(t, time.Duration(0), orch.fastestFirstTask)
-	})
-}
-
-func TestOrchestrator_GetSlowHostDelay(t *testing.T) {
-	tests := []struct {
-		name             string
-		hostTime         time.Duration
-		fastestTime      time.Duration
-		hostExists       bool
-		expectedDelayMin time.Duration
-		expectedDelayMax time.Duration
-	}{
-		{
-			name:             "no data for host - no delay",
-			hostTime:         0,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       false,
-			expectedDelayMin: 0,
-			expectedDelayMax: 0,
-		},
-		{
-			name:             "no fastest time recorded - no delay",
-			hostTime:         100 * time.Millisecond,
-			fastestTime:      0,
-			hostExists:       true,
-			expectedDelayMin: 0,
-			expectedDelayMax: 0,
-		},
-		{
-			name:             "host within 10% of fastest - no delay",
-			hostTime:         105 * time.Millisecond,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       true,
-			expectedDelayMin: 0,
-			expectedDelayMax: 0,
-		},
-		{
-			name:             "host exactly at 10% threshold - no delay",
-			hostTime:         109 * time.Millisecond,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       true,
-			expectedDelayMin: 0,
-			expectedDelayMax: 0,
-		},
-		{
-			name:             "host 1.5x slower - 50% delay",
-			hostTime:         150 * time.Millisecond,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       true,
-			expectedDelayMin: 49 * time.Millisecond, // Allow small float rounding
-			expectedDelayMax: 51 * time.Millisecond,
-		},
-		{
-			name:             "host 2x slower - 100% delay (capped)",
-			hostTime:         200 * time.Millisecond,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       true,
-			expectedDelayMin: 99 * time.Millisecond,
-			expectedDelayMax: 101 * time.Millisecond,
-		},
-		{
-			name:             "host 3x slower - still 100% delay (capped)",
-			hostTime:         300 * time.Millisecond,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       true,
-			expectedDelayMin: 99 * time.Millisecond,
-			expectedDelayMax: 101 * time.Millisecond,
-		},
-		{
-			name:             "same speed as fastest - no delay",
-			hostTime:         100 * time.Millisecond,
-			fastestTime:      100 * time.Millisecond,
-			hostExists:       true,
-			expectedDelayMin: 0,
-			expectedDelayMax: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			orch := &Orchestrator{
-				hostFirstTaskTime: make(map[string]time.Duration),
-				fastestFirstTask:  tt.fastestTime,
-			}
-
-			if tt.hostExists {
-				orch.hostFirstTaskTime["test-host"] = tt.hostTime
-			}
-
-			delay := orch.getSlowHostDelay("test-host")
-
-			assert.GreaterOrEqual(t, delay, tt.expectedDelayMin,
-				"delay %v should be >= %v", delay, tt.expectedDelayMin)
-			assert.LessOrEqual(t, delay, tt.expectedDelayMax,
-				"delay %v should be <= %v", delay, tt.expectedDelayMax)
-		})
-	}
-}
-
-func TestOrchestrator_GetSlowHostDelay_UnknownHost(t *testing.T) {
-	orch := &Orchestrator{
-		hostFirstTaskTime: make(map[string]time.Duration),
-		fastestFirstTask:  100 * time.Millisecond,
-	}
-
-	// Record time for one host
-	orch.hostFirstTaskTime["known-host"] = 150 * time.Millisecond
-
-	// Unknown host should get no delay
-	delay := orch.getSlowHostDelay("unknown-host")
-	assert.Equal(t, time.Duration(0), delay)
-}
-
-func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
-	tests := []struct {
-		name              string
-		hostList          []string
-		markUnavailable   []string
-		checkHost         string
-		expectUnavailable bool
-		expectAllDown     bool
-	}{
-		{
-			name:              "no hosts marked unavailable",
-			hostList:          []string{"host1", "host2", "host3"},
-			markUnavailable:   []string{},
-			checkHost:         "host1",
-			expectUnavailable: false,
-			expectAllDown:     false,
-		},
-		{
-			name:              "one host marked unavailable",
-			hostList:          []string{"host1", "host2", "host3"},
-			markUnavailable:   []string{"host1"},
-			checkHost:         "host1",
-			expectUnavailable: true,
-			expectAllDown:     false,
-		},
-		{
-			name:              "check available host when one is down",
-			hostList:          []string{"host1", "host2", "host3"},
-			markUnavailable:   []string{"host1"},
-			checkHost:         "host2",
-			expectUnavailable: false,
-			expectAllDown:     false,
-		},
-		{
-			name:              "all hosts marked unavailable",
-			hostList:          []string{"host1", "host2"},
-			markUnavailable:   []string{"host1", "host2"},
-			checkHost:         "host1",
-			expectUnavailable: true,
-			expectAllDown:     true,
-		},
-		{
-			name:              "single host marked unavailable",
-			hostList:          []string{"only-host"},
-			markUnavailable:   []string{"only-host"},
-			checkHost:         "only-host",
-			expectUnavailable: true,
-			expectAllDown:     true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			orch := &Orchestrator{
-				hostList:         tt.hostList,
-				unavailableHosts: make(map[string]bool),
-			}
-
-			// Mark hosts as unavailable
-			for _, host := range tt.markUnavailable {
-				orch.markHostUnavailable(host)
-			}
-
-			// Check individual host
-			assert.Equal(t, tt.expectUnavailable, orch.isHostUnavailable(tt.checkHost),
-				"isHostUnavailable(%s)", tt.checkHost)
-
-			// Check if all hosts are down
-			assert.Equal(t, tt.expectAllDown, orch.allHostsUnavailable(),
-				"allHostsUnavailable()")
-		})
-	}
-}
-
 // TestOrchestrator_RemotePath_CompletesWithoutDeadlock is a regression test for
-// issue #177: the orchestrator would deadlock when all tasks completed because
-// the dispatcher blocked on requeueChan while workers blocked on taskQueue.
-// The fix added an allDone signal channel that breaks this circular dependency.
-//
-// Uses unreachable hosts to exercise the full remote code path (dispatcher,
-// workers, requeue channel, result channel, allDone signal) without needing SSH.
+// issue #177: the run hung once all tasks had completed. Unreachable hosts
+// exercise the workers and the schedule without needing SSH.
 func TestOrchestrator_RemotePath_CompletesWithoutDeadlock(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -875,34 +516,4 @@ func TestOrchestrator_RemotePath_CompletesWithoutDeadlock(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestOrchestrator_UnavailableHostConcurrency(t *testing.T) {
-	orch := &Orchestrator{
-		hostList:         []string{"host1", "host2", "host3", "host4", "host5"},
-		unavailableHosts: make(map[string]bool),
-	}
-
-	// Concurrent marking and checking of hosts
-	var wg sync.WaitGroup
-	for i := 0; i < 100; i++ {
-		wg.Add(2)
-		hostName := orch.hostList[i%len(orch.hostList)]
-
-		// Goroutine to mark host unavailable
-		go func(h string) {
-			defer wg.Done()
-			orch.markHostUnavailable(h)
-		}(hostName)
-
-		// Goroutine to check host availability
-		go func(h string) {
-			defer wg.Done()
-			_ = orch.isHostUnavailable(h)
-			_ = orch.allHostsUnavailable()
-		}(hostName)
-	}
-
-	wg.Wait()
-	// No panics = success
 }

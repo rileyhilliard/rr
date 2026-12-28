@@ -69,7 +69,15 @@ type GlobalDefaults struct {
 	// task args to their remote equivalents before execution. Unset means
 	// enabled; set to false to pass paths through untouched.
 	RewritePaths *bool `yaml:"rewrite_paths,omitempty" mapstructure:"rewrite_paths"`
+
+	// PruneIdleDays is how many days a synced directory may go without a sync
+	// before a later sync from this machine to the same host removes it. Unset
+	// means DefaultPruneIdleDays; 0 keeps them forever.
+	PruneIdleDays *int `yaml:"prune_idle_days,omitempty" mapstructure:"prune_idle_days"`
 }
+
+// DefaultPruneIdleDays is GlobalDefaults.PruneIdleDays when it isn't set.
+const DefaultPruneIdleDays = 14
 
 // ProjectDefaults contains default settings applied to all tasks in a project.
 // These are merged with host-level and task-level settings.
@@ -204,16 +212,35 @@ type SyncConfig struct {
 	// set false to share the main checkout's remote directory.
 	WorktreeIsolation *bool `yaml:"worktree_isolation,omitempty" mapstructure:"worktree_isolation"`
 
-	// PruneWorktrees removes remote "<repo>@<worktree>" directories after a
-	// sync when the worktree no longer exists locally. Defaults to true; set
-	// false to keep every per-worktree remote copy until `rr prune` is run.
+	// PruneWorktrees lets a sync remove synced directories nothing needs any
+	// more from the host it just used: "<repo>@<worktree>" directories whose
+	// worktree is gone, and directories synced from this machine whose source
+	// is gone or that sat idle (see GlobalDefaults.PruneIdleDays). Defaults to
+	// true. With false, this project's syncs remove nothing, and its own
+	// directories stay until `rr prune` is run and their worktree is gone.
 	PruneWorktrees *bool `yaml:"prune_worktrees,omitempty" mapstructure:"prune_worktrees"`
 }
 
-// PruneWorktreesEnabled reports whether post-sync pruning of stale
-// per-worktree remote directories is on (the default).
+// PruneWorktreesEnabled reports whether syncs may remove remote directories
+// nothing needs any more (the default).
 func (c SyncConfig) PruneWorktreesEnabled() bool {
 	return c.PruneWorktrees == nil || *c.PruneWorktrees
+}
+
+// ReadSyncConfig reads the sync section of another project's config file, with
+// the defaults filled in. Unlike Load it changes nothing in this process: Load
+// applies the file's worktree_isolation, which decides what ${PROJECT} means
+// for the run that's going on. A missing file is an fs.ErrNotExist error.
+func ReadSyncConfig(path string) (SyncConfig, error) {
+	raw, err := readConfigFile(path)
+	if err != nil {
+		return SyncConfig{}, fmt.Errorf("couldn't read %s: %w", path, err)
+	}
+	cfg, err := parseConfig(raw, path)
+	if err != nil {
+		return SyncConfig{}, err
+	}
+	return cfg.Sync, nil
 }
 
 // LockConfig controls the distributed lock behavior to prevent concurrent executions.
@@ -265,17 +292,16 @@ type TaskConfig struct {
 	// When set, this task becomes a parallel orchestrator and Run/Steps are ignored.
 	Parallel []string `yaml:"parallel" mapstructure:"parallel"`
 
-	// Setup is a command that runs once per host before any subtasks execute on that host.
-	// Only applies to parallel tasks. Useful for dependency installation, database migrations,
-	// or other one-time setup that shouldn't be repeated for each subtask.
-	// Setup failure aborts all subtasks on that host.
+	// Setup is a command that runs before the task's own, once per host however many
+	// subtasks or shards the task has there. Useful for dependency installation, database
+	// migrations, or other one-time setup. When it fails, nothing of the task runs on that host.
 	Setup string `yaml:"setup,omitempty" mapstructure:"setup"`
 
 	// FailFast stops parallel/dependency execution on first failure when true.
 	FailFast bool `yaml:"fail_fast" mapstructure:"fail_fast"`
 
 	// MaxParallel limits concurrent task execution. 0 means unlimited.
-	// Only applies when Parallel is set.
+	// Only applies when Parallel or Shards is set.
 	MaxParallel int `yaml:"max_parallel" mapstructure:"max_parallel"`
 
 	// Timeout is the maximum duration for this task (e.g., "10m", "1h"),
@@ -298,6 +324,18 @@ type TaskConfig struct {
 	// Simple: pull: [coverage.xml, htmlcov/]
 	// With destinations: pull: [{src: dist/*.whl, dest: ./artifacts/}]
 	Pull []PullItem `yaml:"pull,omitempty" mapstructure:"pull"`
+
+	// Shards splits a run of the whole task into this many commands and
+	// spreads them over the hosts (see ShardRun). A run with args is one
+	// command on one host. FailFast and MaxParallel apply to the shards.
+	Shards int `yaml:"shards,omitempty" mapstructure:"shards"`
+
+	// Replaces lists the local commands this task stands in for. 'rr hook'
+	// stops a coding agent from running one of them on this machine and names
+	// the task to run instead.
+	// Simple: replaces: ["vitest run", "npm test"]
+	// In one directory: replaces: [{command: vitest, in: apps/web}]
+	Replaces []ReplacedCommand `yaml:"replaces,omitempty" mapstructure:"replaces"`
 
 	// ForwardArgs appends extra CLI arguments to each subtask's run command.
 	// Only valid for parallel tasks where all subtasks use a single run command (not steps).

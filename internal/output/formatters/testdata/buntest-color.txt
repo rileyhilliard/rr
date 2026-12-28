@@ -1,0 +1,57 @@
+[0m[1mbun test [0m[2mv1.4.2 (744846f84)[0m
+[0m
+test/ok.test.ts:
+[0m[32m✓[0m[0m[1m works[0m [0m[2m[0.03ms[0m[2m][0m
+[0m
+test/cart.test.ts:
+[0m[32m✓[0m[0m[1m adds an item[0m
+ [0m[1m5 |[0m })[0m[2m;[0m
+ [0m[1m6 |[0m 
+ [0m[1m7 |[0m describe([0m[32m'checkout'[0m, () => {
+ [0m[1m8 |[0m   describe([0m[32m'totals'[0m, () => {
+ [0m[1m9 |[0m     test([0m[32m'applies the discount'[0m, () => {
+[0m[1m10 |[0m       expect({ total: [0m[33m90[0m })[0m[3m[1m.toEqual[0m({ total: [0m[33m80[0m })[0m[2m;[0m
+                                 [31m[1m^[0m
+[0m[31merror[0m[2m:[0m [1m[2mexpect([0m[31mreceived[0m[2m).[0mtoEqual[2m([0m[32mexpected[0m[2m)[0m
+
+  [0m[2m{[0m
+[32m- [0m[32m  "total": [0m[32m8[0m[32m0,[0m
+[31m+ [0m[31m  "total": [0m[31m9[0m[31m0,[0m
+  [0m[2m}[0m
+
+[32m- Expected  - 1[0m
+[31m+ Received  + 1[0m
+[0m
+[0m      [2mat [0m[0m[2m<anonymous>[0m[2m ([0m[0m[36m[2m/home/dev/shop/[0m[36mtest/cart.test.ts[0m[2m:[0m[33m10[0m[2m:[33m29[0m[2m)[0m
+[0m[31m✗[0m [0mcheckout[2m > [0mtotals[2m >[0m[1m applies the discount[0m [0m[2m[0.22ms[0m[2m][0m
+[0m[33m»[2m [0m[2mcheckout[2m >[0m[2m charges a card[0m
+[0m[35m✎[0m [0m[2mcheckout[2m >[0m[2m refunds[0m
+[0m[1m11 |[0m     })[0m[2m;[0m
+[0m[1m12 |[0m   })[0m[2m;[0m
+[0m[1m13 |[0m   test[0m[3m[1m.skip[0m([0m[32m'charges a card'[0m, () => {})[0m[2m;[0m
+[0m[1m14 |[0m   test[0m[3m[1m.todo[0m([0m[32m'refunds'[0m)[0m[2m;[0m
+[0m[1m15 |[0m   test([0m[32m'throws'[0m, () => {
+[0m[1m16 |[0m     [0m[35mthrow[0m [0m[35mnew[0m [0m[1mError[0m([0m[32m'server said no\n  status: 500'[0m)[0m[2m;[0m
+                                                        [31m[1m^[0m
+[0m[31merror[0m[2m:[0m [1mserver said no
+  status: 500[0m
+[0m      [2mat [0m[0m[2m<anonymous>[0m[2m ([0m[0m[36m[2m/home/dev/shop/[0m[36mtest/cart.test.ts[0m[2m:[0m[33m16[0m[2m:[33m52[0m[2m)[0m
+[0m[31m✗[0m [0mcheckout[2m >[0m[1m throws[0m [0m[2m[0.04ms[0m[2m][0m
+[0m[31m✗[0m [0mcheckout[2m >[0m[1m times out[0m [0m[2m[[1m50.01ms[0m[2m][0m
+  [2m^[0m [31mthis test timed out after 50ms.[0m
+[0m
+test/load.test.ts:
+[0m
+[1m[2m#[0m [31m[1mUnhandled error[0m[2m between tests[0m
+[2m-------------------------------[0m
+[31merror[0m[2m: [0m[1mCannot find module './missing' from '/home/dev/shop/test/load.test.ts'[0m
+[0m[2m-------------------------------[0m
+
+
+[0m[32m 2 pass[0m
+ [0m[33m1 skip[0m
+ [0m[35m1 todo[0m
+[0m[31m 4 fail[0m
+ [0m[31m1 error[0m
+ 3 expect() calls
+Ran 8 tests across 3 files. [0m[2m[[1m60.00ms[0m[2m][0m

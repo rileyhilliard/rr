@@ -174,7 +174,7 @@ Setup commands run after the `cd` into the remote project dir, so relative paths
 | `flags` | `[]` | Extra rsync flags (e.g. `--compress`) |
 | `invalidations` | JS and Python lockfiles | Delete a preserved remote dir (e.g. `node_modules/`) when its lockfile changes locally |
 | `worktree_isolation` | `true` | Give each linked git worktree its own remote dir (`<repo>@<worktree>`) |
-| `prune_worktrees` | `true` | After a sync, remove remote dirs for worktrees that no longer exist locally |
+| `prune_worktrees` | `true` | After a sync, remove remote dirs nothing needs any more: deleted worktrees, deleted checkouts, and ones not used for `defaults.prune_idle_days` (global config, 14 by default, `0` keeps them). See `rr prune` in [commands.md](commands.md) |
 
 Default excludes: `.git`, `.venv`, `node_modules` (bare patterns, so they match files and symlinks too), `__pycache__/`, `*.pyc`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/`, `.DS_Store`, `*.log`, `.claude/`, `.cursor/`, `.aider/`, `.copilot/`.
 
@@ -200,7 +200,7 @@ rr uses `--config`, else `.rr.yaml` in the current directory, else the nearest o
 
 rr reports config it accepts but ignores, once per invocation, as a `config` phase event with `status: warn` (a styled warning with `--pretty`). That covers unknown keys (usually typos), the removed `output:` section, the removed `defaults.host` global key, `pull:` on a parallel task, and `output:` on a non-parallel task. The config still loads; remove what the warning names.
 
-Task names can't shadow built-in commands. `run`, `exec`, `sync`, `pull`, `logs`, `provision`, `prune`, `doctor`, and the rest are reserved; a task with a reserved name fails validation with `CONFIG_INVALID` and a suggestion to rename it.
+Task names can't shadow built-in commands. `run`, `exec`, `sync`, `pull`, `logs`, `provision`, `prune`, `ps`, `locks`, `hook`, `doctor`, and the rest are reserved; a task with a reserved name fails validation with `CONFIG_INVALID` and a suggestion to rename it.
 
 ## Variable Expansion
 

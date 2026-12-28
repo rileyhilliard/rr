@@ -2,222 +2,289 @@ package sync
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// pruneTestConn builds a connection whose remote dir is /root/rr/myapp@current
-// and whose `ls` of the siblings returns the given names.
-func pruneTestConn(t *testing.T, siblings string) (*host.Connection, *sshtesting.MockClient) {
+// pruneHostFixture is a host with this project's directory on it, and a local
+// git repository without linked worktrees to prune from.
+type pruneHostFixture struct {
+	conn     *host.Connection
+	parent   string // the host directory all the synced ones are in
+	localDir string
+}
+
+func newPruneHost(t *testing.T) pruneHostFixture {
 	t.Helper()
-	mock := sshtesting.NewMockClient("test-host")
-	mock.SetCommandResponse(`^cd .* && ls -1d `, sshtesting.CommandResponse{Stdout: []byte(siblings)})
-	for _, d := range []string{"myapp", "myapp@current", "myapp@gone", "myapp@live", "myapp@other-machine", "otherrepo@x"} {
-		require.NoError(t, mock.GetFS().MkdirAll("/root/rr/"+d))
+	localDir := t.TempDir()
+	out, err := exec.Command("git", "-C", localDir, "init", "-q").CombinedOutput()
+	require.NoError(t, err, string(out))
+	conn := shellHostConn(t, "sh", config.ProjectName())
+	return pruneHostFixture{conn: conn, parent: filepath.Dir(conn.Host.Dir), localDir: localDir}
+}
+
+// goneWorktree adds a directory for a worktree that doesn't exist, and returns
+// its name.
+func (f pruneHostFixture) goneWorktree(t *testing.T, worktree string) string {
+	t.Helper()
+	name := config.ProjectBaseName() + "@" + worktree
+	require.NoError(t, os.Mkdir(filepath.Join(f.parent, name), 0o755))
+	return name
+}
+
+func (f pruneHostFixture) prune(t *testing.T, opts PruneOptions) (pruned, reported []PrunedDir, err error) {
+	t.Helper()
+	opts.Pruned = func(p PrunedDir) { reported = append(reported, p) }
+	pruned, err = Prune(f.conn, f.localDir, opts)
+	return pruned, reported, err
+}
+
+func writeMarkerFile(t *testing.T, dir string, marker SourceMarker) {
+	t.Helper()
+	data, err := json.Marshal(marker)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, sourceMarkerFile), data, 0o644))
+}
+
+func TestPrune_RemovesAndReports(t *testing.T) {
+	f := newPruneHost(t)
+	first, second := f.goneWorktree(t, "gone-1"), f.goneWorktree(t, "gone-2")
+	require.NoError(t, os.Mkdir(filepath.Join(f.parent, "unrelated"), 0o755))
+	want := []PrunedDir{
+		{Dir: f.parent + "/" + first, Reason: PruneWorktreeGone},
+		{Dir: f.parent + "/" + second, Reason: PruneWorktreeGone},
 	}
-	conn := &host.Connection{
-		Name:   "test-host",
-		Alias:  "test-host",
-		Client: mock,
-		Host:   config.Host{Dir: "/root/rr/myapp@current"},
+	before := dirNames(t, f.parent)
+
+	pruned, reported, err := f.prune(t, PruneOptions{DryRun: true})
+	require.NoError(t, err)
+	assert.Equal(t, want, pruned)
+	assert.Equal(t, want, reported)
+	assert.Equal(t, before, dirNames(t, f.parent), "a dry run changes nothing")
+
+	pruned, reported, err = f.prune(t, PruneOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, want, pruned)
+	assert.Equal(t, want, reported)
+	assert.ElementsMatch(t, []string{trashName(), config.ProjectName(), "unrelated"}, dirNames(t, f.parent))
+	waitForEmptyTrash(t, f.parent)
+}
+
+func TestPrune_OneFailureDoesNotStopTheRest(t *testing.T) {
+	f := newPruneHost(t)
+	// Too long a name to fit the trash entry's suffix, so the move fails.
+	stuck := f.goneWorktree(t, "a"+fmt.Sprintf("%0240d", 0))
+	removed := f.goneWorktree(t, "b")
+	want := []PrunedDir{{Dir: f.parent + "/" + removed, Reason: PruneWorktreeGone}}
+
+	pruned, reported, err := f.prune(t, PruneOptions{})
+	require.Error(t, err)
+	assert.True(t, errors.IsCode(err, errors.ErrSync))
+	assert.Contains(t, err.Error(), "Couldn't remove "+f.parent+"/"+stuck)
+	assert.Equal(t, want, pruned)
+	assert.Equal(t, want, reported, "a directory that's still there isn't reported")
+	assert.DirExists(t, filepath.Join(f.parent, stuck))
+	waitForEmptyTrash(t, f.parent)
+}
+
+// A background delete can be cut short by a reboot. The next pass finishes the
+// job even when it finds nothing else to remove, and says so once an entry has
+// been there for over a day.
+func TestPrune_FinishesEarlierRemovals(t *testing.T) {
+	f := newPruneHost(t)
+	trash := filepath.Join(f.parent, trashName())
+	fresh := fmt.Sprintf("app-%d.1", time.Now().Add(-time.Hour).Unix())
+	makeTree(t, filepath.Join(trash, fresh))
+
+	pruned, _, err := f.prune(t, PruneOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, pruned)
+	waitForEmptyTrash(t, f.parent)
+
+	overdue := fmt.Sprintf("old app-%d.1", time.Now().Add(-25*time.Hour).Unix())
+	makeTree(t, filepath.Join(trash, overdue))
+	pruned, _, err = f.prune(t, PruneOptions{})
+	assert.Empty(t, pruned)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), overdue)
+	waitForEmptyTrash(t, f.parent)
+}
+
+func TestPrune_SkipsHostsItCannotJudge(t *testing.T) {
+	project := config.ProjectName()
+	inPlace := newPruneHost(t).conn
+	inPlace.Host.Local = true
+	tests := map[string]*host.Connection{
+		"no connection":      nil,
+		"local execution":    {IsLocal: true},
+		"a local host":       inPlace,
+		"a fixed host dir":   {Client: sshtesting.NewMockClient("h"), Host: config.Host{Dir: "/srv/fixed-name"}},
+		"the root as parent": {Client: sshtesting.NewMockClient("h"), Host: config.Host{Dir: "/" + project}},
+		"a bare name":        {Client: sshtesting.NewMockClient("h"), Host: config.Host{Dir: project}},
 	}
-	return conn, mock
-}
-
-func writeMarker(t *testing.T, mock *sshtesting.MockClient, dir, hostname string) {
-	t.Helper()
-	writeMarkerFrom(t, mock, dir, SourceMarker{SourcePath: "/x", Hostname: hostname})
-}
-
-func writeMarkerFrom(t *testing.T, mock *sshtesting.MockClient, dir string, m SourceMarker) {
-	t.Helper()
-	data, err := json.Marshal(m)
-	require.NoError(t, err)
-	require.NoError(t, mock.GetFS().WriteFile(dir+"/"+sourceMarkerFile, data))
-}
-
-// myLaptop is the machine running rr in these tests.
-var myLaptop = machine{Hostname: "my-laptop", ID: "id-mine"}
-
-func TestStaleWorktreeDirs(t *testing.T) {
-	siblings := "myapp@current\nmyapp@gone\nmyapp@live\nmyapp@other-machine\nmyapp@weird$name\n"
-
-	t.Run("only dirs for missing worktrees, never the current one", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, siblings)
-		writeMarker(t, mock, "/root/rr/myapp@other-machine", "someone-elses-laptop")
-		live := map[string]bool{"live": true, "current": true}
-
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", live, myLaptop)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"/root/rr/myapp@gone"}, stale)
-	})
-
-	t.Run("main checkout prunes its worktree siblings too", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, siblings)
-		conn.Host.Dir = "/root/rr/myapp"
-		writeMarker(t, mock, "/root/rr/myapp@other-machine", "someone-elses-laptop")
-		live := map[string]bool{"myapp": true, "live": true}
-
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp", "myapp", live, myLaptop)
-		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{"/root/rr/myapp@current", "/root/rr/myapp@gone"}, stale)
-	})
-
-	t.Run("dirs with no marker count as ours", func(t *testing.T) {
-		conn, _ := pruneTestConn(t, "myapp@gone\n")
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", map[string]bool{}, myLaptop)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"/root/rr/myapp@gone"}, stale)
-	})
-
-	t.Run("a marker from this machine does not protect a dir", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "myapp@gone\n")
-		writeMarker(t, mock, "/root/rr/myapp@gone", "my-laptop")
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", map[string]bool{}, myLaptop)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"/root/rr/myapp@gone"}, stale)
-	})
-
-	// macOS renames the machine by network (MacBookAir-5625.lan, then
-	// macbookair.lan); the machine ID doesn't change.
-	t.Run("a marker from this machine under an old hostname does not protect a dir", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "myapp@gone\n")
-		writeMarkerFrom(t, mock, "/root/rr/myapp@gone", SourceMarker{Hostname: "MacBookAir-5625.lan", MachineID: "id-mine"})
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", map[string]bool{}, myLaptop)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"/root/rr/myapp@gone"}, stale)
-	})
-
-	t.Run("another machine with the same hostname keeps its dir", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "myapp@gone\n")
-		writeMarkerFrom(t, mock, "/root/rr/myapp@gone", SourceMarker{Hostname: "my-laptop", MachineID: "id-theirs"})
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", map[string]bool{}, myLaptop)
-		require.NoError(t, err)
-		assert.Empty(t, stale)
-	})
-
-	// A container with no /etc/machine-id has no ID to compare, so the
-	// hostname decides.
-	t.Run("with no local machine ID, the hostname decides", func(t *testing.T) {
-		noID := machine{Hostname: "my-laptop"}
-		conn, mock := pruneTestConn(t, "myapp@mine\nmyapp@theirs\n")
-		writeMarkerFrom(t, mock, "/root/rr/myapp@mine", SourceMarker{Hostname: "my-laptop", MachineID: "id-mine"})
-		writeMarkerFrom(t, mock, "/root/rr/myapp@theirs", SourceMarker{Hostname: "their-laptop", MachineID: "id-mine"})
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", map[string]bool{}, noID)
-		require.NoError(t, err)
-		assert.Equal(t, []string{"/root/rr/myapp@mine"}, stale)
-	})
-
-	t.Run("nothing listed means nothing stale", func(t *testing.T) {
-		conn, _ := pruneTestConn(t, "")
-		stale, err := staleWorktreeDirs(conn, "/root/rr/myapp@current", "myapp", map[string]bool{}, myLaptop)
-		require.NoError(t, err)
-		assert.Empty(t, stale)
-	})
-
-	t.Run("refuses to work at the filesystem root", func(t *testing.T) {
-		conn, _ := pruneTestConn(t, "myapp@gone\n")
-		stale, err := staleWorktreeDirs(conn, "/myapp@current", "myapp", map[string]bool{}, myLaptop)
-		require.NoError(t, err)
-		assert.Empty(t, stale)
-	})
-}
-
-func TestRemoveRemoteDir(t *testing.T) {
-	t.Run("removes the named dir and nothing else", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "")
-		require.NoError(t, removeRemoteDir(conn, "/root/rr/myapp@gone"))
-		assert.False(t, mock.GetFS().Exists("/root/rr/myapp@gone"))
-		assert.True(t, mock.GetFS().Exists("/root/rr/myapp@live"))
-	})
-
-	t.Run("refuses paths that are not worktree dirs", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "")
-		err := removeRemoteDir(conn, "/root/rr/myapp")
-		require.Error(t, err)
-		assert.True(t, mock.GetFS().Exists("/root/rr/myapp"))
-
-		err = removeRemoteDir(conn, "/x@y")
-		require.Error(t, err)
-	})
-}
-
-func TestPruneDirs(t *testing.T) {
-	stale := []string{"/root/rr/myapp@gone", "/root/rr/myapp@live"}
-
-	t.Run("removes and reports each dir", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "")
-		var reported []string
-		done, err := pruneDirs(conn, stale, PruneOptions{
-			Pruned: func(dir string) { reported = append(reported, dir) },
+	for name, conn := range tests {
+		t.Run(name, func(t *testing.T) {
+			if conn != nil && conn.Client != nil {
+				if mock, ok := conn.Client.(*sshtesting.MockClient); ok {
+					// Any command at all would come back as this error.
+					mock.SetCommandResponse(`.*`, sshtesting.CommandResponse{Error: errors.New(errors.ErrSSH, "asked the host", "")})
+				}
+			}
+			pruned, err := Prune(conn, t.TempDir(), PruneOptions{Requested: true, IdleAfter: time.Hour})
+			require.NoError(t, err)
+			assert.Nil(t, pruned)
 		})
+	}
+}
+
+func TestPrune_HostThatCannotBeListedIsAnError(t *testing.T) {
+	f := newPruneHost(t)
+	mock := sshtesting.NewMockClient("h")
+	f.conn.Client = mock
+	for name, response := range map[string]sshtesting.CommandResponse{
+		"connection lost": {Error: errors.New(errors.ErrSSH, "connection lost", "")},
+		"command failed":  {ExitCode: 1, Stderr: []byte("Permission denied")},
+		"cut off":         {Stdout: []byte("\x00app\x00marked\x00{")},
+		"no output":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock.SetCommandResponse(`.*`, response)
+			pruned, _, err := f.prune(t, PruneOptions{})
+			assert.True(t, errors.IsCode(err, errors.ErrSync), "got %v", err)
+			assert.Empty(t, pruned)
+		})
+	}
+}
+
+func TestSplitRemoteDir(t *testing.T) {
+	for dir, want := range map[string][2]string{
+		"~/rr/app":         {"~/rr", "app"},
+		"~/rr/app//":       {"~/rr", "app"},
+		"~/app":            {"~", "app"},
+		"/app":             {"", "app"},
+		"app":              {"", "app"},
+		"~/../shared/app":  {"~/../shared", "app"},
+		"/srv/my dir/app/": {"/srv/my dir", "app"},
+	} {
+		parent, name := splitRemoteDir(dir)
+		assert.Equal(t, want, [2]string{parent, name}, dir)
+	}
+}
+
+func TestListRemoteDirs(t *testing.T) {
+	forEachLoginShell(t, func(t *testing.T, shell string) {
+		conn := shellHostConn(t, shell, "plain")
+		parent := filepath.Dir(conn.Host.Dir)
+		marker := SourceMarker{SourcePath: "/code/it's a \"path\"", MachineID: "id", SyncedAt: testNow, AutoPrune: &allowed}
+		oddName := "it's\nodd"
+		for _, name := range []string{"with marker", oddName, "broken", "nul", ".hidden"} {
+			require.NoError(t, os.Mkdir(filepath.Join(parent, name), 0o755))
+		}
+		writeMarkerFile(t, filepath.Join(parent, "with marker"), marker)
+		writeMarkerFile(t, filepath.Join(parent, oddName), marker)
+		writeMarkerFile(t, filepath.Join(parent, ".hidden"), marker)
+		require.NoError(t, os.WriteFile(filepath.Join(parent, "broken", sourceMarkerFile), nil, 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(parent, "nul", sourceMarkerFile), []byte("\x00app\x00unmarked\x00"), 0o644))
+		locked := filepath.Join(parent, "locked")
+		require.NoError(t, os.Mkdir(locked, 0o700))
+		writeMarkerFile(t, locked, marker)
+		require.NoError(t, os.Chmod(locked, 0))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		require.NoError(t, os.WriteFile(filepath.Join(parent, "a file"), nil, 0o644))
+		require.NoError(t, os.Symlink(filepath.Join(parent, "with marker"), filepath.Join(parent, "a link")))
+		trashed := fmt.Sprintf("old app-%d.9", time.Now().Add(-2*time.Hour).Unix())
+		require.NoError(t, os.MkdirAll(filepath.Join(parent, trashName(), trashed), 0o755))
+
+		lockedDir := syncedDir{name: "locked", markerBroken: true}
+		if os.Geteuid() == 0 { // root gets in anyway
+			lockedDir = syncedDir{name: "locked", marker: &marker}
+		}
+
+		dirs, trash, err := listRemoteDirs(conn, parent)
 		require.NoError(t, err)
-		assert.Equal(t, stale, done)
-		assert.Equal(t, stale, reported)
-		assert.False(t, mock.GetFS().Exists("/root/rr/myapp@gone"))
+		assert.ElementsMatch(t, []syncedDir{
+			{name: "plain"},
+			{name: "with marker", marker: &marker},
+			{name: oddName, marker: &marker},
+			{name: "broken", markerBroken: true},
+			{name: "nul", markerBroken: true},
+			lockedDir,
+		}, dirs)
+		require.Len(t, trash, 1)
+		assert.Equal(t, trashName()+"/"+trashed, trash[0].path)
+		assert.InDelta(t, 2*time.Hour, trash[0].age, float64(time.Minute))
 	})
 
-	t.Run("a dir that could not be removed is not reported", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "")
-		mock.SetCommandResponse(`^rm -rf `, sshtesting.CommandResponse{
-			Stderr:   []byte("Permission denied"),
-			ExitCode: 1,
-		})
-		var reported []string
-		done, err := pruneDirs(conn, stale, PruneOptions{
-			Pruned: func(dir string) { reported = append(reported, dir) },
-		})
-		require.Error(t, err)
-		assert.Empty(t, done)
-		assert.Empty(t, reported)
-		assert.True(t, mock.GetFS().Exists("/root/rr/myapp@gone"))
-	})
-
-	t.Run("dry run reports without removing", func(t *testing.T) {
-		conn, mock := pruneTestConn(t, "")
-		var reported []string
-		done, err := pruneDirs(conn, stale, PruneOptions{
-			DryRun: true,
-			Pruned: func(dir string) { reported = append(reported, dir) },
-		})
+	t.Run("an empty parent", func(t *testing.T) {
+		conn := shellHostConn(t, "sh", "app")
+		dirs, trash, err := listRemoteDirs(conn, conn.Host.Dir)
 		require.NoError(t, err)
-		assert.Equal(t, stale, done)
-		assert.Equal(t, stale, reported)
-		assert.True(t, mock.GetFS().Exists("/root/rr/myapp@gone"))
+		assert.Empty(t, dirs)
+		assert.Empty(t, trash)
+	})
+
+	t.Run("a parent that doesn't exist yet", func(t *testing.T) {
+		dirs, trash, err := listRemoteDirs(shellHostConn(t, "sh", "app"), "~/not/there")
+		require.NoError(t, err)
+		assert.Empty(t, dirs)
+		assert.Empty(t, trash)
+	})
+
+	t.Run("a login shell that prints a banner", func(t *testing.T) {
+		dirs, _, err := parseListing("Welcome!\n\x00app\x00unmarked\x00\x00")
+		require.NoError(t, err)
+		assert.Equal(t, []syncedDir{{name: "app"}}, dirs)
 	})
 }
 
-func TestPruneStaleWorktrees_SkipsLocalAndNil(t *testing.T) {
-	got, err := PruneStaleWorktrees(nil, t.TempDir(), PruneOptions{})
-	require.NoError(t, err)
-	assert.Nil(t, got)
+func TestDiskTree(t *testing.T) {
+	disk := diskTree{}
 
-	got, err = PruneStaleWorktrees(&host.Connection{IsLocal: true}, t.TempDir(), PruneOptions{})
-	require.NoError(t, err)
-	assert.Nil(t, got)
-}
+	t.Run("only a missing path is missing", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "file")
+		require.NoError(t, os.WriteFile(file, nil, 0o644))
+		dangling := filepath.Join(dir, "dangling")
+		require.NoError(t, os.Symlink(filepath.Join(dir, "nowhere"), dangling))
 
-func TestPruneStaleWorktrees_SkipsWhenDirIsNotProject(t *testing.T) {
-	// Host dir ends in a fixed component, not ${PROJECT}: the sibling layout
-	// assumption does not hold, so nothing is listed or removed.
-	mock := sshtesting.NewMockClient("test-host")
-	mock.SetCommandResponse(`^cd `, sshtesting.CommandResponse{Stdout: []byte("myapp@gone\n")})
-	conn := &host.Connection{Name: "h", Alias: "h", Client: mock, Host: config.Host{Dir: "/root/rr/fixed-name/src"}}
+		for path, want := range map[string]bool{dir: true, dangling: true, filepath.Join(dir, "no"): false} {
+			exists, err := disk.exists(path)
+			require.NoError(t, err)
+			assert.Equal(t, want, exists, path)
+		}
+		_, err := disk.exists(filepath.Join(file, "below-a-file"))
+		assert.Error(t, err)
+		_, err = disk.resolve(dangling)
+		assert.Error(t, err)
+	})
 
-	got, err := PruneStaleWorktrees(conn, t.TempDir(), PruneOptions{})
-	require.NoError(t, err)
-	assert.Nil(t, got)
-}
-
-func TestPruneStaleWorktrees_SkipsLocalHost(t *testing.T) {
-	mock := sshtesting.NewMockClient("dev")
-	conn := &host.Connection{Name: "dev", Client: mock, Host: config.Host{Local: true, Dir: "/work/" + config.ProjectName()}}
-	got, err := PruneStaleWorktrees(conn, t.TempDir(), PruneOptions{})
-	require.NoError(t, err)
-	assert.Nil(t, got)
+	t.Run("reads the project's choice", func(t *testing.T) {
+		for content, want := range map[string]bool{
+			"version: 1\n": true,
+			"":             true,
+			"version: 1\nsync:\n  prune_worktrees: true\n":  true,
+			"version: 1\nsync:\n  prune_worktrees: false\n": false,
+			"sync: [not, a, mapping]\n":                     false,
+			"sync:\n\tprune_worktrees: true\n":              false,
+		} {
+			source := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(source, config.ConfigFileName), []byte(content), 0o644))
+			assert.Equal(t, want, disk.allowsPrune(source), content)
+		}
+		assert.True(t, disk.allowsPrune(t.TempDir()), "no config file, so the default")
+		unreadable := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(unreadable, config.ConfigFileName), 0o755))
+		assert.False(t, disk.allowsPrune(unreadable))
+	})
 }

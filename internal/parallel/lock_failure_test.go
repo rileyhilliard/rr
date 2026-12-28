@@ -88,7 +88,7 @@ func TestOrchestrator_HostThatCannotLockHandsItsWorkOver(t *testing.T) {
 
 	var mu sync.Mutex
 	var requeued []error
-	result := runTasks(t, subtasks(20), hosts, resolved, Config{OnRequeue: func(_, _ string, cause error) {
+	result := runTasks(t, subtasks(20), hosts, resolved, Config{OnRequeue: func(_, _ string, _ RequeueReason, cause error) {
 		mu.Lock()
 		defer mu.Unlock()
 		requeued = append(requeued, cause)
@@ -185,7 +185,7 @@ func TestOrchestrator_CancelWhileLockFails(t *testing.T) {
 		_ = os.WriteFile(cancelled, nil, 0o644)
 	}()
 	var requeued []string
-	cfg := Config{OnRequeue: func(task, _ string, _ error) { requeued = append(requeued, task) }}
+	cfg := Config{OnRequeue: func(task, _ string, _ RequeueReason, _ error) { requeued = append(requeued, task) }}
 	result, err := NewOrchestrator(subtasks(1), hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
 
 	require.NoError(t, err)
@@ -201,36 +201,52 @@ func TestOrchestrator_CancelAfterRequeue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	cfg := Config{OnRequeue: func(string, string, error) { cancel() }}
+	cfg := Config{OnRequeue: func(string, string, RequeueReason, error) { cancel() }}
 	result, err := NewOrchestrator(subtasks(1), hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
 
 	require.NoError(t, err)
 	assertInterrupted(t, result, 1, "t0")
 }
 
-// With fail_fast, a failure on one host cancels the run while another host's
-// lock is failing, or while that host's subtask waits for its next host. The
-// subtask keeps its place in the result either way.
+// With fail_fast, a failure on one host can cancel the run just after another
+// host dropped out. The subtask reported as moving off that host keeps its
+// place in the result, though no host is left to take it. One that was only
+// ever queued is left out, as fail_fast does with any subtask it never started.
 func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
-	for _, when := range []string{"while the lock fails", "after the requeue"} {
-		t.Run(when, func(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		requeued bool
+	}{
+		{"after the requeue", true},
+		{"while the lock fails", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			hosts, resolved := twoLocalHosts(t)
-			ran := filepath.Join(t.TempDir(), "ran")
+			dir := t.TempDir()
+			ran, finish := filepath.Join(dir, "ran"), filepath.Join(dir, "finish")
 			lockDir := filepath.Join(resolved.Project.Lock.Dir, "rr.lock")
-			// The good host has run its subtask, failed the run and left,
-			// once the subtask's mark is there and the lock is gone.
-			goodHostLeft := fmt.Sprintf(`for i in $(seq 100); do [ -e %q ] && [ ! -d %q ] && break; sleep 0.1; done`, ran, lockDir)
+			until := func(cond string) string {
+				return fmt.Sprintf("for i in $(seq 100); do %s && break; sleep 0.1; done", cond)
+			}
+			// The good host's subtask runs until finish exists. The host has
+			// then failed the run and left once its lock is gone.
+			letGoodHostLeave := fmt.Sprintf("touch %q; ", finish) + until(fmt.Sprintf("[ ! -d %q ]", lockDir))
+			goodHostBusy := until(fmt.Sprintf("[ -e %q ]", ran))
 
 			cfg := Config{FailFast: true}
-			if when == "while the lock fails" {
-				firstHostCannotLock(t, goodHostLeft)
+			var requeued []string
+			cfg.OnRequeue = func(task, _ string, _ RequeueReason, _ error) {
+				requeued = append(requeued, task)
+				_ = exec.Command("sh", "-c", letGoodHostLeave).Run()
+			}
+			if tt.requeued {
+				firstHostCannotLock(t, goodHostBusy)
 			} else {
-				firstHostCannotLock(t, "")
-				cfg.OnRequeue = func(string, string, error) { _ = exec.Command("sh", "-c", goodHostLeft).Run() }
+				firstHostCannotLock(t, goodHostBusy+"; "+letGoodHostLeave)
 			}
 			tasks := subtasks(2)
 			for i := range tasks {
-				tasks[i].Command = fmt.Sprintf("echo %s >> '%s'; exit 1", tasks[i].Name, ran)
+				tasks[i].Command = fmt.Sprintf("echo %s >> '%s'; %s; exit 1", tasks[i].Name, ran, until(fmt.Sprintf("[ -e '%s' ]", finish)))
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -240,28 +256,47 @@ func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
 
 			ranTasks, err := os.ReadFile(ran)
 			require.NoError(t, err)
-			waiting := "t0"
-			if strings.TrimSpace(string(ranTasks)) == "t0" {
-				waiting = "t1"
+			failed, other := strings.TrimSpace(string(ranTasks)), "t1"
+			if failed == "t1" {
+				other = "t0"
 			}
-			assertInterrupted(t, result, 2, waiting)
+			if tt.requeued {
+				assert.Equal(t, []string{other}, requeued)
+				assertInterrupted(t, result, 2, other)
+				return
+			}
+			assert.Empty(t, requeued)
+			require.Len(t, result.TaskResults, 1)
+			assert.Equal(t, failed, result.TaskResults[0].TaskName)
 		})
 	}
 }
 
 // A connection that drops while taking the lock ran nothing on the host, so
-// the subtask moves to another host like one that never connected.
-func TestHostWorker_ConnectionDroppedWhileLockingRequeues(t *testing.T) {
+// the host drops out like one that never connected, and the others run its work.
+func TestOrchestrator_ConnectionDroppedWhileLockingHandsItsWorkOver(t *testing.T) {
 	client := sshtesting.NewMockClient("a")
 	client.SetCommandResponse("^mkdir ", sshtesting.CommandResponse{Error: errors.New("connection reset by peer")})
-	_, resolved := twoLocalHosts(t)
-	worker := &hostWorker{
-		orchestrator: &Orchestrator{resolved: resolved, syncedHosts: make(map[string]bool)},
-		hostName:     "a",
-		conn:         &host.Connection{Name: "a", Client: client},
-	}
+	hosts, resolved := twoLocalHosts(t)
 
-	result, requeue := worker.executeTaskWithRequeue(context.Background(), subtasks(1)[0])
-	assert.True(t, requeue)
-	assert.True(t, rrerrors.IsCode(result.Error, rrerrors.ErrSSH), "got %v", result.Error)
+	var causes []error
+	orch := NewOrchestrator(subtasks(5), hosts, []string{"a", "b"}, resolved, Config{
+		OnRequeue: func(_, _ string, _ RequeueReason, cause error) { causes = append(causes, cause) },
+	})
+	connectReal := orch.connect
+	orch.connect = func(name string, h config.Host) (*host.Connection, error) {
+		if name == "a" {
+			return &host.Connection{Name: "a", Client: client}, nil
+		}
+		return connectReal(name, h)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	result, err := orch.Run(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, 5, result.Passed)
+	assert.Equal(t, []string{"b"}, result.HostsUsed)
+	require.Len(t, causes, 1)
+	assert.True(t, rrerrors.IsCode(causes[0], rrerrors.ErrSSH), "got %v", causes[0])
 }

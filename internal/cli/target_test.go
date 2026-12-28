@@ -370,7 +370,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		var exitCode int
 		var runErr error
 		stdout, stderr := runCaptured(t, func() {
-			exitCode, runErr = runTaskRepeated("t", 2, "", "", true)
+			exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", true)
 		})
 		require.NoError(t, runErr)
 		assert.Equal(t, 1, exitCode)
@@ -403,7 +403,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		inProject(t, "version: 1\ntasks:\n  t:\n    run: \"false\"\n")
 		for name, run := range map[string]func() (int, error){
 			"rr run":    func() (int, error) { return runRepeated("false", 2, "", "", true, "") },
-			"rr <task>": func() (int, error) { return runTaskRepeated("t", 2, "", "", true) },
+			"rr <task>": func() (int, error) { return runTaskRepeated("t", nil, 2, "", "", true) },
 		} {
 			var runErr error
 			stdout, _ := runCaptured(t, func() { _, runErr = run() })
@@ -480,7 +480,7 @@ hosts:
 func TestSyncOptions_Invalidated(t *testing.T) {
 	t.Run("structured emits an invalidated event", func(t *testing.T) {
 		withStructuredOutput(t)
-		opts := syncOptions()
+		opts := syncOptions(0)
 		require.NotNil(t, opts.Invalidated, "nil falls back to a plain Printf on stdout")
 
 		stdout, stderr := runCaptured(t, func() { opts.Invalidated("node_modules", "package-lock.json") })
@@ -495,7 +495,7 @@ func TestSyncOptions_Invalidated(t *testing.T) {
 
 	t.Run("pretty prints a line", func(t *testing.T) {
 		withPrettyOutput(t)
-		opts := syncOptions()
+		opts := syncOptions(0)
 		require.NotNil(t, opts.Invalidated)
 
 		stdout, stderr := runCaptured(t, func() { opts.Invalidated("node_modules", "package-lock.json") })
@@ -580,7 +580,7 @@ func TestRunTaskRepeated_ExpandsArgsPlaceholders(t *testing.T) {
 	var exitCode int
 	var runErr error
 	_, stderr := runCaptured(t, func() {
-		exitCode, runErr = runTaskRepeated("t", 2, "", "", true)
+		exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", true)
 	})
 	require.NoError(t, runErr)
 	assert.Equal(t, 0, exitCode, "placeholders must be expanded before the command runs")
