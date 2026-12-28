@@ -619,6 +619,14 @@ func TestRequeuedEvent(t *testing.T) {
 			assert.Equal(t, "SSH_CONNECTION_FAILED", details["error"].(map[string]interface{})["code"])
 		})
 	}
+
+	t.Run("no subtask left to move", func(t *testing.T) {
+		out := captureStderr(t, func() { requeuedEvent("", "m1", errors.New(errors.ErrSSH, "Couldn't connect to 'm1'", "retry")) })
+		var event map[string]interface{}
+		require.NoError(t, json.Unmarshal([]byte(out), &event))
+		assert.Equal(t, "m1", event["host"])
+		assert.NotContains(t, event["details"], "task")
+	})
 }
 
 func TestWritePhaseEvent_SuppressPhasesBehavior(t *testing.T) {

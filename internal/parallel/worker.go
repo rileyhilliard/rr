@@ -27,7 +27,7 @@ type hostWorker struct {
 	conn         *host.Connection
 	connMu       sync.Mutex
 	hostLock     *lock.Lock
-	syncErr      error // the first task's lock-and-sync outcome (see ensureSync)
+	syncErr      error // the first task's sync outcome (see ensureSync)
 	resultChan   chan<- TaskResult
 	failed       *bool
 	failedMu     *sync.Mutex
@@ -46,7 +46,7 @@ func (w *hostWorker) executeTaskWithRequeue(ctx context.Context, task TaskInfo) 
 		StartTime: time.Now(),
 	}
 
-	// Notify output manager: task is syncing (connecting, syncing files, waiting for lock)
+	// Notify output manager: task is syncing (the host is connected and locked)
 	if w.orchestrator.outputMgr != nil {
 		w.orchestrator.outputMgr.TaskSyncing(task.Name, task.Index, w.hostName)
 	}
@@ -181,12 +181,7 @@ func (w *hostWorker) ensureConnection(_ context.Context) error {
 			"The network dropped or the machine running rr slept. Run 'rr doctor' to check the host.")
 	}
 
-	// Create a selector for this specific host
-	hosts := map[string]config.Host{w.hostName: w.host}
-	selector := host.NewSelector(hosts)
-
-	// Try to connect
-	conn, err := selector.Select(w.hostName)
+	conn, err := w.orchestrator.connect(w.hostName, w.host)
 	if err != nil {
 		return err
 	}
@@ -195,23 +190,70 @@ func (w *hostWorker) ensureConnection(_ context.Context) error {
 	return nil
 }
 
-// ensureSync syncs files to the host and acquires a lock if not already done.
-// The lock is held for the lifetime of the worker to prevent conflicts with
-// other rr processes while parallel tasks are running on this host. Only the
-// first task tries; later ones get its outcome, so a task never runs on a
-// host whose lock the first one failed to take.
-func (w *hostWorker) ensureSync(ctx context.Context) error {
-	// Check if already synced (and locked)
+// connectHost opens a connection to one host through its SSH aliases.
+func connectHost(hostName string, h config.Host) (*host.Connection, error) {
+	return host.NewSelector(map[string]config.Host{hostName: h}).Select(hostName)
+}
+
+// acquireLock takes the host's lock, waiting for it if another run holds it,
+// until ctx ends. The worker calls it before it takes a task and holds the
+// lock until it exits, so other rr processes can't use the host while its
+// tasks run.
+func (w *hostWorker) acquireLock(ctx context.Context) error {
+	lockCfg := config.DefaultConfig().Lock
+	if project := w.orchestrator.project(); project != nil {
+		lockCfg = project.Lock
+	}
+	if !lockCfg.Enabled || w.conn == nil || w.conn.IsLocal {
+		return nil
+	}
+
+	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
+	lockOpts := []lock.AcquireOption{
+		lock.WithContext(ctx),
+		lock.WithWaitFunc(func(holder *lock.LockInfo) { w.reportLockWait(holder) }),
+	}
+	if onWarn := w.orchestrator.config.OnLockWarn; onWarn != nil {
+		lockOpts = append(lockOpts, lock.WithWarnFunc(func(msg string) { onWarn(w.hostName, msg) }))
+	}
+	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", lockOpts...)
+	if err != nil {
+		return err
+	}
+	hostLock.StartHeartbeat()
+	w.hostLock = hostLock
+	w.recordLocalJobs(hostLock)
+	return nil
+}
+
+// reportLockWait says the host is locked by another run and takes no
+// subtasks until it's free. No task shows it, since the worker has none.
+func (w *hostWorker) reportLockWait(holder *lock.LockInfo) {
+	if w.orchestrator.outputMgr != nil {
+		desc := "holder unknown"
+		if holder != nil {
+			desc = holder.Describe()
+		}
+		w.orchestrator.outputMgr.Warn(fmt.Sprintf("%s is locked, waiting: %s", w.hostName, desc))
+	}
+	if onWait := w.orchestrator.config.OnLockWait; onWait != nil {
+		onWait(w.hostName, holder)
+	}
+}
+
+// ensureSync syncs files to the host if not already done. Only the first task
+// tries; later ones get its outcome, so a task never runs on a host whose
+// sync failed.
+func (w *hostWorker) ensureSync(_ context.Context) error {
 	if w.orchestrator.markHostSynced(w.hostName) {
 		return w.syncErr
 	}
-	w.syncErr = w.lockAndSync(ctx)
+	w.syncErr = w.syncFiles()
 	return w.syncErr
 }
 
-// lockAndSync takes the host's lock and syncs files to it.
-func (w *hostWorker) lockAndSync(ctx context.Context) error {
-
+// syncFiles syncs the project to the host.
+func (w *hostWorker) syncFiles() error {
 	// Skip sync for local connections
 	if w.conn != nil && w.conn.IsLocal {
 		return nil
@@ -227,30 +269,6 @@ func (w *hostWorker) lockAndSync(ctx context.Context) error {
 		if err != nil {
 			return errors.Wrap(err, "resolve working directory for sync")
 		}
-	}
-
-	// Acquire lock before syncing
-	lockCfg := config.DefaultConfig().Lock
-	if w.orchestrator.resolved != nil && w.orchestrator.resolved.Project != nil {
-		lockCfg = w.orchestrator.resolved.Project.Lock
-	}
-
-	if lockCfg.Enabled && w.conn != nil {
-		// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
-		lockOpts := []lock.AcquireOption{lock.WithContext(ctx)}
-		if onWarn := w.orchestrator.config.OnLockWarn; onWarn != nil {
-			lockOpts = append(lockOpts, lock.WithWarnFunc(func(msg string) { onWarn(w.hostName, msg) }))
-		}
-		if onWait := w.orchestrator.config.OnLockWait; onWait != nil {
-			lockOpts = append(lockOpts, lock.WithWaitFunc(func(holder *lock.LockInfo) { onWait(w.hostName, holder) }))
-		}
-		hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", lockOpts...)
-		if err != nil {
-			return err
-		}
-		hostLock.StartHeartbeat()
-		w.hostLock = hostLock
-		w.recordLocalJobs(hostLock)
 	}
 
 	// Get sync config

@@ -206,9 +206,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 // setParallelEventHooks makes workers report re-queues, lock waits and lock
 // warnings the way a single run does. Re-queues and lock waits are events
-// in structured mode only: pretty mode shows a re-queued or waiting subtask
-// in the live display, which has no line for the holder. lockTimeout is how
-// long a worker waits for a host's lock.
+// in structured mode only: pretty mode prints a warning line above the live
+// display. lockTimeout is how long a worker waits for a host's lock.
 func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 	if !PrettyMode() {
 		cfg.OnRequeue = requeuedEvent
@@ -219,12 +218,12 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
 }
 
-// interruptedBeforeRunning returns the lock wait's INTERRUPTED error when
-// the user stopped the run (ctx cancelled) while every subtask was still
-// waiting for its host's lock, so none ran: the run then fails the way a
-// single run's interrupted wait does, exit 130, rather than as failed
-// subtasks an agent would retry. It returns nil when any subtask ended
-// another way (ran, failed to connect), and the result is reported as usual.
+// interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
+// the run (ctx cancelled) before any subtask started, usually while every host
+// was locked: the run then fails the way a single run's interrupted lock wait
+// does, exit 130, rather than as failed subtasks an agent would retry. It
+// returns nil when any subtask ended another way (ran, failed to connect), and
+// the result is reported as usual.
 func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) error {
 	if ctx.Err() == nil || len(result.TaskResults) == 0 {
 		return nil
@@ -474,15 +473,15 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 // requeuedEvent reports a subtask moved off a host that became unavailable;
 // the host is dropped for the rest of the run. The reason is connection_lost
 // when the host's connection died mid-run, connect_failed when the host was
-// never reached.
+// never reached. taskName is empty when that host left no subtask to move.
 func requeuedEvent(taskName, hostName string, cause error) {
 	reason := "connect_failed"
 	if sshutil.IsConnectionLost(cause) {
 		reason = "connection_lost"
 	}
-	details := map[string]interface{}{
-		"reason": reason,
-		"task":   taskName,
+	details := map[string]interface{}{"reason": reason}
+	if taskName != "" {
+		details["task"] = taskName
 	}
 	if cause != nil {
 		details["error"] = ErrorToJSON(cause)
