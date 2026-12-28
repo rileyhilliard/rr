@@ -38,30 +38,34 @@ type Config struct {
 	LogDir      string        // Directory for log files
 	Setup       string        // Command to run once per host before subtasks
 
-	// SyncOptions returns the sync options for a host's one sync (nil
-	// callback or nil result: sync's defaults). The CLI supplies it so
-	// parallel syncs get the same notices as single runs without this
-	// package importing cli.
+	// SyncOptions returns the sync options for a host's sync (nil callback or
+	// nil result: sync's defaults). It's asked again if the host syncs again,
+	// after giving up its lock for a while. The CLI supplies it so parallel
+	// syncs get the same notices as single runs without this package
+	// importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
 
 	// ProbeTimeout bounds each connection attempt to a host (0 = default).
 	ProbeTimeout time.Duration
 
 	// CheckTask, if set, reports whether a connected host can run a task (its
-	// required tools are there). On an error the task goes to another host.
+	// required tools are there). On an error that task stays off that host for
+	// the rest of the run and goes to another; the host still gets others.
 	CheckTask func(conn *host.Connection, task TaskInfo) error
 
 	// AfterTask, if set, is called on the worker after each task that ran on
 	// a host, while the worker still holds that host's lock. The CLI pulls
 	// the task's files here, before another run can overwrite them. Workers
-	// call it concurrently. It isn't called once the user stopped the run.
+	// call it concurrently, and the others go on running tasks meanwhile. It
+	// isn't called once the user stopped the run.
 	AfterTask func(task TaskInfo, result TaskResult)
 
-	// OnRequeue, if set, is called when a task goes back to the queue
-	// because its host became unavailable, with the reason
-	// (sshutil.IsConnectionLost when the host's connection died after the
-	// worker connected), so the CLI can report it as a structured event.
-	// taskName is empty when a host was never reached and no task was queued.
+	// OnRequeue, if set, is called when a task has to go to another host, with
+	// the reason, so the CLI can report it as a structured event. Either
+	// CheckTask kept that one task off the host, or the host left the run: it
+	// couldn't be reached, its connection died (sshutil.IsConnectionLost), its
+	// sync failed, or another run took its lock over. For a host that had no
+	// task yet, taskName is the one it would have run next, empty for none.
 	OnRequeue func(taskName, hostName string, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
@@ -70,7 +74,7 @@ type Config struct {
 	// events. The output manager shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
-	// OnLockWait, if set, is called once per host when its worker finds the
+	// OnLockWait, if set, is called once per wait when a worker finds its
 	// host's lock held and starts waiting, with the holder (nil when its
 	// info can't be read), so the CLI can say who the run is waiting on.
 	// Workers call it concurrently.
@@ -96,6 +100,10 @@ type Result struct {
 	HostsUsed   []string      // Hosts that executed tasks
 	Passed      int           // Count of passed tasks
 	Failed      int           // Count of failed tasks
+
+	// HostReached is whether rr connected to any host, even if nothing ran
+	// there. It's false for a run with no hosts.
+	HostReached bool
 }
 
 // Success returns true if all tasks passed.
@@ -110,8 +118,9 @@ type TaskResult struct {
 	Command   string // Original command (for formatter detection)
 	Host      string
 	Alias     string // SSH alias the host was reached through (empty if never connected)
+	Ran       bool   // The command started: false when setup failed or no host took the task
 	ExitCode  int
-	Duration  time.Duration
+	Duration  time.Duration // How long the command ran, without sync and setup
 	Error     error
 	Output    []byte // Captured stdout+stderr for summary
 	StartTime time.Time

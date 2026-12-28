@@ -36,6 +36,20 @@ func parsePhaseEvents(t *testing.T, out string) []PhaseEvent {
 	return events
 }
 
+// pullSubtaskFiles pulls each task's files in task order, as the workers do
+// after each task that ran.
+func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts map[string]config.Host, localDir string, pull pullFunc) {
+	puller := &subtaskPuller{hosts: hosts, localDir: localDir, pull: pull, notices: &parallelSyncNotices{}}
+	for t := range tasks {
+		for i := range result.TaskResults {
+			if result.TaskResults[i].TaskIndex == tasks[t].Index {
+				puller.pullFiles(tasks[t], result.TaskResults[i])
+			}
+		}
+	}
+	puller.notices.flush()
+}
+
 func TestBuildSubtaskInfos_CarriesPull(t *testing.T) {
 	pull := []config.PullItem{{Src: "junit.xml"}, {Src: "coverage/", Dest: "reports"}}
 	proj := &config.Config{Tasks: map[string]config.TaskConfig{
@@ -248,20 +262,27 @@ func TestPullSubtaskFiles_LocalRunCopiesInPlace(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestPullSubtaskFiles_NeverConnectedSkips checks a subtask assigned to a
-// host whose worker never connected (fail-fast cancelled it during connect)
-// isn't pulled: the result names the host but has no alias, and nothing ran
-// there.
-func TestPullSubtaskFiles_NeverConnectedSkips(t *testing.T) {
-	hosts := map[string]config.Host{"box-a": {Dir: "~/rr/proj"}}
-	tasks := []parallel.TaskInfo{{Name: "a", Pull: []config.PullItem{{Src: "x"}}}}
-	result := &parallel.Result{TaskResults: []parallel.TaskResult{{TaskName: "a", Host: "box-a", ExitCode: 1}}}
-	called := false
-	pullSubtaskFiles(tasks, result, hosts, "", func(*host.Connection, rrsync.PullOptions, io.Writer) error {
-		called = true
-		return nil
+// In pretty mode a pull happens right away, but its lines wait for the live
+// display to close, failures included.
+func TestSubtaskPuller_PrettyHoldsItsLines(t *testing.T) {
+	withPrettyOutput(t)
+	notices := &parallelSyncNotices{}
+	pulled := 0
+	puller := &subtaskPuller{hosts: map[string]config.Host{"box-a": {}}, notices: notices, pull: func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+		pulled++
+		return fmt.Errorf("no such file junit.xml")
+	}}
+
+	during := captureStdout(t, func() {
+		puller.pullFiles(parallel.TaskInfo{Name: "unit", Pull: []config.PullItem{{Src: "junit.xml"}}},
+			parallel.TaskResult{TaskName: "unit", Host: "box-a", Alias: "a-lan"})
 	})
-	assert.False(t, called)
+	assert.Equal(t, 1, pulled)
+	assert.Empty(t, during)
+
+	after := captureStdout(t, notices.flush)
+	assert.Contains(t, after, "Pull failed for unit: no such file junit.xml")
+	assert.Equal(t, 1, pulled, "reporting it doesn't pull again")
 }
 
 // TestParallelSyncNotices_Structured checks parallel syncs emit the same

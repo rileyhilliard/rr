@@ -420,3 +420,78 @@ func TestSchedule_ConcurrentHostsSettleEachTaskOnce(t *testing.T) {
 	assert.Empty(t, seen.doubled, "no task runs twice at once")
 	assert.LessOrEqual(t, seen.mostRunning, maxRunning)
 }
+
+func TestSchedule_FirstWorkers(t *testing.T) {
+	pinnedTo := func(hosts ...string) TaskInfo { return TaskInfo{Name: "pinned", AllowedHosts: hosts} }
+	tests := []struct {
+		name       string
+		tasks      []TaskInfo
+		maxRunning int
+		want       []string
+	}{
+		{"no limit uses every host", namedTasks("1", "2", "3", "4"), 0, []string{"a", "b", "c"}},
+		{"no more than there are tasks", namedTasks("1", "2"), 0, []string{"a", "b"}},
+		{"no more than max_parallel", namedTasks("1", "2", "3", "4"), 2, []string{"a", "b"}},
+		{"max_parallel above the host count", namedTasks("1", "2", "3", "4"), 9, []string{"a", "b", "c"}},
+		{"a pinned task adds its host", []TaskInfo{pinnedTo("c")}, 1, []string{"a", "c"}},
+		{"a pin that's covered adds nothing", []TaskInfo{pinnedTo("c", "a")}, 1, []string{"a"}},
+		{"a pin on no host of the run adds nothing", []TaskInfo{pinnedTo("z")}, 1, []string{"a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, newSchedule(tt.tasks, []string{"a", "b", "c"}, tt.maxRunning).firstWorkers())
+		})
+	}
+}
+
+func TestSchedule_SpareWorkers(t *testing.T) {
+	t.Run("one unused host at a time", func(t *testing.T) {
+		s := newSchedule(namedTasks("1", "2"), []string{"a", "b", "c"}, 1)
+		require.Equal(t, []string{"a"}, s.firstWorkers())
+		assert.Equal(t, []string{"b"}, s.spareWorkers())
+		assert.Equal(t, []string{"c"}, s.spareWorkers())
+		assert.Empty(t, s.spareWorkers())
+	})
+	t.Run("none when nothing is pending for it", func(t *testing.T) {
+		s := newSchedule([]TaskInfo{{Name: "pinned", AllowedHosts: []string{"a"}}}, []string{"a", "b"}, 1)
+		s.firstWorkers()
+		assert.Empty(t, s.spareWorkers())
+	})
+	t.Run("a task that lost its last worker comes first", func(t *testing.T) {
+		s := newSchedule([]TaskInfo{{Name: "any"}, {Name: "pinned", AllowedHosts: []string{"a", "c"}}}, []string{"a", "b", "c"}, 1)
+		s.firstWorkers()
+		s.markDown("a", errUnreachable)
+		assert.Equal(t, []string{"b", "c"}, s.spareWorkers())
+	})
+}
+
+func TestSchedule_OutlookFor(t *testing.T) {
+	s := newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 1)
+	assert.Equal(t, workNow, s.outlookFor("a"))
+
+	one := mustTake(t, s, "a")
+	assert.Equal(t, mustWait, s.outlookFor("b"), "max_parallel is used up")
+	next, ok := s.nextPending("b")
+	assert.True(t, ok, "it's still pending for b")
+	assert.Equal(t, "two", next.Name)
+	s.finish(one)
+
+	two := mustTake(t, s, "a")
+	assert.Equal(t, mustWait, s.outlookFor("b"), "a running task can come back")
+	_, ok = s.nextPending("b")
+	assert.False(t, ok)
+	s.finish(two)
+	assert.Equal(t, nothingLeft, s.outlookFor("b"))
+}
+
+func TestSchedule_TakeUnstartedLeavesRunningTasks(t *testing.T) {
+	s := newSchedule(namedTasks("one", "two"), []string{"a"}, 0)
+	mustTake(t, s, "a")
+	s.markDown("a", errBusy)
+	unstarted := s.takeUnstarted()
+	require.Len(t, unstarted, 1)
+	assert.Equal(t, "two", unstarted[0].Name)
+	assert.Equal(t, "a", unstarted[0].host)
+	assert.Equal(t, errBusy, unstarted[0].cause)
+	assert.Empty(t, s.takeUnstarted())
+}

@@ -206,18 +206,12 @@ func singleRunInstead(opts ParallelTaskOptions) (int, error) {
 	})
 }
 
-// noHostReached reports whether every subtask failed because no host could be
-// connected to, so nothing ran anywhere. A host that answered but was busy or
-// missing a tool counts as reached.
+// noHostReached reports whether the run failed because no host could be
+// connected to, so nothing ran anywhere. A host that answered but was busy,
+// missing a tool or couldn't be synced counts as reached: the suite must not
+// run a second time for those.
 func noHostReached(result *parallel.Result) bool {
-	for i := range result.TaskResults {
-		tr := &result.TaskResults[i]
-		if tr.Host != parallel.NoHost || errors.IsCode(tr.Error, errors.ErrLock) ||
-			errors.IsCode(tr.Error, errors.ErrDependency) || errors.IsCode(tr.Error, errors.ErrInterrupted) {
-			return false
-		}
-	}
-	return len(result.TaskResults) > 0
+	return len(result.TaskResults) > 0 && !result.HostReached
 }
 
 // checkTaskTools returns a parallel.Config.CheckTask that fails when the host

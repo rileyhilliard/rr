@@ -220,6 +220,11 @@ func (m *OutputManager) TaskRequeued(taskName string, taskIndex int, unavailable
 	defer m.mu.Unlock()
 
 	tid := taskID(taskName, taskIndex)
+	if current := m.taskHosts[tid]; current != "" && current != unavailableHost {
+		// Another host has it already, so its state isn't ours to reset.
+		m.warnLocked(unavailableHost + " unavailable")
+		return
+	}
 	m.taskStatus[tid] = TaskPending
 	delete(m.taskHosts, tid) // Clear host assignment
 
@@ -255,7 +260,11 @@ func (m *OutputManager) TaskRequeued(taskName string, taskIndex int, unavailable
 func (m *OutputManager) Warn(msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.warnLocked(msg)
+}
 
+// warnLocked is Warn for callers that hold mu.
+func (m *OutputManager) warnLocked(msg string) {
 	switch m.mode {
 	case OutputProgress:
 		if m.progress != nil {
