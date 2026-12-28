@@ -37,6 +37,8 @@ type poolEntry struct {
 	lastUsed     time.Time
 	lastReply    time.Time // when the host last connected or finished a round's metrics command
 	connectedVia string    // SSH alias that successfully connected (e.g., "m4-tailscale")
+
+	failureReported bool // a round has reported this connection failing since lastReply
 }
 
 // pendingDial is a dial in progress. client and err are set before done closes.
@@ -213,7 +215,22 @@ func (p *Pool) markReply(alias string, client *sshutil.Client) {
 	defer p.mu.Unlock()
 	if entry, ok := p.connections[alias]; ok && entry.client == client {
 		entry.lastReply = time.Now()
+		entry.failureReported = false
 	}
+}
+
+// claimFailure reports whether a round that timed out on client, or lost it, is
+// the one to report that. Only the first since the host last replied is: the
+// later ones, and any on a connection already closed, are the same failure.
+func (p *Pool) claimFailure(alias string, client *sshutil.Client) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry, ok := p.connections[alias]
+	if !ok || entry.client != client || entry.failureReported {
+		return false
+	}
+	entry.failureReported = true
+	return true
 }
 
 // repliedSince reports whether client is still pooled and has connected or
@@ -274,13 +291,10 @@ func (p *Pool) Close() {
 }
 
 // CloseClient closes client and removes it from the pool. A connection a later
-// round opened for the same alias is left alone. It reports whether client was
-// still pooled, which is true for only one of the rounds sharing it.
-func (p *Pool) CloseClient(alias string, client *sshutil.Client) bool {
+// round opened for the same alias is left alone.
+func (p *Pool) CloseClient(alias string, client *sshutil.Client) {
 	p.mu.Lock()
-	entry, ok := p.connections[alias]
-	pooled := ok && entry.client == client
-	if pooled {
+	if entry, ok := p.connections[alias]; ok && entry.client == client {
 		delete(p.connections, alias)
 	}
 	p.mu.Unlock()
@@ -288,7 +302,6 @@ func (p *Pool) CloseClient(alias string, client *sshutil.Client) bool {
 	// Closing a proxied connection waits for the proxy to exit, so it's done
 	// without holding up the other hosts.
 	_ = client.Close()
-	return pooled
 }
 
 // GetConnectedVia returns the SSH alias that was used to connect to the given host.

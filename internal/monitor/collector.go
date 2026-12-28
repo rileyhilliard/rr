@@ -283,7 +283,8 @@ type remoteRun struct {
 // opening a session or running a command blocks until the OS gives up. So
 // when ctx ends the connection is closed, which fails whichever step is
 // waiting, and the next round dials a new one. It stays open when only the
-// metrics command is slow and another round has finished on it since.
+// metrics command is slow and another round has finished on it since (see
+// roundTimedOut).
 func (c *Collector) runRemote(ctx context.Context, alias string, build func(Platform, string) string) (remoteRun, error) {
 	var run remoteRun
 
@@ -291,8 +292,11 @@ func (c *Collector) runRemote(ctx context.Context, alias string, build func(Plat
 	if err != nil {
 		return run, err
 	}
-	joined := time.Now()
-	stopWatching := context.AfterFunc(ctx, func() { c.pool.CloseClient(alias, client) })
+	conn := newRoundConnection(c.pool, alias, client)
+	stopWatching := context.AfterFunc(ctx, func() {
+		conn.claimFailure() // before closing, which drops the pool's record of it
+		c.pool.CloseClient(alias, client)
+	})
 	defer stopWatching()
 
 	run.platform = c.pool.Platform(alias, client)
@@ -306,7 +310,7 @@ func (c *Collector) runRemote(ctx context.Context, alias string, build func(Plat
 	// Use embedded ssh.Client's NewSession directly for full session capabilities
 	session, err := client.Client.NewSession()
 	if err != nil {
-		return run, c.sessionFailure(ctx, alias, client, err)
+		return run, c.sessionFailure(ctx, conn, err)
 	}
 	defer session.Close()
 
@@ -320,10 +324,27 @@ func (c *Collector) runRemote(ctx context.Context, alias string, build func(Plat
 		run.output = out
 		return run, err
 	}
-	if ctx.Err() != nil && c.pool.repliedSince(alias, client, joined) {
-		return run, collectionEnded(ctx, alias)
+	return run, c.lostConnection(ctx, conn, err)
+}
+
+// roundConnection is a pooled connection as one round uses it.
+type roundConnection struct {
+	alias  string
+	client *sshutil.Client
+	joined time.Time // when the round got the connection
+
+	// claimFailure is Pool.claimFailure for this round. It claims once and
+	// then repeats the answer.
+	claimFailure func() bool
+}
+
+func newRoundConnection(pool *Pool, alias string, client *sshutil.Client) *roundConnection {
+	return &roundConnection{
+		alias:        alias,
+		client:       client,
+		joined:       time.Now(),
+		claimFailure: sync.OnceValue(func() bool { return pool.claimFailure(alias, client) }),
 	}
-	return run, c.lostConnection(ctx, alias, client, err)
 }
 
 // runCommand runs cmd in session and returns its combined output. When ctx
@@ -353,36 +374,51 @@ func runCommand(ctx context.Context, session *ssh.Session, cmd string) (string, 
 // has answered, so a connection other rounds are using stays open. If none has
 // finished for a whole timeout, hung commands hold every session and only a
 // new connection helps.
-func (c *Collector) sessionFailure(ctx context.Context, alias string, client *sshutil.Client, err error) error {
+func (c *Collector) sessionFailure(ctx context.Context, conn *roundConnection, err error) error {
 	var refused *ssh.OpenChannelError
 	if !stderrors.As(err, &refused) {
-		return c.lostConnection(ctx, alias, client, err)
+		return c.lostConnection(ctx, conn, err)
 	}
-	err = errors.WrapWithCode(err, errors.ErrSSH, fmt.Sprintf("'%s' refused to open an SSH session", alias),
+	err = errors.WrapWithCode(err, errors.ErrSSH, fmt.Sprintf("'%s' refused to open an SSH session", conn.alias),
 		"It may be at its session limit (MaxSessions in sshd_config). Raise that, or set a longer monitor.interval in .rr.yaml.")
-	if ctx.Err() == nil && c.pool.repliedSince(alias, client, time.Now().Add(-c.timeout)) {
+	if ctx.Err() == nil && c.pool.repliedSince(conn.alias, conn.client, time.Now().Add(-c.timeout)) {
 		return err
 	}
-	return c.lostConnection(ctx, alias, client, err)
+	return c.lostConnection(ctx, conn, err)
 }
 
-// lostConnection closes a connection that failed with err and returns the
-// error to report: a timeout if ctx ended, errAlreadyReported if another round
-// sharing the connection closed it first, or err.
-func (c *Collector) lostConnection(ctx context.Context, alias string, client *sshutil.Client, err error) error {
-	first := c.pool.CloseClient(alias, client)
+// lostConnection returns the error to report for a round whose connection
+// failed with err. If ctx ended, that's what failed it (see roundTimedOut).
+// Otherwise the connection is dead and gets closed, and only the first round
+// to find that reports err.
+func (c *Collector) lostConnection(ctx context.Context, conn *roundConnection, err error) error {
 	if ctx.Err() != nil {
-		return collectionEnded(ctx, alias)
+		return c.roundTimedOut(ctx, conn)
 	}
+	first := conn.claimFailure()
+	c.pool.CloseClient(conn.alias, conn.client)
 	if !first {
 		return fmt.Errorf("%w: %w", errAlreadyReported, err)
 	}
 	return err
 }
 
-// collectionEnded explains a round whose ctx ended after it connected.
-func collectionEnded(ctx context.Context, alias string) error {
-	return endedError(ctx, fmt.Sprintf("Collecting metrics from '%s' timed out", alias))
+// roundTimedOut returns the error for a round whose ctx ended after it
+// connected, and closes the connection unless it seems to work. It does when
+// another round finished on it after this one joined. A reply can also come
+// just before the traffic drops, though, so a second timeout with no reply
+// since the first closes it anyway, and isn't reported again.
+func (c *Collector) roundTimedOut(ctx context.Context, conn *roundConnection) error {
+	first := conn.claimFailure()
+	if !first || !c.pool.repliedSince(conn.alias, conn.client, conn.joined) {
+		c.pool.CloseClient(conn.alias, conn.client)
+	}
+
+	err := endedError(ctx, fmt.Sprintf("Collecting metrics from '%s' timed out", conn.alias))
+	if !first {
+		return fmt.Errorf("%w: %w", errAlreadyReported, err)
+	}
+	return err
 }
 
 // endedError explains a round whose ctx ended: message and advice when it ran

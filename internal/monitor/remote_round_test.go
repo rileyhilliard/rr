@@ -1,10 +1,12 @@
 package monitor
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -25,7 +27,70 @@ import (
 // that never returns is the bug these tests guard against.
 const roundDeadline = 10 * time.Second
 
-// droppableConn is a TCP connection whose traffic can be dropped silently, as
+// byteStream is one direction of an in-memory connection. Its buffer never
+// fills, because SSH has both sides write before they read.
+type byteStream struct {
+	mu     sync.Mutex
+	ready  *sync.Cond
+	data   bytes.Buffer
+	closed bool
+}
+
+func newByteStream() *byteStream {
+	s := &byteStream{}
+	s.ready = sync.NewCond(&s.mu)
+	return s
+}
+
+func (s *byteStream) Read(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.data.Len() == 0 && !s.closed {
+		s.ready.Wait()
+	}
+	return s.data.Read(b) // io.EOF once closed and drained
+}
+
+func (s *byteStream) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, io.ErrClosedPipe
+	}
+	defer s.ready.Broadcast()
+	return s.data.Write(b)
+}
+
+func (s *byteStream) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	s.ready.Broadcast()
+}
+
+// memoryConn is one end of an in-memory connection. Unlike a socket, waiting
+// on it lets the fake clock of a synctest bubble advance.
+type memoryConn struct {
+	net.Conn // an unused net.Pipe end, for the addresses and deadlines
+	in, out  *byteStream
+}
+
+func newMemoryConns() (client, server net.Conn) {
+	clientEnd, serverEnd := net.Pipe()
+	toServer, toClient := newByteStream(), newByteStream()
+	return &memoryConn{clientEnd, toClient, toServer}, &memoryConn{serverEnd, toServer, toClient}
+}
+
+func (c *memoryConn) Read(b []byte) (int, error)  { return c.in.Read(b) }
+func (c *memoryConn) Write(b []byte) (int, error) { return c.out.Write(b) }
+
+func (c *memoryConn) Close() error {
+	c.in.close()
+	c.out.close()
+	return c.Conn.Close()
+}
+
+// droppableConn is a connection whose traffic can be dropped silently, as
 // when a host loses power: writes seem to succeed and nothing comes back.
 type droppableConn struct {
 	net.Conn
@@ -59,8 +124,8 @@ func (c *droppableConn) Close() error {
 // fakeHost is an in-process SSH server that answers the monitor's commands
 // with a Linux fixture.
 type fakeHost struct {
-	addr   string
-	config *ssh.ServerConfig
+	config      *ssh.ServerConfig
+	metricsTime time.Duration // how long the metrics command takes
 
 	refuse atomic.Bool   // refuse new sessions, as sshd does at MaxSessions
 	fail   atomic.Bool   // the metrics command exits 1
@@ -83,25 +148,12 @@ func startFakeHost(t *testing.T) *fakeHost {
 	serverConfig := &ssh.ServerConfig{NoClientAuth: true}
 	serverConfig.AddHostKey(signer)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	h := &fakeHost{addr: listener.Addr().String(), config: serverConfig, ended: make(chan struct{}, 8)}
+	h := &fakeHost{config: serverConfig, ended: make(chan struct{}, 8)}
 	t.Cleanup(func() {
-		listener.Close()
 		for _, conn := range h.dialed() {
 			conn.Close()
 		}
 	})
-
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go h.serve(conn)
-		}
-	}()
 	return h
 }
 
@@ -148,6 +200,9 @@ func (h *fakeHost) serveSession(channel ssh.Channel, requests <-chan *ssh.Reques
 			h.ended <- struct{}{}
 			return
 		}
+		if isMetrics {
+			time.Sleep(h.metricsTime)
+		}
 		var status uint32
 		if isMetrics && h.fail.Load() {
 			status = 1
@@ -184,16 +239,14 @@ func fakeHostOutput(command string) string {
 
 // dial connects a client to the host, in the shape of Pool.dial.
 func (h *fakeHost) dial(alias string) (*sshutil.Client, string, error) {
-	tcp, err := net.Dial("tcp", h.addr)
-	if err != nil {
-		return nil, "", err
-	}
-	conn := &droppableConn{Conn: tcp}
+	clientEnd, serverEnd := newMemoryConns()
+	go h.serve(serverEnd)
+	conn := &droppableConn{Conn: clientEnd}
 	h.mu.Lock()
 	h.conns = append(h.conns, conn)
 	h.mu.Unlock()
 
-	sshConn, channels, requests, err := ssh.NewClientConn(conn, h.addr, &ssh.ClientConfig{
+	sshConn, channels, requests, err := ssh.NewClientConn(conn, alias, &ssh.ClientConfig{
 		User:            "test",
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 	})
@@ -201,7 +254,7 @@ func (h *fakeHost) dial(alias string) (*sshutil.Client, string, error) {
 		conn.Close()
 		return nil, "", err
 	}
-	return &sshutil.Client{Client: ssh.NewClient(sshConn, channels, requests), Host: alias, Address: h.addr}, "via-" + alias, nil
+	return &sshutil.Client{Client: ssh.NewClient(sshConn, channels, requests), Host: alias, Address: alias}, "via-" + alias, nil
 }
 
 func (h *fakeHost) dialed() []*droppableConn {
@@ -511,6 +564,81 @@ func TestCollectStreaming_SlowRoundLeavesAWorkingConnection(t *testing.T) {
 	assert.False(t, conns[0].closed.Load())
 }
 
+// On a Mac the metrics command outlasts the refresh interval, so rounds are
+// always waiting when traffic drops, some from before the last reply. The drop
+// is still one failure, or it would put the host in its 30s backoff. The second
+// timeout in a row closes the connection. Runs on a fake clock.
+func TestCollectStreaming_DropBehindAReplyIsReportedOnce(t *testing.T) {
+	t.Run("silent", func(t *testing.T) { testDropBehindAReply(t, 0) })
+	t.Run("reset after the first timeout", func(t *testing.T) { testDropBehindAReply(t, 9500*time.Millisecond) })
+}
+
+// testDropBehindAReply runs the scenario, with the host closing its side at
+// resetAt unless that's zero.
+func testDropBehindAReply(t *testing.T, resetAt time.Duration) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newFakeHostCollector(t)
+		c.SetTimeout(8 * time.Second)
+		h.metricsTime = 2200 * time.Millisecond
+		var streams []<-chan HostResult
+		// tick starts a round every second, as the dashboard does.
+		tick := func(n int) {
+			for range n {
+				streams = append(streams, c.CollectStreaming(t.Context()))
+				time.Sleep(time.Second)
+			}
+		}
+
+		time.AfterFunc(2500*time.Millisecond, h.dropTraffic) // the first round replied at 2.2s
+		if resetAt > 0 {
+			time.AfterFunc(resetAt, h.hangUp)
+		}
+		tick(10)
+		time.Sleep(500 * time.Millisecond)
+		// The second and third rounds timed out at 9s and 10s.
+		assert.True(t, h.dialed()[0].closed.Load(), "still waiting on the dropped connection at 10.5s")
+		tick(3)
+
+		var failures []error
+		for _, r := range drain(streams) {
+			if r.Error != nil {
+				failures = append(failures, r.Error)
+			}
+		}
+		require.Len(t, failures, 1)
+		require.ErrorIs(t, failures[0], context.DeadlineExceeded)
+		assert.Len(t, h.dialed(), 2, "one reconnect")
+		results := drain(startRounds(t.Context(), c, 1))
+		require.Len(t, results, 1)
+		assert.NoError(t, results[0].Error)
+	})
+}
+
+// Slow rounds with a reply between them are separate failures on a connection
+// that works. Runs on a fake clock.
+func TestCollectStreaming_SlowRoundsEachReport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, h := newFakeHostCollector(t)
+		c.SetTimeout(8 * time.Second)
+
+		for range 2 {
+			h.hold.Store(1)
+			slow := startRounds(t.Context(), c, 1)
+			time.Sleep(time.Second)
+			finished := drain(startRounds(t.Context(), c, 1))
+			require.Len(t, finished, 1)
+			require.NoError(t, finished[0].Error)
+
+			results := drain(slow)
+			require.Len(t, results, 1)
+			require.ErrorIs(t, results[0].Error, context.DeadlineExceeded)
+		}
+		require.Len(t, h.dialed(), 1)
+		assert.False(t, h.dialed()[0].closed.Load())
+	})
+}
+
 // Rounds that wait on the same dial report its failure once, or one slow dial
 // would put the host in its 30s backoff. Runs on a fake clock.
 func TestCollectStreaming_FailedDialIsReportedOnce(t *testing.T) {
@@ -625,11 +753,11 @@ func TestPool_CloseClientLeavesALaterConnection(t *testing.T) {
 
 	stale, err := c.pool.Get(t.Context(), "box")
 	require.NoError(t, err)
-	assert.True(t, c.pool.CloseClient("box", stale))
+	c.pool.CloseClient("box", stale)
 
 	fresh, err := c.pool.Get(t.Context(), "box")
 	require.NoError(t, err)
-	assert.False(t, c.pool.CloseClient("box", stale), "already out of the pool")
+	c.pool.CloseClient("box", stale)
 
 	conns := h.dialed()
 	require.Len(t, conns, 2)
