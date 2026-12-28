@@ -243,7 +243,7 @@ tasks:
     shards: 4
 ```
 
-- `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end.
+- `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end. With an npm script, write `npm test -- {args}`: npm keeps options in front of the `--`, and rr refuses the task without it.
 - `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole.
 - The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
 - Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
@@ -373,7 +373,7 @@ The hook goes in `.claude/settings.json` (Claude Code) and `.codex/hooks.json` (
 {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rr hook", "timeout": 10}]}]}}
 ```
 
-Test it: `echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook` prints the rr command and exits 2. These runs aren't refused: `RR_LOCAL=1` in front, `CI` set, no hosts configured, help and list flags, and anything rr can't parse.
+Test it: `echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook` prints the rr command and exits 2. These runs aren't refused: `RR_LOCAL=1` in front, `CI` set, no hosts configured, help and list flags, snapshot updates (`-u`), `--ui`, `--debug`, `--watch`, and anything rr can't parse.
 
 ## Host Restrictions
 

@@ -17,6 +17,7 @@ import (
 var nameOptions = []string{
 	"-t", "--testNamePattern", "--test-name-pattern", "-g", "--grep", "--grep-invert",
 	"-k", "-m", "-p", "--project", "-run", "-skip", "-bench", "--filter", "--reporter", "--environment",
+	"-tags", "--tags", "--selectProjects", "--mode", "--pool", "--env",
 }
 
 // selectorRe matches what can follow a path in an argument and picks tests in

@@ -799,6 +799,8 @@ tasks:
     shards: 4
 ```
 
+npm passes options to a script only after a `--`, so write `npm test -- {args}`. rr refuses a sharded `npm test` without it, because every shard would run the whole suite.
+
 Use more shards than you have hosts, about twice as many, so that a fast host takes more of them and one slow shard doesn't hold up the run. Every shard pays the runner's startup time, so if that's most of a shard, use fewer.
 
 | Flag | Description |
@@ -1159,9 +1161,9 @@ The 'test' task replaces 'vitest run' here (.rr.yaml). To run it on this machine
 - An entry matches commands that start with its words. The longest match wins, then the entry whose `in` is closest above the command's directory. List `vitest run` rather than `vitest`, which would also stop `vitest list`.
 - Runners in front don't matter: `npx`, `bunx`, `pnpm`, `pnpm exec`, `yarn`, `timeout 300`, `env`, `bash -c '...'` and a path such as `node_modules/.bin/vitest` all match.
 - With `in`, the task's path arguments are relative to that directory, as in the example. Without it they're relative to the project root. rr rewrites the paths the agent typed to fit.
-- Two tasks can't claim the same command in the same directory. An entry has to be a single command, so no pipes or `&&`.
+- Two tasks can't claim the same command in the same directory. An entry has to be a single command, so no pipes or `&&`, and it starts with the command itself: no variables and no options like `npx -y` in front.
 
-`rr hook` lets everything else through: help, version and list flags, `RR_LOCAL=1`, `CI`, a machine with no hosts configured, and any command it can't read. Setup for Claude Code and Codex is in [Coding agents](claude-code.md#send-local-test-commands-to-rr).
+`rr hook` lets everything else through: help, version and list flags, options that need your machine (updating snapshots, `--ui`, `--debug`, `--watch`), `RR_LOCAL=1`, `CI`, a machine with no hosts configured, and any command it can't read. Setup for Claude Code and Codex is in [Coding agents](claude-code.md#send-local-test-commands-to-rr).
 
 ### Reserved task names
 

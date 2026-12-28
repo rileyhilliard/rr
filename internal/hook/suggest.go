@@ -37,7 +37,7 @@ func suggest(cmd command, project *Project) (suggestion, bool) {
 	dir, root := physical(cmd.dir), physical(project.Root)
 	tasks := project.Config.Tasks
 	m, ok := findMatch(cmd, dir, root, tasks)
-	if !ok || onlyAsks(m.args) {
+	if !ok || onlyAsks(m.args) || needsThisMachine(m.args) {
 		return suggestion{}, false
 	}
 	args, ok := scriptArgs(m.entry, m.args)
@@ -89,6 +89,22 @@ func onlyAsks(args []word) bool {
 			return true
 		}
 		return false
+	})
+}
+
+// localOptions change files in the project or need the caller's screen or
+// keyboard, which a run on a host can't do for them.
+var localOptions = []string{
+	"-u", "--update", "-update", "--updateSnapshot", "--update-snapshots", "--test-update-snapshots", "--snapshot-update",
+	"--ui", "--debug", "--headed", "--watch", "--watchAll", "--pdb", "--clearCache",
+}
+
+// needsThisMachine reports whether one of the arguments only makes sense where
+// the command was typed.
+func needsThisMachine(args []word) bool {
+	return slices.ContainsFunc(args, func(w word) bool {
+		option, value, _ := strings.Cut(w.text, "=")
+		return slices.Contains(localOptions, option) && value != "false"
 	})
 }
 

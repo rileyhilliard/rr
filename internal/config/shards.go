@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/rileyhilliard/rr/internal/util"
 )
@@ -17,6 +18,27 @@ import (
 // shardPlaceholderRe matches {shard} (this shard's number, from 1) and
 // {shards} (how many there are).
 var shardPlaceholderRe = regexp.MustCompile(`\{shards?\}`)
+
+// npmOwnArgsRe matches text that ends among npm's own arguments: an npm command
+// with no "--" after it yet.
+var npmOwnArgsRe = regexp.MustCompile(`(?:^|[\s;&|(])npm\s(?:[^;&|\n]*\s)?$`)
+
+// npmDropsShard reports whether npm would keep the shard option for itself, as
+// it does with every option in front of a "--". The script then never sees it,
+// and each shard runs the whole suite and passes.
+func npmDropsShard(run string) bool {
+	place := run + " "
+	if at := shardPlaceholderRe.FindStringIndex(run); at != nil {
+		option := strings.LastIndexAny(run[:at[0]], " \t") + 1
+		if !strings.HasPrefix(run[option:], "-") {
+			return false // part of a script's name, or an argument npm passes on
+		}
+		place = run[:option]
+	} else if at := argsPlaceholderRe.FindStringIndex(run); at != nil {
+		place = run[:at[0]]
+	}
+	return npmOwnArgsRe.MatchString(place) && !strings.Contains(place[strings.LastIndex(place, "npm"):], " -- ")
+}
 
 // IsShardedTask reports whether a run of the whole task is split into shards.
 func IsShardedTask(task *TaskConfig) bool {
@@ -86,6 +108,9 @@ func validateShards(name string, task TaskConfig) error {
 	_, hasArgs := ExpandArgs(task.Run, nil)
 	if util.IsCompoundCommand(task.Run) && !hasArgs && !shardPlaceholderRe.MatchString(task.Run) {
 		return fmt.Errorf("task '%s' has 'shards' on a compound command, so rr can't tell where --shard goes. Put {args} where the test runner's arguments belong, or {shard} and {shards} where the shard number and count do", name)
+	}
+	if npmDropsShard(task.Run) {
+		return fmt.Errorf("task '%s' has 'shards' and runs '%s', but npm keeps options in front of a '--' for itself, so every shard would run the whole suite. Write it like 'npm test -- {args}'", name, task.Run)
 	}
 	return nil
 }

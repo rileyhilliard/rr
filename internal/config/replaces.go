@@ -67,6 +67,9 @@ func validateReplaces(tasks map[string]TaskConfig) error {
 	return nil
 }
 
+// commandRunners run the command that follows their options.
+var commandRunners = []string{"npx", "bunx", "npm", "pnpm", "yarn", "env", "timeout"}
+
 func validateReplacedCommand(taskName string, replaced ReplacedCommand) error {
 	words := replaced.Words()
 	if len(words) == 0 {
@@ -77,6 +80,9 @@ func validateReplacedCommand(taskName string, replaced ReplacedCommand) error {
 	}
 	if words[0] == "rr" {
 		return fmt.Errorf("task '%s' replaces '%s', which already runs through rr", taskName, replaced.Command)
+	}
+	if strings.Contains(words[0], "=") || slices.Contains(commandRunners, words[0]) && len(words) > 1 && strings.HasPrefix(words[1], "-") {
+		return fmt.Errorf("task '%s' replaces '%s', but 'rr hook' skips variables and options in front of a command, so this never matches - start with the command itself, like \"vitest run\", and use {command: ..., in: apps/web} for one package", taskName, replaced.Command)
 	}
 	in := replaced.In
 	if path.IsAbs(in) || strings.HasPrefix(in, "~") || strings.Contains(in, `\`) || path.Clean(in) == ".." || strings.HasPrefix(path.Clean(in), "../") {

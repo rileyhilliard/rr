@@ -199,12 +199,9 @@ func (f *BunTestFormatter) readCount(line string) bool {
 
 // confirmCounts takes the counts printed above the "Ran N tests" line. With
 // --bail bun prints that line without any, and in a log that lost its start
-// (`| tail -3`) some are missing. "pass" is the first and "fail" the last
-// that's always there.
+// (`| tail -3`) some are missing. "pass" is always there and comes first.
 func (f *BunTestFormatter) confirmCounts() {
-	_, hasPass := f.pending["pass"]
-	_, hasFail := f.pending["fail"]
-	if hasPass && hasFail {
+	if _, complete := f.pending["pass"]; complete {
 		f.counts = f.pending
 	}
 	f.pending = make(map[string]int)

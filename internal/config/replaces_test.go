@@ -65,6 +65,14 @@ func TestReplaces_Validation(t *testing.T) {
 		{name: "rr itself", tasks: `
   a: {run: vitest, replaces: [rr test]}`,
 			wantErr: "which already runs through rr"},
+		{name: "options of the tests' own program", tasks: `
+  a: {run: node --test, replaces: [node --test, python -m pytest, npx vitest run]}`},
+		{name: "a variable in front", tasks: `
+  a: {run: vitest, replaces: [NODE_ENV=test vitest]}`,
+			wantErr: "so this never matches"},
+		{name: "a runner's option in front", tasks: `
+  a: {run: vitest, replaces: [npx -y vitest]}`,
+			wantErr: "so this never matches"},
 		{name: "outside the project", tasks: `
   a: {run: vitest, replaces: [{command: vitest, in: apps/../../other}]}`,
 			wantErr: "'in' has to be a directory inside the project"},

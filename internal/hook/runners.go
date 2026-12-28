@@ -38,7 +38,7 @@ var runners = []runner{
 	{name: []string{"exec"}, valueOptions: []string{"-a"}},
 	{name: []string{"nice"}, valueOptions: []string{"-n", "--adjustment"}},
 	{name: []string{"caffeinate"}, valueOptions: []string{"-t", "-w"}},
-	{name: []string{"npx"}, valueOptions: []string{"-p", "--package", "-c", "--call", "-w", "--workspace"}, dirOptions: []string{"--prefix"}},
+	{name: []string{"npx"}, valueOptions: []string{"-p", "--package", "-c", "--call"}, dirOptions: []string{"-w", "--workspace", "-ws", "--workspaces", "--prefix"}},
 	{name: []string{"bunx"}, valueOptions: []string{"-p", "--package"}},
 	{name: []string{"bun", "x"}, valueOptions: []string{"-p", "--package"}},
 	{name: []string{"pnpm", "exec"}, dirOptions: []string{"-C", "--dir"}},
