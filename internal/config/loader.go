@@ -26,6 +26,10 @@ const (
 
 // Load reads project config from the specified path.
 func Load(path string) (*Config, error) {
+	// ${PROJECT} describes the project from here on, even if its config turns
+	// out to be broken: rr doctor still shows where that project syncs.
+	setProjectRoot(filepath.Dir(path))
+
 	raw, err := readConfigFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -365,6 +369,7 @@ func LoadResolved(explicitPath string) (*ResolvedConfig, error) {
 	// Determine source and load project config
 	if projectPath == "" {
 		// No project config found
+		setProjectRoot("")
 		resolved.Project = DefaultConfig()
 		resolved.Source = GlobalOnly
 	} else {

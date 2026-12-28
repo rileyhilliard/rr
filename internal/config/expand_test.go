@@ -234,6 +234,7 @@ func setupWorktreeRepo(t *testing.T) (string, string) {
 
 func TestDetectWorktree(t *testing.T) {
 	mainDir, wtDir := setupWorktreeRepo(t)
+	newProjectCache(t)
 
 	t.Run("main checkout is not linked", func(t *testing.T) {
 		t.Chdir(mainDir)
@@ -427,4 +428,298 @@ func TestListWorktreeNames(t *testing.T) {
 		assert.False(t, ok)
 		assert.Nil(t, names)
 	})
+}
+
+// newProjectCache isolates a test from project facts other tests cached.
+func newProjectCache(t *testing.T) {
+	t.Helper()
+	resetProjectCache()
+	t.Cleanup(resetProjectCache)
+}
+
+// mkdirs creates root/rel and returns its path.
+func mkdirs(t *testing.T, root, rel string) string {
+	t.Helper()
+	dir := filepath.Join(root, rel)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	return dir
+}
+
+// Outside git, the name has to come from the project, not from where rr was
+// started: two projects' src/ directories would otherwise share ~/rr/src, and
+// a sync of one deletes the other's files there.
+func TestLoadResolved_ProjectNameOutsideGit(t *testing.T) {
+	tests := []struct {
+		name string
+		cwd  string
+		want string
+	}{
+		{name: "project root", cwd: "myapp", want: "~/rr/myapp"},
+		{name: "subdirectory", cwd: "myapp/src", want: "~/rr/myapp"},
+		{name: "nested subdirectory", cwd: "myapp/src/deep", want: "~/rr/myapp"},
+		{name: "no project config uses the current directory", cwd: "plain/src", want: "~/rr/src"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			base := t.TempDir()
+			cwd := mkdirs(t, base, tt.cwd)
+			writeRRYAML(t, mkdirs(t, base, "myapp"))
+			t.Chdir(cwd)
+			newProjectCache(t)
+			// Something may expand ${PROJECT} before the project config
+			// loads. That answer must not outlive the load.
+			ExpandRemote("~/rr/${PROJECT}")
+
+			_, err := LoadResolved("")
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, ExpandRemote("~/rr/${PROJECT}"))
+		})
+	}
+}
+
+// A project loaded earlier in the process doesn't name a directory that has
+// no project config.
+func TestLoadResolved_NoProjectConfigDropsEarlierProject(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	base := t.TempDir()
+	config := writeRRYAML(t, mkdirs(t, base, "myapp"))
+	t.Chdir(mkdirs(t, base, "plain"))
+	newProjectCache(t)
+
+	_, err := LoadResolved(config)
+	require.NoError(t, err)
+	require.Equal(t, "myapp", ProjectName())
+
+	_, err = LoadResolved("")
+	require.NoError(t, err)
+	assert.Equal(t, "plain", ProjectName())
+}
+
+// --config picks the project, so the name and the worktree come from the
+// directory holding that file, not from the repo rr was started in. Prune
+// lists the worktrees of the same directory: a name from another repo would
+// make it judge that repo's remote directories by the wrong worktrees.
+func TestLoadResolved_ExplicitConfigFromAnotherRepo(t *testing.T) {
+	base := gitRepo(t)
+	other := filepath.Join(base, "other")
+	initRepo(t, other)
+	otherWorktree := filepath.Join(base, "other-wt")
+	git(t, other, "worktree", "add", "-q", "-b", "wt", otherWorktree)
+
+	// Beside the repos rather than inside base, which is a repo itself.
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	plain := mkdirs(t, outside, "plain")
+	writeRRYAML(t, plain)
+	repo := filepath.Join(outside, "myrepo")
+	initRepo(t, repo)
+	writeRRYAML(t, repo)
+	worktree := filepath.Join(outside, "myrepo-wt")
+	git(t, repo, "worktree", "add", "-q", "-b", "wt", worktree)
+	writeRRYAML(t, worktree)
+
+	tests := []struct {
+		name         string
+		root         string
+		want         string
+		wantWorktree WorktreeInfo
+	}{
+		{name: "outside git", root: plain, want: "plain"},
+		{name: "main checkout", root: repo, want: "myrepo", wantWorktree: WorktreeInfo{TopLevel: repo}},
+		{name: "linked worktree", root: worktree, want: "myrepo@myrepo-wt",
+			wantWorktree: WorktreeInfo{IsLinked: true, Name: "myrepo-wt", TopLevel: worktree}},
+	}
+	for _, tt := range tests {
+		for _, relative := range []bool{false, true} {
+			name := tt.name + ", absolute path"
+			if relative {
+				name = tt.name + ", relative path"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Chdir(otherWorktree)
+				newProjectCache(t)
+				explicit := filepath.Join(tt.root, ConfigFileName)
+				if relative {
+					var err error
+					explicit, err = filepath.Rel(otherWorktree, explicit)
+					require.NoError(t, err)
+				}
+
+				_, err := LoadResolved(explicit)
+				require.NoError(t, err)
+
+				assert.Equal(t, tt.want, ProjectName())
+				assert.Equal(t, tt.wantWorktree, DetectWorktree())
+			})
+		}
+	}
+}
+
+// A relative --config path names the same project as no flag at all, and keeps
+// naming it after the process changes directory: the name is only looked up
+// when something first expands it.
+func TestLoadResolved_RelativeConfigPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		cwd      string
+		explicit string
+	}{
+		{name: "in the current directory", cwd: "myapp", explicit: ".rr.yaml"},
+		{name: "in the parent directory", cwd: "myapp/src", explicit: "../.rr.yaml"},
+		{name: "in a sibling directory", cwd: "elsewhere", explicit: "../myapp/.rr.yaml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			base := t.TempDir()
+			writeRRYAML(t, mkdirs(t, base, "myapp"))
+			t.Chdir(mkdirs(t, base, tt.cwd))
+			newProjectCache(t)
+
+			_, err := LoadResolved(tt.explicit)
+			require.NoError(t, err)
+			t.Chdir(t.TempDir())
+
+			assert.Equal(t, "myapp", ProjectName())
+		})
+	}
+}
+
+// A repo keeps its own name when .rr.yaml sits in one of its subdirectories:
+// renaming it to the subdirectory would move every such project to a new
+// remote directory.
+func TestLoadResolved_ConfigInRepoSubdirectoryKeepsRepoName(t *testing.T) {
+	parent := filepath.Dir(gitRepo(t))
+	repo := filepath.Join(parent, "myrepo")
+	initRepo(t, repo)
+	worktree := filepath.Join(parent, "feature")
+	git(t, repo, "worktree", "add", "-q", "-b", "feature", worktree)
+
+	for _, origin := range []string{"", "git@example.com:user/upstream.git"} {
+		base := "myrepo"
+		if origin != "" {
+			git(t, repo, "remote", "add", "origin", origin)
+			base = "upstream"
+		}
+		for checkout, want := range map[string]string{repo: base, worktree: base + "@feature"} {
+			writeRRYAML(t, mkdirs(t, checkout, "app"))
+			for _, cwd := range []string{"app", "app/src"} {
+				t.Run(want+" from "+cwd, func(t *testing.T) {
+					t.Chdir(mkdirs(t, checkout, cwd))
+					newProjectCache(t)
+
+					_, err := LoadResolved("")
+					require.NoError(t, err)
+
+					assert.Equal(t, want, ProjectName())
+					assert.Equal(t, base, ProjectBaseName())
+				})
+			}
+		}
+	}
+}
+
+// The main checkout is never a linked worktree, whatever path leads to it.
+// git prints --git-dir with symlinks resolved and --git-common-dir relative to
+// the real directory, so neither text nor a lexical join compares them.
+func TestProjectName_ThroughSymlink(t *testing.T) {
+	parent := filepath.Dir(gitRepo(t))
+	repo := filepath.Join(parent, "real", "myapp")
+	initRepo(t, repo)
+	worktree := filepath.Join(parent, "real", "feature")
+	git(t, repo, "worktree", "add", "-q", "-b", "feature", worktree)
+	require.NoError(t, os.Symlink("real", filepath.Join(parent, "link")))
+	for _, checkout := range []string{repo, worktree} {
+		mkdirs(t, checkout, "sub/deep")
+		shortcut := filepath.Join(parent, filepath.Base(checkout)+"-sub")
+		require.NoError(t, os.Symlink(filepath.Join(checkout, "sub"), shortcut))
+	}
+
+	tests := []struct {
+		name string
+		cwd  string
+		want string
+	}{
+		{name: "main checkout root", cwd: "link/myapp", want: "myapp"},
+		{name: "main checkout subdirectory", cwd: "link/myapp/sub", want: "myapp"},
+		{name: "link to a main checkout subdirectory", cwd: "myapp-sub", want: "myapp"},
+		{name: "linked worktree root", cwd: "link/feature", want: "myapp@feature"},
+		{name: "linked worktree subdirectory", cwd: "link/feature/sub", want: "myapp@feature"},
+		{name: "link to a linked worktree subdirectory", cwd: "feature-sub", want: "myapp@feature"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name+", no project config", func(t *testing.T) {
+			t.Chdir(filepath.Join(parent, tt.cwd))
+			newProjectCache(t)
+			assert.Equal(t, tt.want, ProjectName())
+		})
+		t.Run(tt.name+", project config there", func(t *testing.T) {
+			config := writeRRYAML(t, filepath.Join(parent, tt.cwd))
+			t.Cleanup(func() { _ = os.Remove(config) })
+			t.Chdir(filepath.Join(parent, tt.cwd))
+			newProjectCache(t)
+
+			_, err := LoadResolved("")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, ProjectName())
+		})
+	}
+}
+
+// A config in / has no directory name to use, and "/" would put the project's
+// remote directory above every other project's.
+func TestProjectDirName_FilesystemRoot(t *testing.T) {
+	assert.Equal(t, "project", projectDirName("/"))
+}
+
+// Directories that can't be read are compared as text.
+func TestSameDir_UnreadablePaths(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone")
+	assert.True(t, sameDir(missing+"/sub/../.git", missing+"/.git"))
+	assert.False(t, sameDir(missing+"/a", missing+"/b"))
+}
+
+// Repos whose git dir isn't <checkout>/.git keep their names from the root
+// and from a subdirectory.
+func TestLoadResolved_UnusualGitDirsKeepNames(t *testing.T) {
+	source := gitRepo(t)
+	parent := filepath.Dir(source)
+
+	bare := filepath.Join(parent, "service.git")
+	git(t, parent, "clone", "-q", "--bare", source, bare)
+	git(t, bare, "remote", "remove", "origin")
+	bareWorktree := filepath.Join(parent, "bare-wt")
+	git(t, bare, "worktree", "add", "-q", "-b", "wt", bareWorktree)
+
+	super := filepath.Join(parent, "super")
+	initRepo(t, super)
+	git(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "libs/widget")
+	submodule := filepath.Join(super, "libs", "widget")
+	git(t, submodule, "remote", "remove", "origin")
+
+	tests := []struct {
+		name string
+		root string
+		want string
+	}{
+		{name: "bare repo", root: bare, want: "service"},
+		// Not named for the bare repo: git calls no worktree bare.
+		{name: "worktree of a bare repo", root: bareWorktree, want: "bare-wt@bare-wt"},
+		{name: "submodule", root: submodule, want: "widget"},
+	}
+	for _, tt := range tests {
+		writeRRYAML(t, tt.root)
+		for _, cwd := range []string{".", "sub"} {
+			t.Run(tt.name+" from "+cwd, func(t *testing.T) {
+				t.Chdir(mkdirs(t, tt.root, cwd))
+				newProjectCache(t)
+
+				_, err := LoadResolved("")
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, ProjectName())
+			})
+		}
+	}
 }
