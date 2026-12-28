@@ -159,7 +159,7 @@ hosts:
 It's a host like any other:
 
 - **Selection**: it's tried in host order (the project's `hosts:` list, or alphabetical), and `--host dev` and `--tag fast` pick it.
-- **Locking**: it takes the same lock as a remote host, at `<lock.dir>/rr.lock` on this machine, so two `rr` runs don't both land on it. `rr unlock dev` releases it. When it's the only candidate (the project's only host, or picked with `--host` or `--tag`) and it's busy, `rr` waits up to `lock.timeout` (default 5m), as for any single host. When it's one of several hosts and they're all busy, `rr` cycles through them for up to `lock.wait_timeout` (default 1m), then fails. Projects only queue behind each other here when they use the same `lock.dir`, so leave it at the default (or set the same value) in every project that runs on this machine.
+- **Locking**: it takes the same lock as a remote host, at `<lock.dir>/rr.lock` on this machine, so two `rr` runs don't both land on it. `rr unlock dev` releases it. When it's the only candidate (the project's only host, or picked with `--host` or `--tag`) and it's busy, `rr` waits up to `lock.timeout` (default 5m), as for any single host. When it's one of several hosts and they're all busy, `rr` cycles through them for up to `lock.wait_timeout` (default 5m), then fails. Projects only queue behind each other here when they use the same `lock.dir`, so leave it at the default (or set the same value) in every project that runs on this machine.
 - **A killed `rr` doesn't free it early**: the lock records the process group of the job it's running (`job_pgid` in `info.json`). If `rr` is SIGKILLed, the job keeps running in your checkout, and the lock stays held, and never goes stale, until that job exits. After that, the dead `rr`'s lock is cleared at once, as on any host.
 - **Parallel tasks**: it gets one worker, like each remote host, and takes subtasks from the shared queue.
 - **Commands**: they're built as for a remote host: `setup_commands` for every command, `shell` for `rr run` and `rr exec`, the host's `env` for tasks (`rr run` doesn't apply host `env` on any host), and the `require:` checks. Like an SSH session, a command starts in your home directory, then `cd`s into the project.
@@ -266,7 +266,7 @@ sync:
 lock:
   enabled: true
   timeout: 5m
-  wait_timeout: 1m
+  wait_timeout: 5m
   stale: 90s
   dir: /tmp/rr-locks
 
@@ -615,7 +615,7 @@ lock:
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Whether to use distributed locking. |
 | `timeout` | duration | `5m` | How long to wait for a lock on a single host. |
-| `wait_timeout` | duration | `1m` | How long to round-robin when all hosts are locked. |
+| `wait_timeout` | duration | `5m` | How long to round-robin when all hosts are locked. |
 | `stale` | duration | `90s` | When to consider a lock abandoned, measured from the holder's last heartbeat. |
 | `dir` | string | `/tmp/rr-locks` | Directory for lock files on remote. If the host can't write there, the run fails with `LOCK_FAILED`, or skips that host with a warning when it has others to try. |
 
@@ -662,7 +662,7 @@ When multiple hosts are configured, `rr` distributes work automatically:
 lock:
   enabled: true
   timeout: 5m        # Per-host lock wait time
-  wait_timeout: 2m   # Total time to round-robin when all hosts locked
+  wait_timeout: 10m  # Total time to round-robin when all hosts locked
   stale: 90s
 ```
 

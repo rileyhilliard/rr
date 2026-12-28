@@ -12,7 +12,7 @@ export type QueueState = {
   waiting: Agent[];
 };
 
-export const WAIT_TIMEOUT = "1m0s";
+export const WAIT_TIMEOUT = "5m0s";
 
 export function emptyQueue(hosts: string[]): QueueState {
   return { hosts, holders: {}, waiting: [] };
@@ -47,6 +47,6 @@ export function waitEvent(holder: Agent): string {
     type: "phase",
     phase: "connect",
     status: "waiting",
-    details: { message: waitMessage(holder), wait_timeout_s: 60 },
+    details: { message: waitMessage(holder), wait_timeout_s: 300 },
   });
 }

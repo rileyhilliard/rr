@@ -23,9 +23,9 @@ import (
 // =============================================================================
 
 func TestLoadBalancing_ConfigWaitTimeout(t *testing.T) {
-	t.Run("default wait_timeout is 1 minute", func(t *testing.T) {
+	t.Run("default wait_timeout is 5 minutes", func(t *testing.T) {
 		cfg := config.DefaultConfig()
-		assert.Equal(t, 1*time.Minute, cfg.Lock.WaitTimeout)
+		assert.Equal(t, 5*time.Minute, cfg.Lock.WaitTimeout)
 	})
 
 	t.Run("wait_timeout can be customized", func(t *testing.T) {

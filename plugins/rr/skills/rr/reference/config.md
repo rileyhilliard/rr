@@ -59,7 +59,7 @@ It's selected in host order, takes the same lock (on this machine, so two rr run
 
 It runs **in place** in the local project dir: no sync, no path rewriting, and output files land in your checkout. `pull:`/`--pull` copy from the project dir to the dest (skipped, `reason: same_dir`, when the dest is the project dir), and parallel subtasks get their own `<dest>/<name>_<index>/` copy. `rr sync` and `rr pull` never default to it, and `--host dev` with them is a config error. Only one host can be local, it can't be named `local` (reserved for bare local runs), and `local: true` fails validation on Windows.
 
-Locking: as the only candidate (sole host, or picked by `--host`/`--tag`) a busy local host makes rr wait up to `lock.timeout` (5m); among several busy hosts rr cycles for up to `lock.wait_timeout` (1m), then fails. `--local`, local mode, and `local_fallback` runs go through the local host when one is configured, as `--host` would: its lock, setup, shell, `require` and (for tasks) env, no TTY, tasks at the project root, and output naming the host (`local_reason`/`fallback` still say why). When the local host is busy (even if `hosts:` or `--tag` left it out of the run), rr never falls back locally, even with `local_fallback: always`. If rr is killed mid-run, its job keeps running in the checkout, and the lock (which records the job's process group as `job_pgid`) stays held until the job exits. Projects only share this lock when they use the same `lock.dir`.
+Locking: as the only candidate (sole host, or picked by `--host`/`--tag`) a busy local host makes rr wait up to `lock.timeout` (5m); among several busy hosts rr cycles for up to `lock.wait_timeout` (5m), then fails. `--local`, local mode, and `local_fallback` runs go through the local host when one is configured, as `--host` would: its lock, setup, shell, `require` and (for tasks) env, no TTY, tasks at the project root, and output naming the host (`local_reason`/`fallback` still say why). When the local host is busy (even if `hosts:` or `--tag` left it out of the run), rr never falls back locally, even with `local_fallback: always`. If rr is killed mid-run, its job keeps running in the checkout, and the lock (which records the job's process group as `job_pgid`) stays held until the job exits. Projects only share this lock when they use the same `lock.dir`.
 
 Add one with `rr host add --local --name dev [--tag fast] [--env K=V]` (not combined with `--ssh`/`--dir`); interactive `rr host add` and `rr init` offer "This machine" when no host is local yet.
 
@@ -188,7 +188,7 @@ When `respect_gitignore` is true, rr reads the repo-root `.gitignore` (nested `.
 |-------|---------|---------|
 | `enabled` | `true` | Enable distributed locking |
 | `timeout` | `5m` | How long to wait for a lock on a single host |
-| `wait_timeout` | `1m` | With several hosts all locked, how long to keep cycling before failing. With `local_fallback: always`, rr falls back right away, and waits first only when one of the holders was started from this machine |
+| `wait_timeout` | `5m` | With several hosts all locked, how long to keep cycling before failing. With `local_fallback: always`, rr falls back right away, and waits first only when one of the holders was started from this machine |
 | `stale` | `90s` | Time without a heartbeat before a lock is considered dead |
 | `dir` | `/tmp/rr-locks` | Remote directory holding the lock (`<dir>/rr.lock/`) |
 

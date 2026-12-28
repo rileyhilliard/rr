@@ -431,7 +431,7 @@ func fallBackLocally(ctx *WorkflowContext, fb fallbackDetail, attempts []hostAtt
 func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg config.LockConfig, command string, allAttempts []hostAttempt, holders []lockHolderDetail) (*findAvailableHostResult, error) {
 	waitTimeout := lockCfg.WaitTimeout
 	if waitTimeout <= 0 {
-		waitTimeout = 1 * time.Minute // Default
+		waitTimeout = 5 * time.Minute // Default
 	}
 
 	// Join each host's queue, and leave them all once this run has a host or
@@ -637,7 +637,7 @@ func buildAllHostsLockedError(lockedHosts []hostAttempt, timeout time.Duration) 
 
 	return rrerrors.New(rrerrors.ErrLock,
 		fmt.Sprintf("All hosts are locked - timed out after %s", timeout),
-		fmt.Sprintf("Locked hosts: %v. Wait for them to finish, or run 'rr unlock --all' if they're stuck.", holders))
+		fmt.Sprintf("Locked hosts: %v. Run it again later, or raise lock.wait_timeout to wait longer. 'rr ps' shows who holds each host.", holders))
 }
 
 // setupWorkflowLoadBalanced performs workflow setup with load balancing.

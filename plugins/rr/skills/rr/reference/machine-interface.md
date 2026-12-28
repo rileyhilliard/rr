@@ -238,9 +238,10 @@ rr init --non-interactive --host dev-box
      -> New host: ssh -o StrictHostKeyChecking=accept-new <hostname> exit
 
    LOCK_HELD:
-     -> Message names the holder; wait if it's a live run
-     -> Run: rr unlock <host>  (or rr unlock --all)
-     -> Retry original command
+     -> Run: rr ps (shows who holds each host and who is waiting)
+     -> Holder is a live run: retry the original command later
+     -> Holder is gone: rr unlock <host>, then retry. Not rr unlock --all, which
+        frees live runs too
 
    LOCK_FAILED (from any command but rr unlock):
      -> No other run holds the lock; don't wait or run rr unlock

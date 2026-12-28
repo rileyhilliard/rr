@@ -395,7 +395,7 @@ rr exec "ls -la \${HOME}/projects/"
 **Symptom:** The command waits, then fails with `LOCK_HELD` and one of:
 
 - `Lock timeout after 5m0s - another run is using m4-mini` (single host, `lock.timeout`)
-- `All hosts are locked - timed out after 1m0s` (several hosts, `lock.wait_timeout`)
+- `All hosts are locked - timed out after 5m0s` (several hosts, `lock.wait_timeout`)
 
 The error names the holder: user, hostname, pid, command, and how long it has held the lock. You don't have to wait for the timeout to find out: as soon as rr starts waiting it emits a `lock` `waiting` event (one host) or a `connect` `waiting` event (several hosts) with the same holder details, and `--pretty` shows them in the spinner.
 
@@ -436,7 +436,7 @@ rr unlock              # With one host configured; with several, --pretty shows 
 ```yaml
 lock:
   timeout: 30m        # single host
-  wait_timeout: 5m    # all hosts locked
+  wait_timeout: 30m   # all hosts locked
 ```
 
 **Disable locking** if you're the only user:

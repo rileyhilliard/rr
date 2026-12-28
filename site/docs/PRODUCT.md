@@ -39,7 +39,7 @@ Each section answers one visitor question.
 2. **"Why would I need this?"** The README problem in three concrete lines: agents in separate worktrees on one laptop fail tests over CPU, ports and test databases.
 3. **"What if two agents hit it at once?"** The **Queue board**, a host table where you can press "Add agent" (up to 4 agents on 3 hosts). This is the real `findAvailableHost` behavior (`internal/cli/loadbalance.go`):
    - A new agent takes the next unlocked host in `hosts:` order.
-   - When every host is locked, it shows the real wait message (`waitMessage`, "All hosts locked; waiting up to 1m") and the `lock`/`waiting` JSON event.
+   - When every host is locked, it shows the real wait message (`waitMessage`, "All hosts locked; waiting up to 5m") and the `lock`/`waiting` JSON event.
    - When a run finishes, the agent that has waited longest gets that host (it checks every 2s, `roundRobinWait`).
    - This is a table, not lanes, so it doesn't repeat Steamfield's `RrDemo`.
 4. **"How much faster?"** Static content, no island:
@@ -130,7 +130,7 @@ Treat the first two weeks as the baseline. The targets are starting guesses.
 
 ## Changes made while building
 
-- The waiting event is `phase: "connect", status: "waiting"` (`roundRobinWait`), not a `lock` phase; the Queue board uses the real event and the same-machine message ("All hosts locked by your own runs (pid N: cmd); waiting up to 1m0s").
+- The waiting event is `phase: "connect", status: "waiting"` (`roundRobinWait`), not a `lock` phase; the Queue board uses the real event and the same-machine message ("All hosts locked by your own runs (pid N: cmd); waiting up to 5m0s").
 - The monitor's usage bars use its threshold colors (cyan, purple, pink), as `RenderGradientBar` does, not the brand gradient.
 - The site's fonts have no braille or `▰▱` glyphs, so sparklines and bars are SVG dot grids decoded from the same braille characters the TUI draws. `internal/monitor/site_golden_test.go` and `src/lib/monitor/render.test.ts` pin both sides to `fixtures/monitor-golden.json`.
 - The Agent session fixes `TestItoa` (a real test) instead of `TestLockAcquisition`, which doesn't exist; the docs' example name is stale.

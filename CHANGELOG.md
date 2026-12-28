@@ -5,14 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.31.1] - 2026-12-28
 
 ### Added
 
 - `defaults.hosts` in `.rr.yaml` is the `hosts:` list for every task that has none of its own, so keeping most tasks off a small machine takes one line. A task's own list replaces it, and `hosts: []` lifts it. `rr run` and `rr exec` don't use it.
 
+### Changed
+
+- With several hosts that are all busy, a run waits up to 5 minutes for one to free up. It used to give up after 1 minute, which is shorter than many test shards. The default of `lock.wait_timeout` is `5m` now, the same as `lock.timeout`. A `.rr.yaml` that sets it to more than zero keeps its own value, and that includes the `1m` that `rr init` and `rr setup` used to write. With `local_fallback: always`, a run whose hosts are held from this machine also waits up to 5 minutes before it falls back, where falling back is allowed.
+
 ### Fixed
 
+- The `LOCK_HELD` error for several busy hosts no longer suggests `rr unlock --all`, which would free hosts that other runs are using. It points to `rr ps` and `lock.wait_timeout`.
 - `rr <task> --repeat` ignored the task's `hosts:` and could run it on any of the project's hosts. It now stays on the task's hosts, and `--host` outside them is refused.
 - `--repeat`, on a task or on `rr run`, skipped the `require:` check, so a missing tool looked like a failed test. It's reported as `DEPENDENCY_MISSING` now.
 - The docs' pytest-split example lost tests in projects that use pytest-randomly: each shard shuffled the suite its own way, some tests never ran, and every shard passed. If you copied it, add `-p no:randomly` to the command.

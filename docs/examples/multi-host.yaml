@@ -37,7 +37,7 @@ sync:
 lock:
   enabled: true
   timeout: 10m       # How long to wait when acquiring lock on a single host
-  wait_timeout: 2m   # How long to wait when all hosts are locked
+  wait_timeout: 10m  # How long to wait when all hosts are locked
   stale: 30m         # Consider a lock abandoned when its heartbeat is older than this
 
 tasks:

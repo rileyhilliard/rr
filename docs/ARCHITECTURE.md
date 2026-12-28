@@ -675,7 +675,7 @@ lock:
   timeout: 5m
 
   # With multiple hosts, how long to cycle through them when all are locked
-  wait_timeout: 1m
+  wait_timeout: 5m
 
   # A lock whose info.json hasn't been touched for this long is stale.
   # Holders heartbeat every 30s, so this only trips when the holder died.
