@@ -12,8 +12,8 @@ import (
 	"github.com/rileyhilliard/rr/internal/host"
 )
 
-// resumeWaitLimit is how long a run that yielded waits to get the host back.
-// It isn't lock.timeout: the runs it let in may be long, and a run shouldn't
+// resumeWaitLimit is how long a run that yielded waits to get the host back,
+// and one that let it go for want of work (see WithReturn). It isn't lock.timeout: the runs it let in may be long, and a run shouldn't
 // fail for having let them in. A var so tests can shorten it.
 var resumeWaitLimit = time.Hour
 

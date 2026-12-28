@@ -184,6 +184,28 @@ func TestLockInfoCannotBeWritten(t *testing.T) {
 	}
 }
 
+// A full disk while a run names its next task leaves the lock as it was, so the
+// run still knows it as its own and can release it.
+func TestLockInfoCannotBeUpdated(t *testing.T) {
+	cfg, conn := freeLocalLock(t, time.Second)
+	lck, err := TryAcquire(conn, cfg, "one")
+	require.NoError(t, err)
+	scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+		return local.Exec("trap '' XFSZ; ulimit -f 0; " + cmd)
+	})
+
+	err = lck.UpdateCommand("two")
+
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
+	assert.Contains(t, err.Error(), "Couldn't update the lock info file")
+	assert.Equal(t, "one", holderCommand(conn, cfg))
+	files, err := os.ReadDir(LockDir(cfg))
+	require.NoError(t, err)
+	assert.Len(t, files, 1, "no half-written file stays")
+	require.NoError(t, lck.Release())
+	assert.NoDirExists(t, LockDir(cfg))
+}
+
 // The info file a run writes is exactly its lock info, whatever quoting the
 // command needs.
 func TestLockInfoKeepsTheCommandAsIs(t *testing.T) {
@@ -197,6 +219,9 @@ func TestLockInfoKeepsTheCommandAsIs(t *testing.T) {
 	info := GetLockInfo(conn, cfg)
 	require.NotNil(t, info)
 	assert.Equal(t, command, info.Command)
+
+	require.NoError(t, lck.UpdateCommand(command+" again"))
+	assert.Equal(t, command+" again", holderCommand(conn, cfg))
 }
 
 // Other runs can take and release a busy host's lock between any two of

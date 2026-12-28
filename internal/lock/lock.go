@@ -27,6 +27,7 @@ type acquireOptions struct {
 	waitFunc func(holder *LockInfo)
 	ctx      context.Context
 	ticket   *Ticket
+	returns  bool
 }
 
 // WithLogger sets the logger for lock operations.
@@ -70,6 +71,15 @@ func WithContext(ctx context.Context) AcquireOption {
 func WithTicket(t *Ticket) AcquireOption {
 	return func(o *acquireOptions) {
 		o.ticket = t
+	}
+}
+
+// WithReturn is for a run that had the host before and let it go. Acquire then
+// waits as long as Yield would to get it back, not lock.timeout: a run
+// shouldn't fail for having let others in.
+func WithReturn() AcquireOption {
+	return func(o *acquireOptions) {
+		o.returns = true
 	}
 }
 
@@ -129,6 +139,7 @@ type Lock struct {
 //   - WithWarnFunc(fn): Report a stolen stale or dead-holder lock
 //   - WithWaitFunc(fn): Report the holder once, when the wait starts
 //   - WithContext(ctx): Stop waiting when ctx is done
+//   - WithReturn(): Wait longer than timeout, for a run that had the host before
 func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) (*Lock, error) {
 	// Apply options
 	options := &acquireOptions{
@@ -172,7 +183,11 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		}
 	}
 
-	if err := waitForLock(conn, cfg, info, options, cfg.Timeout, nil); err != nil {
+	limit := cfg.Timeout
+	if options.returns {
+		limit = max(limit, resumeWaitLimit)
+	}
+	if err := waitForLock(conn, cfg, info, options, limit, nil); err != nil {
 		return nil, err
 	}
 	return &Lock{
@@ -427,7 +442,6 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		baseDir = "/tmp"
 	}
 	lockDir := filepath.Join(baseDir, "rr.lock")
-	infoFile := filepath.Join(lockDir, "info.json")
 
 	log.Debug("TryAcquire: attempting lock: dir=%s", lockDir)
 
@@ -447,32 +461,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		}
 	}
 
-	// Fast path: lock held by a dead process on this machine - remove it
-	// immediately instead of waiting out the stale threshold.
-	if holderInfo, infoErr := readLockInfo(conn.Client, infoFile); infoErr == nil && holderInfo.IsDeadLocalHolder() {
-		log.Debug("TryAcquire: detected dead local holder (pid %d), attempting removal", holderInfo.PID)
-		if stealDeadHolderLock(conn.Client, lockDir, infoFile, holderInfo) {
-			msg := fmt.Sprintf("Warning: removing lock on %s held by dead local process (%s)", conn.Name, holderInfo.Describe())
-			log.Debug("lock on %s stolen from dead local process (holder: %s)", conn.Name, holderInfo.Describe())
-			if options.warnFunc != nil {
-				options.warnFunc(msg)
-			}
-		} else {
-			log.Debug("TryAcquire: dead-holder lock not removed (holder changed or removal failed)")
-		}
-	}
-
-	// Check for stale lock and remove it first
-	if isLockStale(conn.Client, infoFile, cfg.Stale) {
-		log.Debug("TryAcquire: detected stale lock, attempting removal")
-		if err := forceRemove(conn.Client, lockDir); err != nil {
-			log.Debug("TryAcquire: failed to remove stale lock: %v", err)
-			// Continue anyway - maybe we can still acquire
-		} else {
-			log.Debug("TryAcquire: stale lock removed successfully")
-		}
-	}
-
+	stealAbandonedLock(conn, cfg, options)
 	if mustWait(conn, cfg, options.ticket) {
 		log.Debug("TryAcquire: another run is next in line")
 		return nil, ErrLocked
@@ -783,7 +772,8 @@ func (l *Lock) SetJobPGID(pgid int) error {
 //
 // It returns an ErrLock error, and writes nothing, when the lock isn't this
 // run's any more: with our name on it, our release would remove another run's
-// lock.
+// lock. When the host can't write the file (ErrLockFailed), the old one stays:
+// without a readable file Release wouldn't know the lock as ours.
 func (l *Lock) writeInfo() error {
 	held, err := l.stillOurs()
 	if err != nil {
@@ -800,12 +790,16 @@ func (l *Lock) writeInfo() error {
 		return err
 	}
 
-	writeCmd := fmt.Sprintf("cat > %q << 'LOCKINFO'\n%s\nLOCKINFO", infoFile, string(infoJSON))
-	_, _, exitCode, err := l.conn.Client.Exec(writeCmd)
-	if err != nil || exitCode != 0 {
-		return fmt.Errorf("failed to update lock info")
+	writeCmd := fmt.Sprintf(`f=%q; printf '%%s\n' %s > "$f.new" && mv -f "$f.new" "$f" || { rm -f "$f.new"; exit %d; }`,
+		infoFile, util.ShellQuote(string(infoJSON)), exitLockFailed)
+	_, stderr, exitCode, err := l.conn.Client.Exec(writeCmd)
+	if err != nil {
+		return lockCommandError(err)
 	}
-
+	if exitCode != 0 {
+		debugf("couldn't update %s on %s: %s", infoFile, l.conn.Name, strings.TrimSpace(string(stderr)))
+		return lockFailedError(l.conn.Name, "update the lock info file", infoFile, exitCode, stderr)
+	}
 	return nil
 }
 

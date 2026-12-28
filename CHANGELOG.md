@@ -21,7 +21,7 @@ Each of these has upgrade steps in [docs/MIGRATION.md](docs/MIGRATION.md).
 - `shards: N` on a task splits its test suite over your hosts, with no subtasks to write. `rr test` runs N commands on whichever hosts are free, and `rr test path/to/file` stays one command on one host. rr adds `--shard=i/N`, which Vitest, Jest, Playwright and Bun understand, and other runners can use `{shard}` and `{shards}`. `--shards N` splits any single run and `--dry-run` shows each command.
 - `rr hook` sends coding agents to rr. List the local commands a task stands in for under `replaces:`, add `rr hook` as a `PreToolUse` hook in Claude Code or Codex, and an agent that types `npx vitest run a.test.ts` is given `rr test a.test.ts` instead. `RR_LOCAL=1` in front of a command runs it locally. It lets through anything it can't read.
 - `rr ps` (or `rr locks`) shows who holds each host, since when, and which runs are waiting, in order. It changes nothing on the hosts.
-- Hosts clean up after themselves. After a sync, rr removes the directories next to the project's own that nothing needs: ones synced from this machine whose local directory is gone, and ones not synced for 14 days. Before, it only removed this project's deleted worktrees. `defaults.prune_idle_days` in `~/.rr/config.yaml` sets the limit, and `sync.prune_worktrees: false` keeps a project's directories. Directories are deleted in the background, so a sync doesn't wait for a large `node_modules`.
+- Hosts clean up after themselves. After a sync, rr removes the directories next to the project's own that nothing needs: ones synced from this machine whose local directory is gone, and ones no sync or `rr exec` has used for 14 days. A directory that several checkouts or machines sync to only goes once it's idle. Before, it only removed this project's deleted worktrees. `defaults.prune_idle_days` in `~/.rr/config.yaml` sets the limit, and `sync.prune_worktrees: false` keeps a project's directories. Directories are deleted in the background, so a sync doesn't wait for a large `node_modules`.
 - A parallel run shares its hosts. After each subtask, runs from other directories that are waiting for the host go first, so a short test run waits for one subtask instead of a whole suite. The run emits a `lock` `yielded` event and takes the host back after them. A host with nothing left to do is released right away.
 - The result of a parallel or sharded run has `details.hosts`, the number of subtasks each host ran.
 - Playwright, `node --test` and `bun test` runs report counts, failures and `no_tests` in the result, as pytest, Jest, Vitest and `go test` runs do. They're recognized through `npm test` and `bun run test` too.
@@ -49,6 +49,7 @@ Parallel runs and locking:
 - `--stream` printed a task's output only once the task had ended. It now prints each line as it arrives. (#301)
 - `--pull` and `pull:` released the lock before copying, so a waiting run could sync over the files being pulled. The lock is now held until the pull ends. Pulls also compare contents, so a file that changed without a new size or time is no longer skipped. (#290)
 - A task with dependencies exits 130 when it's interrupted.
+- A full disk on the host while a parallel run named its next subtask in the lock left that lock empty, and the run couldn't release it.
 
 Sync:
 

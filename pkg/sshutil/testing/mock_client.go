@@ -167,12 +167,16 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 	cmd = strings.TrimSuffix(cmd, " 2>&1")
 	cmd = strings.TrimSpace(cmd)
 
-	// Handle the two commands that take rr's lock
+	// Handle the commands that take and update rr's lock
 	if match := lockMkdirPattern.FindStringSubmatch(cmd); match != nil {
 		return m.handleLockMkdir(match[1], match[2], match[3])
 	}
 	if match := lockClaimPattern.FindStringSubmatch(cmd); match != nil {
 		return m.handleLockClaim(match[1], match[2], match[3])
+	}
+
+	if match := lockUpdatePattern.FindStringSubmatch(cmd); match != nil {
+		return nil, nil, 0, m.fs.WriteFile(match[1], []byte(match[2]))
 	}
 
 	// Handle mkdir
@@ -226,6 +230,10 @@ var lockMkdirPattern = regexp.MustCompile(`^(mkdir "[^"]+") \|\| \{ \[ -d "[^"]+
 // lockClaimPattern matches the command that writes the lock's info file,
 // unless there is one: f="file"; set -C; ... exit <held>; ... printf '%s\n' '<json>' > "$f" ...
 var lockClaimPattern = regexp.MustCompile(`(?s)^f="([^"]+)"; set -C; .*? && exit (\d+); .* printf '%s\\n' '(.*)' > "\$f"`)
+
+// lockUpdatePattern matches the command that rewrites the lock's info file:
+// f="file"; printf '%s\n' '<json>' > "$f.new" && mv ...
+var lockUpdatePattern = regexp.MustCompile(`(?s)^f="([^"]+)"; printf '%s\\n' '(.*)' > "\$f\.new" && mv `)
 
 // handleLockMkdir runs mkdir, and on failure exits with held when the
 // directory is there and failed when it isn't.
