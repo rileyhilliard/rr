@@ -7,7 +7,7 @@ This document covers how to release new versions of `rr`.
 Releases are automated via GitHub Actions (`.github/workflows/release.yml`) and GoReleaser (`.goreleaser.yaml`). When you push a `v*` tag, the workflow:
 
 1. Builds binaries for Linux, macOS, and Windows on amd64/arm64, with the Go version from `go.mod`
-2. Packages them as `rr_<os>_<arch>.tar.gz` (`.zip` on Windows) with `README.md`, `LICENSE`, and the committed `completions/` directory, plus `checksums.txt`
+2. Packages them as `rr_<os>_<arch>.tar.gz` (`.zip` on Windows) with `README.md`, `LICENSE`, and the committed `completions/` directory, plus `checksums.txt`. `rr update` and `scripts/install.sh` look an archive up there by name and refuse to install it without a match
 3. Creates a GitHub release whose notes GoReleaser generates from commit messages (`docs:`, `test:`, and `chore:` commits are left out)
 4. Publishes the Homebrew cask to the tap repository
 

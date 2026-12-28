@@ -1352,6 +1352,7 @@ rr/
 │   │   ├── orchestrator.go      # Work-stealing queue, host workers, requeue
 │   │   ├── worker.go            # Per-host connect, lock, sync, setup, exec
 │   │   ├── output.go            # Progress/stream/verbose/quiet output modes
+│   │   ├── stream_writer.go     # Passes a running task's output on line by line
 │   │   ├── summary.go           # Result summary rendering
 │   │   ├── types.go
 │   │   └── logs/                # Run log directories and retention (all runs)
@@ -1753,7 +1754,7 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 | Load average | `/proc/loadavg` | `top -l 2 -s 1` | 1m/5m/15m |
 | CPU cores | `/proc/stat` cpu lines | `sysctl -n hw.ncpu` | |
 | RAM used/total | `/proc/meminfo` | `vm_stat` + `sysctl hw.memsize` | |
-| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped |
+| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped. Several NVIDIA GPUs are combined into one entry: mean utilization, summed memory and power, hottest temperature, named `4x <model>` (or `4 GPUs` when models differ) |
 | Network throughput | `/proc/net/dev` delta | `netstat -ibn` delta | Aggregated across non-loopback interfaces |
 | Disk usage | `df -P -k /` | `df -P -k /` | Root filesystem only |
 | Disk I/O rates | `/proc/diskstats` delta | not collected | |
