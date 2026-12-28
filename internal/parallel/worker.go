@@ -196,6 +196,9 @@ func (w *hostWorker) ensureConnection(_ context.Context) error {
 	// Create a selector for this specific host
 	hosts := map[string]config.Host{w.hostName: w.host}
 	selector := host.NewSelector(hosts)
+	if resolved := w.orchestrator.resolved; resolved != nil && resolved.Global != nil && resolved.Global.Defaults.ProbeTimeout > 0 {
+		selector.SetTimeout(resolved.Global.Defaults.ProbeTimeout)
+	}
 
 	// Try to connect
 	conn, err := selector.Select(w.hostName)

@@ -981,19 +981,6 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgInvalidData
 	assert.Error(t, err)
 }
 
-// Tests for CloseAgent function
-
-func TestCloseAgent_NilConnection(t *testing.T) {
-	// Reset agent state to test nil case
-	originalConn := agentConn
-	agentConn = nil
-
-	// Should not panic with nil connection
-	CloseAgent()
-
-	agentConn = originalConn
-}
-
 // Tests for sshAgentAuth function
 
 func TestSshAgentAuth_NoSocket(t *testing.T) {
@@ -1482,13 +1469,7 @@ func TestSshAgentAuth_InvalidSocket(t *testing.T) {
 	// Set an invalid socket path
 	os.Setenv("SSH_AUTH_SOCK", "/nonexistent/socket/path")
 
-	// Reset agent state to force reconnection attempt
-	// Note: Due to sync.Once, this might not trigger new connection
-	// But we're testing the code path doesn't panic
-	result := sshAgentAuth("")
-
-	// Result can be nil (no valid agent) or non-nil (if agent was cached)
-	_ = result
+	assert.Nil(t, sshAgentAuth(""), "no agent at the socket")
 }
 
 func TestSshAgentAuth_NoneDisablesAgent(t *testing.T) {
