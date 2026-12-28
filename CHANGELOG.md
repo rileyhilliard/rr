@@ -22,12 +22,17 @@ Each of these has upgrade steps in [docs/MIGRATION.md](docs/MIGRATION.md).
 - `rr hook` sends coding agents to rr. List the local commands a task stands in for under `replaces:`, add `rr hook` as a `PreToolUse` hook in Claude Code or Codex, and an agent that types `npx vitest run a.test.ts` is given `rr test a.test.ts` instead. `RR_LOCAL=1` in front of a command runs it locally. It lets through anything it can't read.
 - `rr ps` (or `rr locks`) shows who holds each host, since when, and which runs are waiting, in order. It changes nothing on the hosts.
 - Hosts clean up after themselves. After a sync, rr removes the directories next to the project's own that nothing needs: ones synced from this machine whose local directory is gone, and ones not synced for 14 days. Before, it only removed this project's deleted worktrees. `defaults.prune_idle_days` in `~/.rr/config.yaml` sets the limit, and `sync.prune_worktrees: false` keeps a project's directories. Directories are deleted in the background, so a sync doesn't wait for a large `node_modules`.
+- A parallel run shares its hosts. After each subtask, runs from other directories that are waiting for the host go first, so a short test run waits for one subtask instead of a whole suite. The run emits a `lock` `yielded` event and takes the host back after them. A host with nothing left to do is released right away.
+- The result of a parallel or sharded run has `details.hosts`, the number of subtasks each host ran.
 - Playwright, `node --test` and `bun test` runs report counts, failures and `no_tests` in the result, as pytest, Jest, Vitest and `go test` runs do. They're recognized through `npm test` and `bun run test` too.
 - A run that waits for a host records its command and directory in the queue, and a host's lock records the directory of the run that holds it.
 
 ### Changed
 
+- Parallel subtasks start longest first, going by earlier runs, so a slow one no longer starts last and holds up the run. A host takes the subtasks pinned to it before the ones any host can run. The times are kept in `~/.rr/history`.
+- A subtask's `pull:` runs as soon as that subtask ends, while its host is still locked. It used to run after the whole task, when another run could already have replaced the files.
 - Parallel tasks check `require` for each subtask. A host that's missing a tool only loses the subtasks that need it.
+- When a parallel subtask moves to another host, `details.reason` can also be `lock_failed`, `lock_lost`, `sync_failed` or `missing_requirements`. These used to be reported as a connection problem or not at all.
 - `rr setup` points to `replaces` and `rr hook` as the last step, and its guide has a section on coding agents.
 
 ### Fixed

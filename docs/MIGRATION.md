@@ -64,6 +64,10 @@ rr prune
 
 **A missing tool no longer rules a host out of a whole parallel task.** `require` is checked for each subtask, so the host still runs the subtasks that don't need the tool.
 
+**Parallel runs let other runs in.** A parallel task used to hold each host until the whole task ended. Now runs from other directories can use the host between two subtasks. rr syncs again if one of them replaced the project's files, but a server or database that a `setup:` command left running may meet another project's run. Give such a project ports of its own.
+
+**Subtask files are pulled right after each subtask.** Files that a later subtask writes aren't there yet when an earlier one's `pull:` runs. Put the `pull:` on the subtask that writes them.
+
 **Some host `dir` values are refused.** rr won't sync into the login user's home directory, a parent of it or `/`, because the sync would delete whatever isn't in the project. It also refuses a `dir` with a wildcard, a shell variable, a `~name` or a space at either end. Use a directory of its own, such as `~/rr/${PROJECT}`.
 
 **The host's `ssh` entry wins over `~/.ssh/config`.** With `ssh: alice@box:2222`, a `User` or `Port` set for `box` in `~/.ssh/config` used to replace the entry's for commands, while rsync used the entry's. Both use the entry's now. If you relied on the config's values, take the user or port out of the entry.

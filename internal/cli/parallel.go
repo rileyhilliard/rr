@@ -820,7 +820,7 @@ func PrintParallelHelp() {
   --dry-run       Show execution plan without running
 
 Parallel tasks run multiple subtasks concurrently across available hosts.
-Each subtask is assigned to a host using work-stealing for optimal load balancing.
+Each free host takes the next subtask, longest first, until none are left.
 
 Example:
   rr test-all               Run all tests in parallel

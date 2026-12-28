@@ -220,7 +220,7 @@ tasks:
     fail_fast: false
 ```
 
-Each instance runs independently and is distributed across available hosts via work-stealing. This is useful for detecting flaky tests by running the same test suite multiple times in parallel.
+Each instance runs independently and is shared out over the available hosts. This is useful for detecting flaky tests by running the same test suite multiple times in parallel.
 
 For ad-hoc flake detection without config changes, use `--repeat` (on `rr run` and single-command tasks without `depends`):
 
@@ -284,9 +284,9 @@ tasks:
         dest: ./artifacts
 ```
 
-Pulls run after every subtask finishes, pass or fail, one at a time from the host each subtask ran on. Each subtask's files land in `<dest>/<name>_<index>/`, named like the subtask's log file: its name with `/ \ : * ? " < > |` replaced by `-`, then its position in the `parallel:` list (here `./artifacts/test-unit_0/unit.xml` and `./artifacts/test-integration_1/integration.xml`), so shards can't overwrite each other locally. A failed pull is reported (a `pull` `failed` event with `details.task`) and doesn't change the exit code. Nothing is pulled for local runs or after Ctrl+C.
+Each subtask's files are pulled as soon as it ends, pass or fail, before its host runs anything else. They land in `<dest>/<name>_<index>/`, named like the subtask's log file: its name with `/ \ : * ? " < > |` replaced by `-`, then its position in the `parallel:` list (here `./artifacts/test-unit_0/unit.xml` and `./artifacts/test-integration_1/integration.xml`), so shards can't overwrite each other locally. A failed pull is reported (a `pull` `failed` event with `details.task`) and doesn't change the exit code. After a local run the files are copied from the project directory. Nothing more is pulled after Ctrl+C.
 
-Subtasks that run on the same host share one remote directory, so they must write to distinct paths. Two subtasks both writing `reports/junit.xml` on one host overwrite each other before the pull.
+Subtasks that run on the same host share one remote directory, so they must write to distinct paths. Two subtasks both writing `reports/junit.xml` on one host can mix up: if the second writes nothing, its pull copies the first one's file.
 
 ### Forwarding Args to Subtasks
 
@@ -335,15 +335,11 @@ rr test-all --dry-run   # Preview what would run
 rr test-all --local     # Run on this machine (the local host, if configured)
 ```
 
-### Work-Stealing Distribution
+### How Subtasks Are Shared Out
 
-Tasks are distributed using a work-stealing queue. All subtasks go into a shared channel, and each host pulls tasks as it becomes available.
+Each free host takes one subtask, runs it and comes back for the next, so fast hosts run more. A host takes subtasks pinned to it (`hosts:`) first, then the longest, going by earlier runs. List order doesn't matter, and there's no need to balance the list by hand: write more, smaller subtasks (or `shards: N`, about twice the number of hosts) and let rr place them. The result's `details.hosts` shows how many each host ran.
 
-**Performance-based optimization:** After the first task completes on each host, rr tracks completion times to identify slow hosts. Slow hosts wait before grabbing additional tasks, giving fast hosts priority. This improves distribution across heterogeneous machines (e.g., M4 vs M1).
-
-For example, with 6 tasks across 3 hosts of varying speeds:
-- Without optimization: 2-2-2 distribution (round-robin pattern)
-- With optimization: 3-2-1 distribution (fast host grabs more work)
+Between subtasks, runs from other directories that are waiting for the host go first (a `lock` `yielded` event). So a long gate doesn't block a teammate's or another agent's short run for more than one subtask. A single command holds its host until it ends.
 
 ### Log Storage
 

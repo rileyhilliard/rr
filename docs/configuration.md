@@ -611,11 +611,24 @@ lock:
 3. If another instance holds the lock, `rr` waits up to `timeout`, retrying every 2 seconds. It reports the holder once when the wait starts (a `lock` `waiting` event, or the spinner text with `--pretty`). Ctrl+C or SIGTERM stops the wait: nothing runs, and `rr` exits 130 with `INTERRUPTED`
 4. If the holder's heartbeat is older than `stale`, the lock is considered abandoned and taken over with a warning
 5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken immediately without waiting for `stale`. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
-6. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. A parallel task releases its hosts before it pulls its subtasks' files, and `rr pull` on its own doesn't take the lock
+6. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. `rr pull` on its own doesn't take the lock
+7. A parallel or sharded run holds a host only while it has something to run there, and lets waiting runs in after each subtask. See [Sharing hosts between runs](#sharing-hosts-between-runs)
 
 Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place after 20 seconds. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
 
 `rr ps` shows who holds each host and which runs are waiting for it, in order. It only reads, so it's safe to run at any time. `rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock.
+
+### Sharing hosts between runs
+
+A parallel or sharded run doesn't keep a host for its whole length:
+
+- After each subtask, rr checks whether a run from another directory is waiting for that host. If so, that run goes first, and this one gets in line behind it for its next subtask. A short test run waits for the subtask that's in progress, not for the rest of a long suite.
+- While it waits, the run's other hosts carry on with its remaining subtasks. rr syncs the host again only if another run replaced the project's files there in the meantime.
+- A host with nothing left to run is released right away, even if other hosts are still busy.
+
+When a run lets others in, it emits a `lock` `yielded` event with their details in `holders`. `--pretty` prints a line instead. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host.
+
+A single command holds its host until it ends. If a suite takes minutes and blocks others, split it with [`shards`](#sharded-task).
 
 ### Load balancing with multiple hosts
 
@@ -748,17 +761,18 @@ tasks:
 
 Run with: `rr test`
 
-**How it works (work-stealing queue):**
+**How subtasks are shared out:**
 
-1. All subtasks are placed in a shared queue
-2. One worker per host pulls tasks from the queue (a subtask with `hosts:` only goes to a worker for one of its allowed hosts)
-3. Files are synced and locks acquired once per host (not per task)
-4. After first tasks complete, rr tracks host performance
-5. Slow hosts wait before grabbing additional tasks, giving fast hosts priority
-6. Output is captured and shown in a summary when complete
-7. Logs are saved to `<logs.dir>/<task>-<timestamp>/` (default `~/.rr/logs`)
+1. Every free host takes one subtask, runs it, and comes back for the next, so a fast host ends up running more of them. A host runs one subtask at a time.
+2. A host takes subtasks pinned to it with `hosts:` first, since other hosts can do the rest.
+3. After that, the longest goes first, so a slow subtask doesn't start last and hold up the run. rr knows the times from earlier runs. A subtask it hasn't timed yet counts as long.
+4. A host is locked and synced when it takes its first subtask. It's released when there's nothing left for it, and in between it [lets waiting runs in](#sharing-hosts-between-runs).
+5. If a host can't be reached, locked or synced, its subtasks go to the others.
+6. Output is captured and shown in a summary at the end. Logs are saved to `<logs.dir>/<task>-<timestamp>/` (default `~/.rr/logs`).
 
-This performance-based work-stealing ensures efficient distribution across heterogeneous hosts. If you have 6 tasks across 3 hosts where one host is slower, the fast hosts grab more tasks (e.g., 3-2-1 distribution) instead of round-robin (2-2-2).
+The result's `details.hosts` counts the subtasks each host ran. If one host ran everything, look there first.
+
+Times are kept in `~/.rr/history/<project>.json` on your machine, for subtasks that passed in a run without arguments. They only affect the order. You can delete the file at any time.
 
 #### Sharded task
 
@@ -1078,11 +1092,11 @@ Sources are paths or globs relative to the host's `dir`. `dest` defaults to the 
 
 **Subtasks of a parallel task** pull too, with three differences:
 
-- Pulls run after every subtask has finished, pass or fail, one at a time, each from the host its subtask ran on.
+- Each subtask's files are pulled as soon as it ends, pass or fail, before the host runs anything else.
 - Each subtask's files land in `<dest>/<name>_<index>/` (`./<name>_<index>/` when `dest` is unset), the same stem as the subtask's log file: the name with `/ \ : * ? " < > |` replaced by `-`, then the subtask's position in the flattened `parallel:` list, starting at 0. `test:unit` listed first lands in `test-unit_0/`. The index makes every directory unique, so shards with the same output paths, or a subtask listed twice, don't overwrite each other locally.
-- Nothing is pulled after Ctrl+C.
+- Nothing more is pulled after Ctrl+C. If it stops a pull that's in progress, rr exits 130 without a result event, even when every subtask passed.
 
-Subtasks that run on the same host share one remote directory, so they overwrite each other there unless each writes to its own path, such as a junit file named after the subtask. `pull:` on the parallel task itself does nothing and produces a config warning.
+Subtasks that run on the same host share one remote directory, and files left by an earlier subtask are still there for the next. Have each write to its own path, such as a junit file named after the subtask. `pull:` on the parallel task itself does nothing and produces a config warning.
 
 ### Host-restricted tasks
 

@@ -285,7 +285,7 @@ tasks:
 
 `rr test-pipeline` runs only the pipeline shards, and `rr test` runs everything. A shard you add to `test-pipeline` is picked up by `test` automatically. To keep a subtask on specific machines (a GPU box, say, or away from a production host), give it a `hosts:` list, and the parallel scheduler honors it.
 
-Each parallel run writes per-task logs and a `summary.json` to `~/.rr/logs/<task>-<timestamp>/`. `rr logs` lists recent runs. A subtask's `pull:` runs after the whole group finishes, pass or fail, and lands in `<dest>/<subtask>_<index>/`, named like the subtask's log file, so shards don't overwrite each other's reports. Subtasks that share a host also share its remote directory, so give each one its own output path.
+Each parallel run writes per-task logs and a `summary.json` to `~/.rr/logs/<task>-<timestamp>/`. `rr logs` lists recent runs. A subtask's `pull:` runs as soon as it ends, pass or fail, and lands in `<dest>/<subtask>_<index>/`, named like the subtask's log file, so shards don't overwrite each other's reports. Subtasks that share a host also share its remote directory, so give each one its own output path.
 
 Output modes:
 
@@ -365,9 +365,9 @@ hosts:
 
 Sync is rsync with defaults that skip `.git` and dependency folders and keep remote-only directories (like a `.venv` built on the remote) in place. Each sync writes a `.rr-source` marker recording which machine and directory the tree came from. If you sync over a mirror owned by a different checkout, rr warns you before overwriting it.
 
-Before running a command, rr takes a lock on the host by atomically creating a directory under `/tmp` on the remote. If the host is locked, rr tries the next one. If every host is locked, it cycles through them until one frees up, reporting who holds each lock while it waits. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after 90 seconds (`lock.stale`), and one left by a killed rr process on your own machine is cleared right away. `rr unlock` clears one by hand. [ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the internals.
+Before running a command, rr takes a lock on the host by atomically creating a directory under `/tmp` on the remote. If the host is locked, rr tries the next one. If every host is locked, it cycles through them until one frees up, reporting who holds each lock while it waits. A parallel or sharded run lets waiting runs in after each subtask, so a short run doesn't sit behind a whole suite. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after 90 seconds (`lock.stale`), and one left by a killed rr process on your own machine is cleared right away. `rr unlock` clears one by hand. [ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the internals.
 
-rr recognizes pytest, Jest, and Go test output from the command and parses the counts and failures into the result event. Parallel runs report the same per task.
+rr recognizes pytest, Jest, Vitest, Go test, Playwright, `node --test` and Bun output and parses the counts and failures into the result event. Parallel runs report the same per task.
 
 ## Commands
 

@@ -74,6 +74,8 @@ internal/
   host/              # Host selection with ordered SSH fallback, probing, caching
   sync/              # Rsync wrapper with progress parsing
   exec/              # Command execution (SSH and local), task runner
+  parallel/          # Parallel and sharded runs: schedule, host workers, summaries
+  hook/              # Judges agents' shell commands for `rr hook`
   lock/              # Distributed locking via atomic mkdir on remote
   doctor/            # Diagnostic checks (SSH, rsync, config, hosts)
   monitor/           # Real-time TUI dashboard (Bubble Tea)
@@ -92,7 +94,9 @@ pkg/sshutil/         # Reusable SSH client utilities
 
 3. **Lock System** (`internal/lock/`): Creates a `<lock.dir>/rr.lock/` directory on the remote (default `/tmp/rr-locks/rr.lock/`) with holder info in `info.json`. The lock is per host, not per project. A heartbeat touches `info.json` every 30s, and a lock is stale when that file's mtime is older than `lock.stale`. A dead holder on this machine is reclaimed at once, unless its local-host job (`job_pgid`) is still running; such a lock is never stale. Waiting runs queue in `rr.queue/` and the longest waiter goes next (`queue.go`). `Acquire` polls every 2s, reports the holder once (`WithWaitFunc` -> `lock` `waiting` event), and stops with `ErrInterrupted` (exit 130) when its context ends (`WithContext`). `Release` is idempotent.
 
-4. **Output Formatters** (`internal/output/formatters/`): `ParseRunOutcome` detects the test framework from the command and run log, and extracts counts, failures, and the no-tests signal once. The JSON result details and the `--pretty` failure block both render from that outcome.
+4. **Parallel Runs** (`internal/parallel/`): `schedule.go` decides which subtask a host runs next (pinned to it first, then never timed, then longest) and does no I/O. `host_loop.go` is what a host does: connect, lock, run subtasks, yield to waiting runs between them (`Lock.Yield`), release as soon as it has nothing to run. A worker never holds a subtask while it waits for a lock. `history.go` keeps durations in `~/.rr/history`. Shards (`shards: N`) become ordinary subtasks before they get here.
+
+5. **Output Formatters** (`internal/output/formatters/`): `ParseRunOutcome` detects the test framework from the command and run log, and extracts counts, failures, and the no-tests signal once. The JSON result details and the `--pretty` failure block both render from that outcome.
 
 ## Error Handling Pattern
 

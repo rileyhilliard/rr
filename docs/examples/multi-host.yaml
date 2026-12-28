@@ -69,7 +69,7 @@ tasks:
       - build-linux
       - build-arm
     fail_fast: true
-    # Subtask pull: isn't applied inside a parallel run (see usage below)
+    # Each subtask's pull: files land in a directory of its own (see usage below)
 
   docker-build:
     description: Build Docker image
@@ -113,12 +113,8 @@ tasks:
 #
 # Pulling build artifacts back:
 #   rr build-linux and rr build-arm pull their binaries into ./dist/ via the
-#   task's pull: setting. Parallel runs (rr release) don't apply subtask pull:,
-#   so fetch artifacts afterwards with rr pull:
-#
-#   rr release && \
-#     rr pull dist/myapp-linux-amd64 --host linux-server --dest ./dist/ && \
-#     rr pull dist/myapp-linux-arm64 --host raspberry-pi --dest ./dist/
+#   task's pull: setting. In a parallel run (rr release) each subtask's files
+#   land in a directory of its own: ./dist/build-linux_0/ and ./dist/build-arm_1/.
 #
 # Load balancing behavior:
 #   - With multiple hosts and no --host flag, rr tries each host until one is free
@@ -129,4 +125,4 @@ tasks:
 # Flake detection:
 #   - Use --repeat N to run a command/task N times in parallel
 #   - Or list the same task multiple times in a parallel block
-#   - Tasks are distributed across available hosts via work-stealing
+#   - Each free host takes the next one until none are left
