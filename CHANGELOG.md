@@ -5,6 +5,74 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking Changes
+
+Each of these has upgrade steps in [docs/MIGRATION.md](docs/MIGRATION.md).
+
+- `ps`, `locks` and `hook` are rr commands now, so a task can't have one of those names.
+- A lock directory the host can't create, write or remove is reported as `LOCK_FAILED`. It used to be `LOCK_HELD`, which now only means that another run holds the lock.
+- A sync removes more from the host than before: see "Hosts clean up after themselves" below.
+- `rr prune` takes each host's lock. A busy host is skipped and reported, and the command exits 1. The entries in its JSON have a reason, source and last sync.
+
+### Added
+
+- `shards: N` on a task splits its test suite over your hosts, with no subtasks to write. `rr test` runs N commands on whichever hosts are free, and `rr test path/to/file` stays one command on one host. rr adds `--shard=i/N`, which Vitest, Jest, Playwright and Bun understand, and other runners can use `{shard}` and `{shards}`. `--shards N` splits any single run and `--dry-run` shows each command.
+- `rr hook` sends coding agents to rr. List the local commands a task stands in for under `replaces:`, add `rr hook` as a `PreToolUse` hook in Claude Code or Codex, and an agent that types `npx vitest run a.test.ts` is given `rr test a.test.ts` instead. `RR_LOCAL=1` in front of a command runs it locally. It lets through anything it can't read.
+- `rr ps` (or `rr locks`) shows who holds each host, since when, and which runs are waiting, in order. It changes nothing on the hosts.
+- Hosts clean up after themselves. After a sync, rr removes the directories next to the project's own that nothing needs: ones synced from this machine whose local directory is gone, and ones not synced for 14 days. Before, it only removed this project's deleted worktrees. `defaults.prune_idle_days` in `~/.rr/config.yaml` sets the limit, and `sync.prune_worktrees: false` keeps a project's directories. Directories are deleted in the background, so a sync doesn't wait for a large `node_modules`.
+- Playwright, `node --test` and `bun test` runs report counts, failures and `no_tests` in the result, as pytest, Jest, Vitest and `go test` runs do. They're recognized through `npm test` and `bun run test` too.
+- A run that waits for a host records its command and directory in the queue, and a host's lock records the directory of the run that holds it.
+
+### Changed
+
+- Parallel tasks check `require` for each subtask. A host that's missing a tool only loses the subtasks that need it.
+- `rr setup` points to `replaces` and `rr hook` as the last step, and its guide has a section on coding agents.
+
+### Fixed
+
+Parallel runs and locking:
+
+- In a parallel task, a host locked by another run took a subtask and held it until its lock freed, so the whole run waited for that host while others sat idle. A host now takes its lock before it takes a subtask. It joins if the lock frees in time, and the run ends without it if the other hosts finish first. `--pretty` prints who holds the lock. (#320)
+- A parallel host that hit `lock.timeout` failed the subtask it held, and could keep taking and failing more. It now drops out with a `lock` `warn` event and leaves the queue to the other hosts. Subtasks fail with `LOCK_HELD` only when no other host may run them.
+- Ctrl+C during a parallel run left out the subtasks that hadn't started. They're now in `details.failures` as `INTERRUPTED`.
+- `--repeat` runs waited for a locked host without saying so. They now emit the same `lock` and re-queue events as parallel tasks, and exit 130 on Ctrl+C before anything has started.
+- A lock directory that couldn't be created (not writable, disk full) looked like a lock held by an unknown run, so rr waited for all of `lock.timeout`. It now fails right away with the host's own message. With several hosts, that host is skipped with a warning. (#304)
+- If a machine slept past `lock.stale` while it held a host, another run could take the lock, and the first run removed that lock when it woke up. rr now leaves a lock that names another run alone.
+- `--stream` printed a task's output only once the task had ended. It now prints each line as it arrives. (#301)
+- `--pull` and `pull:` released the lock before copying, so a waiting run could sync over the files being pulled. The lock is now held until the pull ends. Pulls also compare contents, so a file that changed without a new size or time is no longer skipped. (#290)
+- A task with dependencies exits 130 when it's interrupted.
+
+Sync:
+
+- A host `dir` of `~`, `/` or a parent of the login user's home directory made sync delete everything there that wasn't in the project, `~/.ssh` included. rr now refuses to sync there, and refuses a `dir` containing characters the remote shell would expand. `rr host remove` makes the same check before it deletes anything. (#310)
+- `rr sync` from a subdirectory replaced the whole remote project with that subdirectory. It now syncs the project root. (#289)
+- Outside git, `${PROJECT}` was the name of the current directory, so runs from two projects' `src/` directories overwrote each other. It's now the name of the directory that holds `.rr.yaml`. (#316, #317)
+- A `.gitignore` pattern such as `docs/build/` also kept `pkg/docs/build/` from being synced. Patterns with a slash are now tied to the `.gitignore`'s directory, as in git. (#302)
+- A very long line of rsync output could stall a sync that held the lock. (#314)
+- Cleanup removed the live worktree directories of a second clone of the same repository.
+
+SSH:
+
+- rr and rsync could reach different machines or users for one host. A user or port in the host's `ssh` entry now wins over `~/.ssh/config` for both, and `HostKeyAlias` is read. (#288, #299, #311)
+- A server that accepted the connection but never answered as SSH held rr forever. rr now gives up after `probe_timeout` and moves on to the next host. (#312)
+- Parallel tasks ignored `probe_timeout` and always waited 5 seconds.
+
+Monitor, logs, install:
+
+- `rr monitor` showed a host as idle once its run was older than `lock.stale`, read macOS CPU too high, and could stop refreshing a host whose connection had dropped silently. (#298)
+- `rr monitor` showed no GPU metrics on a host with several GPUs. It now combines them. (#259)
+- `rr logs clean` and log retention could delete directories in `logs.dir` that rr hadn't created. (#303)
+- The kubectl and AWS CLI installers downloaded a program for the wrong CPU on ARM Linux and Intel Macs. (#306)
+- `rr update` failed with a permission error on Linux. On native Windows it failed after the download, and now says up front that it isn't supported. (#260, #305)
+- The `go install` command that `rr update` suggests named a path with no program in it. (#315)
+- `install.sh` exited 1 after a successful install. It also reads `RR_INSTALL_DIR` now, for installing somewhere other than `/usr/local/bin`.
+
+### Security
+
+- `rr update` and `install.sh` check the download against the release's `checksums.txt` and leave the installed rr alone if it doesn't match. (#305)
+
 ## [0.30.1] - 2026-12-28
 
 ### Changed
@@ -14,10 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- In a parallel task, a host locked by another run took a subtask and held it until its lock freed, so the whole run waited for that host while others sat idle. A host now takes its lock before it takes a subtask. It joins if the lock frees in time, and the run ends without it if the other hosts finish first. `--pretty` prints who holds the lock. (#320)
-- A parallel host that hit `lock.timeout` failed the subtask it held, and could keep taking and failing more. It now drops out with a `lock` `warn` event and leaves the queue to the other hosts. Subtasks fail with `LOCK_HELD` only when no other host may run them.
-- Ctrl+C during a parallel run left out the subtasks that hadn't started. They're now in `details.failures` as `INTERRUPTED`.
-- `--repeat` runs waited for a locked host without saying so. They now emit the same `lock` and re-queue events as parallel tasks, and exit 130 on Ctrl+C before anything has started.
 - A remote command that ignored SIGINT kept running after its `timeout`, because closing an SSH session doesn't stop the command. rr now kills it.
 - Ctrl+C on a remote command left its background processes running on the host. rr now stops them if the command exits within 3 seconds. A command that takes longer to clean up is left to finish, as before, and its background processes are left too.
 - On a local host whose shell is zsh, Ctrl+C could cut off a command's cleanup when the command was part of a pipeline. In `pytest 2>&1 | tee test.log`, zsh exited when `tee` did, so rr took the run to be over and killed pytest during its teardown. zsh now waits for the whole pipeline, as other shells do.

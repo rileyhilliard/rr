@@ -12,6 +12,7 @@ This document covers breaking changes and upgrade instructions between versions.
 ## Contents
 
 - [Version compatibility](#version-compatibility)
+- [Upgrading to v0.31.0](#upgrading-to-v0310-host-cleanup-lock_failed-reserved-names)
 - [Upgrading from v0.28.0](#upgrading-from-v0280-local-host-routing-task-pins-config-search-lock-interrupts)
 - [Upgrading to v0.27.0](#upgrading-to-v0270-doctor-exit-codes-error-codes-case-sensitive-names)
 - [Upgrading to v0.26.0](#upgrading-to-v0260-worktree-pruning)
@@ -34,6 +35,40 @@ version: 1  # Current schema version
 When the schema changes in incompatible ways, the version number bumps. rr refuses to load a config whose `version` is newer than it supports and tells you to upgrade rr. The schema is still at `version: 1`: every change below happened without a bump, so check the sections for the releases you're skipping.
 
 rr is pre-1.0, so breaking changes ship in minor releases. [CHANGELOG.md](../CHANGELOG.md) has the full detail for each version.
+
+## Upgrading to v0.31.0 (host cleanup, LOCK_FAILED, reserved names)
+
+**Syncs clean up more on your hosts.** After a sync, rr used to remove the directories of this project's deleted worktrees. It now also removes directories synced from this machine whose local directory is gone, and ones you haven't synced for 14 days, for every project beside this one on the host. An idle project gets a full sync the next time you run it. If you keep something in a synced directory that exists only on the host (a database, build output, a downloaded model), do one of these before you upgrade:
+
+- Set `sync.prune_worktrees: false` in that project's `.rr.yaml`.
+- Set `defaults.prune_idle_days: 0` in `~/.rr/config.yaml` to keep idle directories of every project.
+
+Directories last synced by an older rr are left alone by syncs. Clear those once by hand, and look at the list first, because this can't be undone:
+
+```bash
+rr prune --dry-run
+rr prune
+```
+
+[Remote cleanup](configuration.md#remote-cleanup) has all the rules.
+
+**`rr prune` skips busy hosts.** It takes each host's lock now. A host that's running something is left alone with status `busy`, and the command exits 1 with `LOCK_HELD` after pruning the others. In its JSON, `removed` is a list of objects instead of strings:
+
+```json
+{"dir": "~/rr/shop@old-branch", "reason": "worktree_gone", "source": "/Users/me/code/shop-old", "synced_at": "2026-12-01T09:30:00Z"}
+```
+
+**`LOCK_FAILED` is a new error code.** You get it when the host can't create, write or remove its lock, for example because `lock.dir` isn't writable or the disk is full. These failures used to be `LOCK_HELD`. If a script waits or runs `rr unlock` on `LOCK_HELD`, that's still right, but `LOCK_FAILED` needs the host fixed.
+
+**Tasks can't be named `ps`, `locks` or `hook`.** They're commands now. Rename the task in `.rr.yaml`.
+
+**A missing tool no longer rules a host out of a whole parallel task.** `require` is checked for each subtask, so the host still runs the subtasks that don't need the tool.
+
+**Some host `dir` values are refused.** rr won't sync into the login user's home directory, a parent of it or `/`, because the sync would delete whatever isn't in the project. It also refuses a `dir` with a wildcard, a shell variable, a `~name` or a space at either end. Use a directory of its own, such as `~/rr/${PROJECT}`.
+
+**The host's `ssh` entry wins over `~/.ssh/config`.** With `ssh: alice@box:2222`, a `User` or `Port` set for `box` in `~/.ssh/config` used to replace the entry's for commands, while rsync used the entry's. Both use the entry's now. If you relied on the config's values, take the user or port out of the entry.
+
+**`${PROJECT}` outside git is the directory that holds `.rr.yaml`.** It used to be the directory you ran rr from. If you ran rr from a subdirectory of a project that isn't in git, the next run syncs to a new directory on the host. The old one is yours to delete.
 
 ## Upgrading from v0.28.0 (local host routing, task pins, config search, lock interrupts)
 
