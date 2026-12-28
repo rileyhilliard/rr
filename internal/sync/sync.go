@@ -8,10 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -748,82 +748,106 @@ func remoteDirMtime(conn *host.Connection, remotePath, dir, lockfile string) (mt
 	return mtime, true, nil
 }
 
-// unsafeRemoteDirExit is the exit code ensureRemoteDirScript uses to refuse a
+// unsafeRemoteDirExit is the exit code checkRemoteDirScript uses to refuse a
 // directory. mkdir and the shells don't use it.
 const unsafeRemoteDirExit = 93
 
-// ensureRemoteDirScript creates the directory $1 and refuses it if it is the
-// filesystem root, a home directory or a parent of one. $2 is the home
-// directory of the user named in a "~user" path, or empty.
+// createRemoteDirScript creates the directory $1. For a directory that is
+// already there it does nothing, so checking afterwards still leaves a refused
+// directory as it was, and the check sees where a path such as "~/new/.." leads
+// once "new" exists.
+const createRemoteDirScript = `mkdir -p -- "$1" || exit; `
+
+// checkRemoteDirScript refuses the directory $1 if it is the filesystem root,
+// the login user's home directory or a parent of it. $2 is that home as the
+// login shell spells it, which is set even when $HOME isn't. A directory that
+// doesn't exist passes.
 //
 // It compares with -ef (same file on disk), because one directory can have
 // several spellings: symlinks, doubled slashes, another case on macOS. The
-// parents of home are walked twice, as $HOME spells it and with symlinks
-// resolved, because the two can go through different directories.
+// parents of home are walked twice, as spelled and with symlinks resolved,
+// because the two can go through different directories.
 //
-// The check comes after mkdir so it sees where a path such as "~/new/.." leads
-// once "new" exists. For a directory that is already there, mkdir -p does
-// nothing, so refusing one leaves the host as it was.
-var ensureRemoteDirScript = fmt.Sprintf(`
-mkdir -p -- "$1" || exit
-[ "$1" -ef / ] && exit %[1]d
-for home in "$HOME" "$(cd 2>/dev/null && pwd -P)" "$2"; do
-  while [ "${home#/}" != "$home" ]; do
-    [ "$1" -ef "$home" ] && exit %[1]d
-    home=${home%%/*}
-  done
-done
-exit 0
-`, unsafeRemoteDirExit)
+// The script has to stay on one line without a "!": in csh, neither a newline
+// nor history expansion is literal inside single quotes.
+var checkRemoteDirScript = fmt.Sprintf(`[ "$1" -ef / ] && exit %[1]d; `+
+	`for home in "$2" "$(cd 2>/dev/null && pwd -P)"; do `+
+	`until [ "${home#/}" = "$home" ]; do `+
+	`[ "$1" -ef "$home" ] && exit %[1]d; `+
+	`home=${home%%/*}; `+
+	`done; done; exit 0`, unsafeRemoteDirExit)
 
-// namedHomeRe splits a "~user" or "~user/path" directory. The name part covers
-// everything a shell expands after a tilde, "~+" included.
-var namedHomeRe = regexp.MustCompile(`(?s)^(~[A-Za-z0-9._+-]+)(?:/(.*))?$`)
-
-// ensureRemoteDirCmd returns the command that runs ensureRemoteDirScript for
-// remoteDir. The login shell expands a leading tilde, "~user" included, as it
-// does for the path rsync sends. The script itself runs in sh, so the login
-// shell's dialect and aliases don't matter.
-func ensureRemoteDirCmd(remoteDir string) string {
-	dir, namedHome := util.ShellQuotePreserveTilde(remoteDir), "''"
-	if m := namedHomeRe.FindStringSubmatch(remoteDir); m != nil {
-		dir, namedHome = m[1]+"/"+util.ShellQuote(m[2]), m[1]
+// validateRemoteDir refuses the directories that rr and rsync read differently,
+// so a check on the host would look at one path and rsync would write to
+// another. The remote shell drops a newline from the path rsync sends, and
+// expands "~name", which rr's own commands quote.
+func validateRemoteDir(hostName, remoteDir string) error {
+	if strings.ContainsFunc(remoteDir, unicode.IsControl) {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("Host '%s' has a line break or another control character in its 'dir': %q", hostName, remoteDir),
+			"Write 'dir' on one line in ~/.rr/config.yaml, without '|' or '>'.")
 	}
-	return fmt.Sprintf("sh -c %s sh %s %s", util.ShellQuote(ensureRemoteDirScript), dir, namedHome)
+	if strings.HasPrefix(remoteDir, "~") && remoteDir != "~" && !strings.HasPrefix(remoteDir, "~/") {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("Host '%s' has a 'dir' rr can't use: '%s' starts with '~' and a name", hostName, remoteDir),
+			"Use ~/ for the login user's home directory, or an absolute path.")
+	}
+	return nil
+}
+
+// runRemoteDirScript runs script on the host with remoteDir as $1 and returns
+// an ErrConfig error if it refuses the directory. action names what the script
+// does, for the error when it fails.
+//
+// The login shell expands the leading tilde, as it does for the path rsync
+// sends. The script itself runs in sh, so the login shell's dialect and
+// aliases don't matter.
+func runRemoteDirScript(client sshutil.SSHClient, hostName, remoteDir, action, script string) error {
+	if err := validateRemoteDir(hostName, remoteDir); err != nil {
+		return err
+	}
+
+	cmd := fmt.Sprintf("sh -c %s sh %s ~", util.ShellQuote(script), util.ShellQuotePreserveTilde(remoteDir))
+	_, stderr, exitCode, err := client.Exec(cmd)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.ErrSync,
+			fmt.Sprintf("Couldn't %s remote directory", action),
+			"Check your SSH connection.")
+	}
+	if exitCode == unsafeRemoteDirExit {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("Host '%s' has an unsafe 'dir': '%s' is the login user's home directory, or a directory that contains it", hostName, remoteDir),
+			"Sync deletes everything in it that isn't in the project. Set 'dir' to a directory just for the project, like ~/rr/${PROJECT}.")
+	}
+	if exitCode != 0 {
+		return errors.New(errors.ErrSync,
+			fmt.Sprintf("Couldn't %s remote directory %s", action, remoteDir),
+			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+	}
+	return nil
+}
+
+// CheckRemoteDir returns an error unless it's safe to delete remoteDir, a
+// host's expanded dir: ErrConfig when it is the filesystem root, the login
+// user's home directory or a parent of it, ErrSync when the host couldn't
+// answer. A directory that doesn't exist is safe.
+func CheckRemoteDir(client sshutil.SSHClient, hostName, remoteDir string) error {
+	return runRemoteDirScript(client, hostName, remoteDir, "check", checkRemoteDirScript)
 }
 
 // ensureRemoteDir creates the remote sync directory if it doesn't exist.
 // rsync requires the target directory (or at least its parent) to exist.
 //
-// It returns an ErrConfig error when the directory is the filesystem root, a
-// home directory or a parent of one: rsync runs with --delete, so syncing
-// there would wipe the user's files. Only the host can tell what the path
-// resolves to, which is why config validation doesn't check it.
+// It returns an ErrConfig error for the directories CheckRemoteDir refuses:
+// rsync runs with --delete, so syncing there would wipe the user's files. Only
+// the host can tell what the path resolves to, which is why config validation
+// doesn't check it.
 func ensureRemoteDir(conn *host.Connection) error {
 	if conn == nil || conn.Client == nil {
 		return errors.New(errors.ErrSync,
 			"No SSH connection available",
 			"Connect to the remote host first.")
 	}
-
-	remoteDir := config.ExpandRemote(conn.Host.Dir)
-
-	_, stderr, exitCode, err := conn.Client.Exec(ensureRemoteDirCmd(remoteDir))
-	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrSync,
-			"Couldn't create remote directory",
-			"Check your SSH connection.")
-	}
-	if exitCode == unsafeRemoteDirExit {
-		return errors.New(errors.ErrConfig,
-			fmt.Sprintf("Won't sync to '%s' on host '%s': it's a home directory, or a directory that contains one", remoteDir, conn.Name),
-			"Sync deletes everything in it that isn't in the project. Set the host's 'dir' to a directory just for the project, like ~/rr/${PROJECT}.")
-	}
-	if exitCode != 0 {
-		return errors.New(errors.ErrSync,
-			fmt.Sprintf("Couldn't create remote directory %s", remoteDir),
-			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
-	}
-
-	return nil
+	return runRemoteDirScript(conn.Client, conn.Name, config.ExpandRemote(conn.Host.Dir),
+		"create", createRemoteDirScript+checkRemoteDirScript)
 }

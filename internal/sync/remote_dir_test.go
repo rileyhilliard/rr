@@ -27,7 +27,7 @@ import (
 type shellClient struct {
 	*sshtesting.MockClient
 	shell    string // path of the login shell
-	binDir   string // holds an "sh" that is the same shell
+	binDir   string // holds the "sh" the script runs in
 	home     string
 	startDir string
 }
@@ -46,18 +46,26 @@ func (c *shellClient) Exec(cmd string) ([]byte, []byte, int, error) {
 	return stdout.Bytes(), stderr.Bytes(), 0, err
 }
 
-// forEachShell runs test once per installed shell, as the login shell and as
-// sh, so the command is checked in each one's dialect.
+// forEachShell runs test once per installed login shell. A POSIX shell is also
+// used as the script's sh, so the script is checked in each one's dialect. A
+// csh can't be, so it gets the system's sh.
 func forEachShell(t *testing.T, test func(t *testing.T, shell, binDir string)) {
 	t.Helper()
-	for _, name := range []string{"sh", "dash", "bash", "zsh"} {
-		t.Run(name, func(t *testing.T) {
-			shell, err := exec.LookPath(name)
+	for _, login := range []struct {
+		name  string
+		posix bool
+	}{{"sh", true}, {"dash", true}, {"bash", true}, {"zsh", true}, {"csh", false}, {"tcsh", false}} {
+		t.Run(login.name, func(t *testing.T) {
+			shell, err := exec.LookPath(login.name)
 			if err != nil {
-				t.Skipf("%s not installed", name)
+				t.Skipf("%s not installed", login.name)
+			}
+			scriptShell := shell
+			if !login.posix {
+				scriptShell = "/bin/sh"
 			}
 			binDir := t.TempDir()
-			require.NoError(t, os.Symlink(shell, filepath.Join(binDir, "sh")))
+			require.NoError(t, os.Symlink(scriptShell, filepath.Join(binDir, "sh")))
 			test(t, shell, binDir)
 		})
 	}
@@ -143,7 +151,6 @@ func TestEnsureRemoteDir_RefusesHomeAndItsParents(t *testing.T) {
 		{name: "home is a symlink, dir is its target's parent", dir: "ROOT/home", home: "links/home"},
 		{name: "root when home doesn't exist", dir: "/", home: "home/gone"},
 		{name: "parent of a home that doesn't exist", dir: "ROOT/home", home: "home/gone"},
-		{name: "another user's home", dir: "~root"},
 	}
 
 	forEachShell(t, func(t *testing.T, shell, binDir string) {
@@ -206,6 +213,67 @@ func TestEnsureRemoteDir_CreatesOtherDirs(t *testing.T) {
 			})
 		}
 	})
+}
+
+// The login shell knows its user's home even when HOME isn't set, so the
+// script gets it as an argument. The fake sh drops HOME, which leaves the login
+// shell with a temp dir to expand "~" to rather than this machine's real home.
+func TestEnsureRemoteDir_RefusesHomeWithoutHOMEInScript(t *testing.T) {
+	forEachShell(t, func(t *testing.T, shell, binDir string) {
+		sh := filepath.Join(binDir, "sh")
+		scriptShell, err := os.Readlink(sh)
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(sh))
+		require.NoError(t, os.Symlink(scriptShell, filepath.Join(binDir, "script-sh")))
+		wrapper := "#!/bin/sh\nunset HOME\nexec script-sh \"$@\"\n"
+		require.NoError(t, os.WriteFile(sh, []byte(wrapper), 0755))
+
+		for _, dir := range []string{"~", ".", ".."} {
+			t.Run(dir, func(t *testing.T) {
+				home := filepath.Join(remoteTree(t), "home", "me")
+				client := &shellClient{shell: shell, binDir: binDir, home: home, startDir: home}
+				requireRefused(t, ensureRemoteDir(shellConn(client, dir)), dir)
+			})
+		}
+	})
+}
+
+// rsync and rr's own commands read these paths differently, so nothing on the
+// host can check them.
+func TestEnsureRemoteDir_RefusesAmbiguousDirWithoutAskingHost(t *testing.T) {
+	const (
+		controlChar = "control character in its 'dir'"
+		namedHome   = "Use ~/ for the login user's home directory, or an absolute path."
+	)
+	tests := []struct {
+		name string
+		dir  string
+		want string
+	}{
+		{name: "tilde and newline", dir: "~\n", want: controlChar},
+		{name: "start directory and newline", dir: ".\n", want: controlChar},
+		{name: "absolute home and newline", dir: "/home/me\n", want: controlChar},
+		{name: "carriage return inside a path", dir: "~/rr\r/app", want: controlChar},
+		{name: "named home", dir: "~root", want: namedHome},
+		{name: "named home with a domain", dir: "~me@corp.com", want: namedHome},
+		{name: "path below a named home", dir: "~me/rr/app", want: namedHome},
+		{name: "current directory shorthand", dir: "~+", want: namedHome},
+		{name: "home variable with a suffix", dir: "${HOME}work", want: namedHome},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &statFakeClient{MockClient: sshtesting.NewMockClient("box")}
+			conn := &host.Connection{Name: "box", Alias: "box-lan", Client: client, Host: config.Host{Dir: tt.dir}}
+
+			err := ensureRemoteDir(conn)
+
+			require.Error(t, err)
+			assert.True(t, errors.IsCode(err, errors.ErrConfig), "want a config error, got: %v", err)
+			assert.Contains(t, err.Error(), "'box'")
+			assert.Contains(t, err.Error(), tt.want)
+			assert.Empty(t, client.commands, "nothing may run on the host")
+		})
+	}
 }
 
 // This path leads nowhere until mkdir creates its missing part, and then it
