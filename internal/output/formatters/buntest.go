@@ -20,6 +20,9 @@ type bunError struct {
 // BunTestFormatter parses the output of `bun test`.
 type BunTestFormatter struct {
 	earlier runResults
+	// uncounted is set once an earlier run failed tests and printed no counts,
+	// as with --bail. The log's totals aren't known then.
+	uncounted bool
 
 	file      string
 	lastError bunError
@@ -96,10 +99,10 @@ func (f *BunTestFormatter) ProcessLine(line string) string {
 	}
 	switch {
 	case bunRunPattern.MatchString(line):
-		if f.counts != nil {
-			earlier := resultsOf(f)
+		if f.counts != nil || len(f.failures) > 0 {
+			earlier, uncounted := resultsOf(f), f.uncounted || f.counts == nil
 			f.Reset()
-			f.earlier = earlier
+			f.earlier, f.uncounted = earlier, uncounted
 		}
 	case bunNoTestsPattern.MatchString(line):
 		f.noTestsFound = true
@@ -224,6 +227,9 @@ func (f *BunTestFormatter) GetTestFailures() []output.TestFailure {
 // errors: bun already counts a file that failed to load as a failed test, on
 // top of the "1 error" line it prints.
 func (f *BunTestFormatter) GetTestCounts() (passed, failed, skipped, errors int) {
+	if f.uncounted {
+		return 0, 0, 0, 0
+	}
 	return f.earlier.passed + f.counts["pass"],
 		f.earlier.failed + f.counts["fail"],
 		f.earlier.skipped + f.counts["skip"] + f.counts["todo"],
@@ -234,7 +240,7 @@ func (f *BunTestFormatter) GetTestCounts() (passed, failed, skipped, errors int)
 // -t filter that matched nothing as every test skipped.
 func (f *BunTestFormatter) RanNothing() bool {
 	passed, failed, _, _ := f.GetTestCounts()
-	return passed+failed == 0 && (f.counts != nil || f.noTestsFound)
+	return passed+failed == 0 && !f.uncounted && (f.counts != nil || f.noTestsFound)
 }
 
 // Reset clears all accumulated state.

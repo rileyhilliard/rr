@@ -67,8 +67,21 @@ func validateReplaces(tasks map[string]TaskConfig) error {
 	return nil
 }
 
-// commandRunners run the command that follows their options.
-var commandRunners = []string{"npx", "bunx", "npm", "pnpm", "yarn", "env", "timeout"}
+// commandRunners run the command that follows their options. npm isn't one: its
+// options can be anywhere, and 'rr hook' reads them as typed.
+var commandRunners = []string{"npx", "bunx", "pnpm", "yarn", "env", "timeout"}
+
+// startsBeforeCommand reports whether the words start with something 'rr hook'
+// skips to get to the command: a variable, or a runner's option or operand.
+func startsBeforeCommand(words []string) bool {
+	if strings.Contains(words[0], "=") {
+		return true
+	}
+	if len(words) < 2 || !slices.Contains(commandRunners, words[0]) {
+		return false
+	}
+	return strings.HasPrefix(words[1], "-") || words[0] == "timeout" || words[0] == "env" && strings.Contains(words[1], "=")
+}
 
 func validateReplacedCommand(taskName string, replaced ReplacedCommand) error {
 	words := replaced.Words()
@@ -81,8 +94,8 @@ func validateReplacedCommand(taskName string, replaced ReplacedCommand) error {
 	if words[0] == "rr" {
 		return fmt.Errorf("task '%s' replaces '%s', which already runs through rr", taskName, replaced.Command)
 	}
-	if strings.Contains(words[0], "=") || slices.Contains(commandRunners, words[0]) && len(words) > 1 && strings.HasPrefix(words[1], "-") {
-		return fmt.Errorf("task '%s' replaces '%s', but 'rr hook' skips variables and options in front of a command, so this never matches - start with the command itself, like \"vitest run\", and use {command: ..., in: apps/web} for one package", taskName, replaced.Command)
+	if startsBeforeCommand(words) {
+		return fmt.Errorf("task '%s' replaces '%s', but 'rr hook' skips variables, options and time limits in front of a command, so this never matches - start with the command itself, like \"vitest run\", and use {command: ..., in: apps/web} for one package", taskName, replaced.Command)
 	}
 	in := replaced.In
 	if path.IsAbs(in) || strings.HasPrefix(in, "~") || strings.Contains(in, `\`) || path.Clean(in) == ".." || strings.HasPrefix(path.Clean(in), "../") {

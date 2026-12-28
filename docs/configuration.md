@@ -564,7 +564,7 @@ Every checkout and worktree you sync leaves a copy on the host, with its own `no
 | `source_gone` | A directory synced from this machine more than an hour ago whose local directory no longer exists. If other checkouts or machines sync there too, it also has to be idle |
 | `idle` | A directory synced from this machine and not used for 14 days, by a sync or by `rr exec`. The next run there does a full sync |
 
-The last two rules cover every project on this machine that syncs into the same parent directory, so `~/rr/${PROJECT}` keeps all of `~/rr` tidy. rr goes by the `.rr-source` marker each sync writes. It never removes the current project's directory, one synced from another machine, a copy without a marker (unless it's a `<repo>@<worktree>` of this project), or your home directory. A source under `/Volumes`, `/mnt` or `/media` whose disk isn't attached doesn't count as gone. Anywhere else, an empty folder above the missing source could be a detached disk too, so the directory stays until it's idle.
+The last two rules cover every project on this machine that syncs into the same parent directory, so `~/rr/${PROJECT}` keeps all of `~/rr` tidy. rr goes by the `.rr-source` marker each sync writes. It never removes the current project's directory, one synced from another machine, a copy without a marker (unless it's a `<repo>@<worktree>` of this project), or your home directory. A source under `/Volumes`, `/mnt` or `/media` whose disk isn't attached doesn't count as gone. Anywhere else, an empty folder above the missing source could be a detached disk too, so a `source_gone` directory stays until it's idle.
 
 A removed directory moves to `.rr-trash-<uid>` beside the others and is deleted in the background, so a sync doesn't wait for it.
 

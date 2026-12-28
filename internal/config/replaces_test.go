@@ -73,6 +73,14 @@ func TestReplaces_Validation(t *testing.T) {
 		{name: "a runner's option in front", tasks: `
   a: {run: vitest, replaces: [npx -y vitest]}`,
 			wantErr: "so this never matches"},
+		{name: "a variable env sets", tasks: `
+  a: {run: vitest, replaces: [env CI=1 vitest]}`,
+			wantErr: "so this never matches"},
+		{name: "a time limit in front", tasks: `
+  a: {run: vitest, replaces: [timeout 60 vitest run]}`,
+			wantErr: "so this never matches"},
+		{name: "npm's own options, which count as typed", tasks: `
+  a: {run: npm test, replaces: [npm -w web test, npm --prefix apps/web test, npm --silent test]}`},
 		{name: "outside the project", tasks: `
   a: {run: vitest, replaces: [{command: vitest, in: apps/../../other}]}`,
 			wantErr: "'in' has to be a directory inside the project"},

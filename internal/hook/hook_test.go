@@ -540,3 +540,25 @@ func TestDecide_AProjectThatCannotLoadLetsTheCommandRun(t *testing.T) {
 	})
 	assert.Equal(t, Decision{Note: "let this command run without checking it: bad config"}, got)
 }
+
+// -u updates snapshots in Vitest and Jest, but picks mocha's test interface,
+// so only the program can say whether it has to run here.
+func TestDecide_OptionsThatMeanSomethingElseGoToTheHost(t *testing.T) {
+	root := newProject(t, `
+version: 1
+tasks:
+  mocha: {run: "mocha {args}", replaces: [mocha]}
+  turbo: {run: "turbo test {args}", replaces: [turbo test]}
+  py: {run: "python -u run_tests.py", replaces: [python -u run_tests.py]}
+`)
+	for command, want := range map[string]string{
+		"mocha -u tdd":           "rr mocha -- -u tdd",
+		"mocha --ui bdd":         "rr mocha -- --ui bdd",
+		"turbo test --ui=stream": "rr turbo -- '--ui=stream'",
+		"python -u run_tests.py": "rr py",
+	} {
+		t.Run(command, func(t *testing.T) {
+			assert.Equal(t, want, suggested(t, decide(shellPayload(t, command, root), root, nil)))
+		})
+	}
+}

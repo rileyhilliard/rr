@@ -37,7 +37,7 @@ func suggest(cmd command, project *Project) (suggestion, bool) {
 	dir, root := physical(cmd.dir), physical(project.Root)
 	tasks := project.Config.Tasks
 	m, ok := findMatch(cmd, dir, root, tasks)
-	if !ok || onlyAsks(m.args) || needsThisMachine(m.args) {
+	if !ok || onlyAsks(m.args) || needsThisMachine(m.entry, m.args) {
 		return suggestion{}, false
 	}
 	args, ok := scriptArgs(m.entry, m.args)
@@ -95,16 +95,26 @@ func onlyAsks(args []word) bool {
 // localOptions change files in the project or need the caller's screen or
 // keyboard, which a run on a host can't do for them.
 var localOptions = []string{
-	"-u", "--update", "-update", "--updateSnapshot", "--update-snapshots", "--test-update-snapshots", "--snapshot-update",
-	"--ui", "--debug", "--headed", "--watch", "--watchAll", "--pdb", "--clearCache",
+	"--update", "-update", "--updateSnapshot", "--update-snapshots", "--test-update-snapshots", "--snapshot-update",
+	"--debug", "--headed", "--watch", "--watchAll", "--pdb", "--clearCache",
 }
+
+// localInTheseRunners are local options that mean something else to other
+// programs: 'mocha -u tdd' picks an interface, 'python -u' stops buffering. A
+// package manager's script is taken for one of these runners.
+var (
+	localInTheseRunners = []string{"-u", "--ui"}
+	theseRunners        = []string{"vitest", "jest", "playwright", "bun", "npm", "pnpm", "yarn"}
+)
 
 // needsThisMachine reports whether one of the arguments only makes sense where
 // the command was typed.
-func needsThisMachine(args []word) bool {
+func needsThisMachine(entry config.ReplacedCommand, args []word) bool {
+	isTheseRunners := slices.ContainsFunc(entry.Words(), func(w string) bool { return slices.Contains(theseRunners, w) })
 	return slices.ContainsFunc(args, func(w word) bool {
 		option, value, _ := strings.Cut(w.text, "=")
-		return slices.Contains(localOptions, option) && value != "false"
+		isLocal := slices.Contains(localOptions, option) || isTheseRunners && slices.Contains(localInTheseRunners, option)
+		return isLocal && value != "false"
 	})
 }
 

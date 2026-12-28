@@ -19,8 +19,8 @@ import (
 // {shards} (how many there are).
 var shardPlaceholderRe = regexp.MustCompile(`\{shards?\}`)
 
-// npmOwnArgsRe matches text that ends among npm's own arguments: an npm command
-// with no "--" after it yet.
+// npmOwnArgsRe matches an npm command and all that follows it, in text that ends
+// among its arguments.
 var npmOwnArgsRe = regexp.MustCompile(`(?:^|[\s;&|(])npm\s(?:[^;&|\n]*\s)?$`)
 
 // npmDropsShard reports whether npm would keep the shard option for itself, as
@@ -30,14 +30,17 @@ func npmDropsShard(run string) bool {
 	place := run + " "
 	if at := shardPlaceholderRe.FindStringIndex(run); at != nil {
 		option := strings.LastIndexAny(run[:at[0]], " \t") + 1
-		if !strings.HasPrefix(run[option:], "-") {
+		words := strings.Fields(run[:option])
+		isValue := option == at[0] && len(words) > 0 && strings.HasPrefix(words[len(words)-1], "-") // --shard {shard}
+		if !strings.HasPrefix(run[option:], "-") && !isValue {
 			return false // part of a script's name, or an argument npm passes on
 		}
 		place = run[:option]
 	} else if at := argsPlaceholderRe.FindStringIndex(run); at != nil {
 		place = run[:at[0]]
 	}
-	return npmOwnArgsRe.MatchString(place) && !strings.Contains(place[strings.LastIndex(place, "npm"):], " -- ")
+	npm := npmOwnArgsRe.FindString(place)
+	return npm != "" && !strings.Contains(npm, " -- ")
 }
 
 // IsShardedTask reports whether a run of the whole task is split into shards.
