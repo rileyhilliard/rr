@@ -142,7 +142,7 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 		}
 	}
 
-	// Build remote base path: ssh-alias:remote-dir/
+	// Build remote base path: remote-dir/
 	remoteDir := config.ExpandRemote(conn.Host.Dir)
 	if !strings.HasSuffix(remoteDir, "/") {
 		remoteDir += "/"
@@ -155,7 +155,7 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 
 	// Use SSH with ControlMaster for connection reuse and user's SSH config
 	// for ProxyCommand, IdentityFile, and other host-specific settings.
-	args = append(args, "-e", buildSSHCmd())
+	args = append(args, "-e", buildSSHCmd(conn.Alias))
 
 	// Add progress info flag for parsing
 	args = append(args, "--info=progress2")
@@ -163,10 +163,9 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 	// Add extra flags
 	args = append(args, extraFlags...)
 
-	// Build remote sources: ssh-alias:remote-dir/pattern for each pattern
+	// Build remote sources: [user@]host:remote-dir/pattern for each pattern
 	for _, pattern := range patterns {
-		remoteSrc := fmt.Sprintf("%s:%s%s", conn.Alias, remoteDir, pattern)
-		args = append(args, remoteSrc)
+		args = append(args, rsyncRemote(conn.Alias, remoteDir+pattern))
 	}
 
 	// Destination last

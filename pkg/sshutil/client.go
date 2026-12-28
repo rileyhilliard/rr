@@ -19,6 +19,7 @@ import (
 
 	"github.com/kevinburke/ssh_config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/util"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -54,7 +55,8 @@ func emitWarning(message string) {
 //   - A user@hostname (e.g., "user@192.168.1.100")
 //   - A hostname:port (e.g., "192.168.1.100:2222")
 //
-// Connection settings are resolved from ~/.ssh/config when available.
+// Connection settings are resolved from ~/.ssh/config when available. A user
+// or port in host wins over the config's.
 func Dial(host string, timeout time.Duration) (*Client, error) {
 	// Resolve connection settings from SSH config
 	settings := resolveSSHSettings(host)
@@ -213,6 +215,7 @@ type sshSettings struct {
 	identitiesOnly bool     // IdentitiesOnly yes: offer only the host's identity files' keys
 	encryptedKeys  []string // Keys that exist but are encrypted
 
+	hostKeyAlias     string        // HostKeyAlias from SSH config, lowercased as ssh does; "" for none
 	hostKeyPolicy    hostKeyPolicy // StrictHostKeyChecking from SSH config
 	userKnownHosts   []string      // UserKnownHostsFile paths; empty for none or /dev/null
 	appendTo         string        // Where accept-new records keys: the first UserKnownHostsFile, "" for none
@@ -243,49 +246,86 @@ func (s *sshSettings) address() string {
 	return net.JoinHostPort(s.hostname, s.port)
 }
 
-// resolveSSHSettings parses the host string and resolves settings from ~/.ssh/config.
-func resolveSSHSettings(host string) *sshSettings {
+// defaultSSHPort is the port ssh connects to when nothing sets one. A
+// known_hosts entry without a port means this one.
+const defaultSSHPort = "22"
+
+// knownHostsAddress returns the host:port string to look the host key up by.
+// That's the HostKeyAlias when there is one. ssh looks an alias up without
+// the port it connects to, which known_hosts writes the same as port 22. An
+// alias written as [host]:port is already a full known_hosts name.
+func (s *sshSettings) knownHostsAddress() string {
+	if s.hostKeyAlias == "" {
+		return s.address()
+	}
+	if strings.HasPrefix(s.hostKeyAlias, "[") {
+		if _, _, err := net.SplitHostPort(s.hostKeyAlias); err == nil {
+			return s.hostKeyAlias
+		}
+	}
+	return net.JoinHostPort(s.hostKeyAlias, defaultSSHPort)
+}
+
+// checkUnderAlias makes check look host keys up by the host's HostKeyAlias.
+// A mismatch still names the address dialed, which ssh-keyscan needs.
+func (s *sshSettings) checkUnderAlias(check ssh.HostKeyCallback) ssh.HostKeyCallback {
+	if s.hostKeyAlias == "" {
+		return check
+	}
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		err := check(s.knownHostsAddress(), remote, key)
+		var mismatch *HostKeyMismatchError
+		if stderrors.As(err, &mismatch) {
+			mismatch.Hostname = hostname
+			mismatch.HostKeyAlias = s.hostKeyAlias
+		}
+		return err
+	}
+}
+
+// Target is a host's ssh entry split into its parts. User and Port are empty
+// when the entry doesn't set them.
+type Target struct {
+	User string
+	Host string // An SSH config alias, a hostname, or an IP address (IPv6 without brackets)
+	Port string
+}
+
+// ParseTarget splits an ssh entry, [user@]host[:port]. An IPv6 address needs
+// brackets to have a port ([::1]:2222); without them it's all address.
+func ParseTarget(entry string) Target {
+	dest, port := splitJumpPort(entry)
+	target := Target{Host: dest, Port: port}
+	if at := strings.LastIndex(dest, "@"); at != -1 {
+		target.User, target.Host = dest[:at], dest[at+1:]
+	}
+	return target
+}
+
+// resolveSSHSettings parses a host's ssh entry and resolves settings from
+// ~/.ssh/config. As with ssh's command line, a user or port in the entry wins
+// over the config's.
+func resolveSSHSettings(entry string) *sshSettings {
 	settings := &sshSettings{
-		port:             "22",
+		port:             defaultSSHPort,
 		user:             currentUser(),
 		userKnownHosts:   []string{defaultUserKnownHosts()},
 		appendTo:         defaultUserKnownHosts(),
 		globalKnownHosts: []string{defaultGlobalKnownHosts},
 	}
 
-	// Parse user@host:port format first (explicit user takes precedence)
-	explicitUser := false
-	if atIdx := strings.Index(host, "@"); atIdx != -1 {
-		settings.user = host[:atIdx]
-		host = host[atIdx+1:]
-		explicitUser = true
-	}
-
-	// Check for test user override (for CI environments)
-	// Only applies when no explicit user@host format was used
-	if !explicitUser {
-		if testUser := os.Getenv("RR_TEST_SSH_USER"); testUser != "" {
-			settings.user = testUser
-		}
-	}
-
-	if colonIdx := strings.LastIndex(host, ":"); colonIdx != -1 {
-		// Check if this looks like a port (all digits after colon)
-		potentialPort := host[colonIdx+1:]
-		isPort := true
-		for _, c := range potentialPort {
-			if c < '0' || c > '9' {
-				isPort = false
-				break
-			}
-		}
-		if isPort && len(potentialPort) > 0 {
-			settings.port = potentialPort
-			host = host[:colonIdx]
-		}
-	}
-
+	target := ParseTarget(entry)
+	host := target.Host
 	settings.hostname = host
+	if target.Port != "" {
+		settings.port = target.Port
+	}
+	if target.User != "" {
+		settings.user = target.User
+	} else if testUser := os.Getenv("RR_TEST_SSH_USER"); testUser != "" {
+		// Test user override, for CI environments
+		settings.user = testUser
+	}
 
 	// Try to load from SSH config
 	sshConfigPath := filepath.Join(homeDir(), ".ssh", "config")
@@ -316,13 +356,17 @@ func resolveSSHSettings(host string) *sshSettings {
 
 	// Get port
 	if port, _ := cfg.Get(host, "Port"); port != "" {
-		settings.port = port
+		if target.Port == "" {
+			settings.port = port
+		}
 		hostFound = true
 	}
 
 	// Get user
 	if user, _ := cfg.Get(host, "User"); user != "" {
-		settings.user = user
+		if target.User == "" {
+			settings.user = user
+		}
 		hostFound = true
 	}
 
@@ -372,6 +416,10 @@ func resolveSSHSettings(host string) *sshSettings {
 
 	// Host key settings, so a host ssh connects to without a known_hosts
 	// entry (a Lima VM's StrictHostKeyChecking no) connects in rr too.
+	if alias, _ := cfg.Get(host, "HostKeyAlias"); alias != "" {
+		settings.hostKeyAlias = strings.ToLower(alias)
+		hostFound = true
+	}
 	if strict, _ := cfg.Get(host, "StrictHostKeyChecking"); strict != "" {
 		settings.hostKeyPolicy = parseHostKeyPolicy(strict, host)
 		hostFound = true
@@ -527,12 +575,13 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 		if policy == hostKeyAcceptNew && settings.unsupportedKnownHosts != "" {
 			policy = hostKeyStrict
 		}
-		hostKeyCallback, err = createHostKeyCallback(files, policy, settings.appendTo)
+		checkHostKey, err := createHostKeyCallback(files, policy, settings.appendTo)
 		if err != nil {
 			return nil, errors.WrapWithCode(err, errors.ErrSSH,
 				"Couldn't load known_hosts", "Check the files exist and are readable: "+strings.Join(files, ", "))
 		}
-		hostKeyAlgorithms = knownHostKeyAlgorithms(files, settings.address())
+		hostKeyCallback = settings.checkUnderAlias(checkHostKey)
+		hostKeyAlgorithms = knownHostKeyAlgorithms(files, settings.knownHostsAddress())
 	} else {
 		// The --no-strict-host-key-checking flag, or StrictHostKeyChecking no
 		// for this host in ~/.ssh/config.
@@ -971,8 +1020,12 @@ func unknownHostKeySuggestion(settings *sshSettings, host string) string {
 	if len(settings.knownHostsRead) == 0 {
 		checked = strings.Join(settings.userKnownHosts, ", ")
 	}
-	return fmt.Sprintf("Host key not trusted: rr checked %s and found no key for this host. Accept the key once: ssh -o StrictHostKeyChecking=accept-new %s exit\n%s",
-		checked, host, configFix)
+	name := "this host"
+	if settings.hostKeyAlias != "" {
+		name = fmt.Sprintf("'%s' (its HostKeyAlias)", settings.hostKeyAlias)
+	}
+	return fmt.Sprintf("Host key not trusted: rr checked %s and found no key for %s. Accept the key once: ssh -o StrictHostKeyChecking=accept-new %s exit\n%s",
+		checked, name, host, configFix)
 }
 
 // EncryptedKeyError is returned when an SSH key requires a passphrase.
@@ -986,21 +1039,28 @@ func (e *EncryptedKeyError) Error() string {
 
 // HostKeyMismatchError provides helpful context when known_hosts verification fails.
 type HostKeyMismatchError struct {
-	Hostname     string
+	Hostname     string // The address dialed
+	HostKeyAlias string // HostKeyAlias from SSH config, the host's name in known_hosts; "" for the address
 	ReceivedType string
 	KnownHosts   string
 	Want         []knownhosts.KnownKey
 }
 
 func (e *HostKeyMismatchError) Error() string {
-	return fmt.Sprintf("host key mismatch for %s: server sent %s key", e.Hostname, e.ReceivedType)
+	name := e.Hostname
+	if e.HostKeyAlias != "" {
+		name += " (HostKeyAlias " + e.HostKeyAlias + ")"
+	}
+	return fmt.Sprintf("host key mismatch for %s: server sent %s key", name, e.ReceivedType)
 }
 
 // Suggestion returns actionable steps to fix the host key mismatch. The
 // commands name the known_hosts file holding the old key, and the host as
-// known_hosts writes it ([host]:port for a port other than 22).
+// known_hosts writes it ([host]:port for a port other than 22, or its
+// HostKeyAlias). ssh-keyscan always gets the real address, because it doesn't
+// read ~/.ssh/config, so with an alias its output is renamed to match.
 func (e *HostKeyMismatchError) Suggestion() string {
-	host, port := e.Hostname, "22"
+	host, port := e.Hostname, defaultSSHPort
 	// Split off the port if present (e.g., "host:2222" -> "host", "2222")
 	if h, p, err := net.SplitHostPort(host); err == nil {
 		host, port = h, p
@@ -1009,10 +1069,15 @@ func (e *HostKeyMismatchError) Suggestion() string {
 	if len(e.Want) > 0 && e.Want[0].Filename != "" {
 		file = e.Want[0].Filename
 	}
-	entry, keyscanPort := host, ""
-	if port != "22" {
+	entry, keyscanPort, rename := host, "", ""
+	if port != defaultSSHPort {
 		entry = fmt.Sprintf("'[%s]:%s'", host, port)
 		keyscanPort = "-p " + port + " "
+	}
+	if e.HostKeyAlias != "" {
+		entry = util.ShellQuote(e.HostKeyAlias)
+		// Comment lines are dropped: some versions print the banner as one.
+		rename = fmt.Sprintf(" | awk -v name=%s '/^[^#]/ {print name, $2, $3}'", entry)
 	}
 
 	var wantTypes []string
@@ -1031,8 +1096,8 @@ func (e *HostKeyMismatchError) Suggestion() string {
 			"  If the host was reinstalled or its key rotated, remove the old entry:\n"+
 			"    ssh-keygen -R %s -f %s\n\n"+
 			"  Then add its current keys:\n"+
-			"    ssh-keyscan %s-t rsa,ecdsa,ed25519 %s >> %s",
-		file, wantStr, e.ReceivedType, entry, file, keyscanPort, host, file)
+			"    ssh-keyscan %s-t rsa,ecdsa,ed25519 %s%s >> %s",
+		file, wantStr, e.ReceivedType, entry, file, keyscanPort, host, rename, file)
 }
 
 // preprocessSSHConfig reads the SSH config and strips out Match blocks.

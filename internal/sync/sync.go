@@ -3,6 +3,7 @@ package sync
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -29,12 +30,43 @@ var controlSocketDir = fmt.Sprintf("/tmp/rr-ssh-%d", os.Getuid())
 // host configurations.
 var SSHConfigFile string
 
-// buildSSHCmd returns the SSH command string for rsync's -e flag.
+// controlSocketKeyBytes is how much of the hash controlOptions adds to the
+// socket name: enough that two destinations won't collide, and short enough
+// for the path limit.
+const controlSocketKeyBytes = 6
+
+// controlOptions returns the ssh options that reuse one connection across
+// the rsyncs to a host's ssh entry. A shared socket decides which machine
+// rsync reaches, so its name covers everything that can pick the machine: %C
+// is ssh's hash of the host, port, user and jump host, and rr adds the entry
+// and the working directory, because a ProxyCommand sees both and isn't in %C.
+//
+// The path stays under macOS's 104-byte limit with the 17 characters ssh
+// appends while creating the socket.
+func controlOptions(entry string) string {
+	workDir, err := os.Getwd()
+	if err != nil {
+		// Without the directory a socket could belong to another project, so
+		// each rsync connects on its own.
+		return "-o ControlMaster=no -o ControlPath=none"
+	}
+	key := sha256.Sum256([]byte(workDir + "\x00" + entry))
+	return fmt.Sprintf("-o ControlMaster=auto -o ControlPath=%s/%%C-%x -o ControlPersist=60",
+		controlSocketDir, key[:controlSocketKeyBytes])
+}
+
+// buildSSHCmd returns the SSH command string for rsync's -e flag, for the
+// host's ssh entry (conn.Alias). Sync and pull both use it, so they reach the
+// same machine over the same connection.
+//
 // It includes ControlMaster for connection reuse and loads the user's SSH config
 // so rsync inherits ProxyCommand, IdentityFile, and other host-specific settings.
-func buildSSHCmd() string {
-	cmd := fmt.Sprintf("ssh -o ControlMaster=auto -o ControlPath=%s/%%h-%%p -o ControlPersist=60 -o BatchMode=yes",
-		controlSocketDir)
+// A port in the entry goes here because an rsync path can't hold one.
+func buildSSHCmd(entry string) string {
+	cmd := fmt.Sprintf("ssh %s -o BatchMode=yes", controlOptions(entry))
+	if port := sshutil.ParseTarget(entry).Port; port != "" {
+		cmd += " -p " + port
+	}
 	// --no-strict-host-key-checking let rr's own connection through; rsync's
 	// ssh has to skip the check too, or sync fails on the same unknown host.
 	if !sshutil.StrictHostKeyChecking {
@@ -53,6 +85,21 @@ func buildSSHCmd() string {
 		cmd = fmt.Sprintf("%s -F %q", cmd, configFile)
 	}
 	return cmd
+}
+
+// rsyncRemote returns path on the host with the given ssh entry, as rsync
+// writes it: [user@]host:path. rsync ends the host at the first colon, so the
+// entry's port is left to buildSSHCmd and an IPv6 address goes in brackets.
+func rsyncRemote(entry, path string) string {
+	target := sshutil.ParseTarget(entry)
+	remoteHost := target.Host
+	if strings.Contains(remoteHost, ":") {
+		remoteHost = "[" + remoteHost + "]"
+	}
+	if target.User != "" {
+		remoteHost = target.User + "@" + remoteHost
+	}
+	return remoteHost + ":" + path
 }
 
 // Sync transfers files from localDir to the remote host using rsync.
@@ -199,12 +246,12 @@ func BuildArgs(conn *host.Connection, localDir string, cfg config.SyncConfig) ([
 		localDir += "/"
 	}
 
-	// Build remote destination: ssh-alias:remote-dir
+	// Build remote destination: [user@]host:remote-dir
 	remoteDir := config.ExpandRemote(conn.Host.Dir)
 	if !strings.HasSuffix(remoteDir, "/") {
 		remoteDir += "/"
 	}
-	remoteDest := fmt.Sprintf("%s:%s", conn.Alias, remoteDir)
+	remoteDest := rsyncRemote(conn.Alias, remoteDir)
 
 	// Base flags following proof-of-concept.sh pattern
 	args := []string{
@@ -215,7 +262,7 @@ func BuildArgs(conn *host.Connection, localDir string, cfg config.SyncConfig) ([
 
 	// Use SSH with ControlMaster for connection reuse and user's SSH config
 	// for ProxyCommand, IdentityFile, and other host-specific settings.
-	args = append(args, "-e", buildSSHCmd())
+	args = append(args, "-e", buildSSHCmd(conn.Alias))
 
 	// Add progress info flag for parsing
 	args = append(args, "--info=progress2")

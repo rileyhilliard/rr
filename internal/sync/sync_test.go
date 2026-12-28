@@ -648,7 +648,7 @@ func TestBuildSSHCmd(t *testing.T) {
 
 	t.Run("includes ControlMaster options", func(t *testing.T) {
 		SSHConfigFile = ""
-		cmd := buildSSHCmd()
+		cmd := buildSSHCmd("test-alias")
 		assert.Contains(t, cmd, "ControlMaster=auto")
 		assert.Contains(t, cmd, "ControlPath=")
 		assert.Contains(t, cmd, "ControlPersist=60")
@@ -657,7 +657,7 @@ func TestBuildSSHCmd(t *testing.T) {
 
 	t.Run("checks host keys by default", func(t *testing.T) {
 		SSHConfigFile = ""
-		assert.NotContains(t, buildSSHCmd(), "StrictHostKeyChecking")
+		assert.NotContains(t, buildSSHCmd("test-alias"), "StrictHostKeyChecking")
 	})
 
 	// --no-strict-host-key-checking let rr's own connection through, so
@@ -666,12 +666,12 @@ func TestBuildSSHCmd(t *testing.T) {
 		SSHConfigFile = ""
 		sshutil.StrictHostKeyChecking = false
 		t.Cleanup(func() { sshutil.StrictHostKeyChecking = true })
-		assert.Contains(t, buildSSHCmd(), "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null")
+		assert.Contains(t, buildSSHCmd("test-alias"), "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null")
 	})
 
 	t.Run("custom config file", func(t *testing.T) {
 		SSHConfigFile = "/tmp/custom-ssh-config"
-		cmd := buildSSHCmd()
+		cmd := buildSSHCmd("test-alias")
 		assert.Contains(t, cmd, `-F "/tmp/custom-ssh-config"`)
 	})
 
@@ -681,7 +681,7 @@ func TestBuildSSHCmd(t *testing.T) {
 		require.NoError(t, err)
 		defaultConfig := filepath.Join(home, ".ssh", "config")
 		if _, err := os.Stat(defaultConfig); err == nil {
-			cmd := buildSSHCmd()
+			cmd := buildSSHCmd("test-alias")
 			assert.Contains(t, cmd, "-F")
 			assert.Contains(t, cmd, defaultConfig)
 		} else {
