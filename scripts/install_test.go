@@ -88,17 +88,41 @@ func tarGz(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// installResult is what one installer run printed, returned and left behind.
+// installerRun is one run of install.sh.
+type installerRun struct {
+	releaseFiles map[string][]byte
+	stubs        map[string][]byte // added to the curl, uname and sudo stubs
+	path         string            // command search path after the stubs; the test's own by default
+	installDir   string
+}
+
+// installResult is what one installer run printed and returned.
 type installResult struct {
 	stdout, stderr string
 	err            error
-	installed      string // content of rr in the install directory
+	installDir     string
 }
 
-// runInstaller pipes install.sh to bash the way the README does, over an
-// existing rr in a temp install directory. path is the command search path
-// after the stubs.
-func runInstaller(t *testing.T, releaseFiles, stubs map[string][]byte, path string) installResult {
+// oldInstall is a new directory with only an old rr in it.
+func oldInstall(t *testing.T) string {
+	t.Helper()
+	return writeFiles(t, map[string][]byte{"rr": []byte(oldRR)})
+}
+
+// verifiedRelease has the files of a release whose checksums match.
+func verifiedRelease(t *testing.T) map[string][]byte {
+	t.Helper()
+	archive := tarGz(t)
+	return map[string][]byte{
+		"latest":        []byte(releaseJSON),
+		archiveName:     archive,
+		"checksums.txt": []byte(checksumLine(archive, archiveName)),
+	}
+}
+
+// runInstaller pipes install.sh to bash the way the README does. bash runs
+// without a login shell or startup files, so the stubs stay first on PATH.
+func runInstaller(t *testing.T, run installerRun) installResult {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("install.sh supports macOS and Linux")
@@ -109,10 +133,13 @@ func runInstaller(t *testing.T, releaseFiles, stubs map[string][]byte, path stri
 	require.NoError(t, err)
 
 	commands := map[string][]byte{"curl": []byte(curlStub), "uname": []byte(unameStub), "sudo": []byte(sudoStub)}
-	for name, content := range stubs {
+	for name, content := range run.stubs {
 		commands[name] = content
 	}
-	installDir := writeFiles(t, map[string][]byte{"rr": []byte(oldRR)})
+	path := run.path
+	if path == "" {
+		path = os.Getenv("PATH")
+	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -124,26 +151,38 @@ func runInstaller(t *testing.T, releaseFiles, stubs map[string][]byte, path stri
 		"HOME=" + t.TempDir(),
 		"TMPDIR=" + t.TempDir(),
 		"LC_ALL=C",
-		"RELEASE_FILES=" + writeFiles(t, releaseFiles),
-		"RR_INSTALL_DIR=" + installDir,
+		"RELEASE_FILES=" + writeFiles(t, run.releaseFiles),
+		"RR_INSTALL_DIR=" + run.installDir,
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
-
-	installed, err := os.ReadFile(filepath.Join(installDir, "rr"))
-	require.NoError(t, err)
-	entries, err := os.ReadDir(installDir)
-	require.NoError(t, err)
-	assert.Len(t, entries, 1, "only rr stays in the install directory: %v", entries)
-	return installResult{stdout: stdout.String(), stderr: stderr.String(), err: runErr, installed: string(installed)}
+	err = cmd.Run()
+	return installResult{stdout: stdout.String(), stderr: stderr.String(), err: err, installDir: run.installDir}
 }
 
-// assertInstallSucceeded checks that the new rr is installed and was run.
+// assertInstalled checks that rr has content and is alone in dir, so no temp
+// file was left behind.
+func assertInstalled(t *testing.T, dir, content string) {
+	t.Helper()
+	installed, err := os.ReadFile(filepath.Join(dir, "rr"))
+	require.NoError(t, err)
+	assert.Equal(t, content, string(installed))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "only rr stays in the install directory: %v", entries)
+}
+
+// assertInstallSucceeded checks that the new rr is installed, that every user
+// can run it, and that the installer ran it. The empty stderr also shows that
+// sudo wasn't called, because its default stub reports that there.
 func assertInstallSucceeded(t *testing.T, got installResult) {
 	t.Helper()
 	require.NoError(t, got.err, "stdout:\n%s\nstderr:\n%s", got.stdout, got.stderr)
-	assert.Equal(t, newRR, got.installed)
+	assertInstalled(t, got.installDir, newRR)
+	info, err := os.Stat(filepath.Join(got.installDir, "rr"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o755), info.Mode())
 	assert.Contains(t, got.stdout, "Successfully installed rr v9.9.9\nrr v9.9.9\n")
 	assert.Empty(t, got.stderr)
 }
@@ -152,7 +191,7 @@ func assertInstallSucceeded(t *testing.T, got installResult) {
 // the old rr alone.
 func assertInstallRefused(t *testing.T, got installResult, message string) {
 	t.Helper()
-	assert.Equal(t, oldRR, got.installed)
+	assertInstalled(t, got.installDir, oldRR)
 	require.Error(t, got.err)
 	assert.Contains(t, got.stdout, message)
 	assert.NotContains(t, got.stdout, "Successfully installed")
@@ -205,7 +244,7 @@ func TestInstallScript(t *testing.T) {
 				files[name] = content
 			}
 
-			got := runInstaller(t, files, nil, os.Getenv("PATH"))
+			got := runInstaller(t, installerRun{releaseFiles: files, installDir: oldInstall(t)})
 
 			if tt.wantErr == "" {
 				assertInstallSucceeded(t, got)
@@ -222,7 +261,7 @@ func commandsWithoutSHA256(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range []string{
-		"sh", "tr", "grep", "cut", "awk", "mktemp", "rm", "cat", "tar", "gzip", "find", "head", "chmod", "mv",
+		"sh", "tr", "grep", "cut", "awk", "mktemp", "rm", "cat", "tar", "gzip", "find", "head", "cp", "chmod", "mv",
 	} {
 		target, err := exec.LookPath(name)
 		require.NoError(t, err)
@@ -232,12 +271,13 @@ func commandsWithoutSHA256(t *testing.T) string {
 }
 
 func TestInstallScriptSHA256Tool(t *testing.T) {
-	archive := tarGz(t)
-	sum := fmt.Sprintf("%x", sha256.Sum256(archive))
-	files := map[string][]byte{
-		"latest":        []byte(releaseJSON),
-		archiveName:     archive,
-		"checksums.txt": []byte(checksumLine(archive, archiveName)),
+	files := verifiedRelease(t)
+	sum := fmt.Sprintf("%x", sha256.Sum256(files[archiveName]))
+	run := func(t *testing.T, stubs map[string][]byte) installResult {
+		t.Helper()
+		return runInstaller(t, installerRun{
+			releaseFiles: files, stubs: stubs, path: commandsWithoutSHA256(t), installDir: oldInstall(t),
+		})
 	}
 	// Each stub prints the right sum only when it's called correctly.
 	stub := func(wantArgs string) []byte {
@@ -249,15 +289,89 @@ func TestInstallScriptSHA256Tool(t *testing.T) {
 	}
 
 	t.Run("sha256sum", func(t *testing.T) {
-		got := runInstaller(t, files, map[string][]byte{"sha256sum": stub("")}, commandsWithoutSHA256(t))
+		got := run(t, map[string][]byte{"sha256sum": stub("")})
 		assertInstallSucceeded(t, got)
 	})
 	t.Run("shasum", func(t *testing.T) {
-		got := runInstaller(t, files, map[string][]byte{"shasum": stub("-a 256")}, commandsWithoutSHA256(t))
+		got := run(t, map[string][]byte{"shasum": stub("-a 256")})
 		assertInstallSucceeded(t, got)
 	})
 	t.Run("neither", func(t *testing.T) {
-		got := runInstaller(t, files, nil, commandsWithoutSHA256(t))
+		got := run(t, nil)
 		assertInstallRefused(t, got, "sha256sum or shasum")
 	})
+}
+
+func TestInstallScriptMissingDirectory(t *testing.T) {
+	t.Run("is created without sudo", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "new home", ".local", "bin")
+
+		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir})
+
+		assertInstallSucceeded(t, got)
+		assert.NotContains(t, got.stderr, "sudo was called")
+	})
+
+	t.Run("stops before downloading when it can't be created", func(t *testing.T) {
+		// Nothing can be created under a regular file, even by root.
+		dir := filepath.Join(oldInstall(t), "rr", "bin")
+
+		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir})
+
+		require.Error(t, got.err)
+		assert.Contains(t, got.stdout, "Could not create "+dir)
+		assert.NotContains(t, got.stdout, "Downloading")
+		assert.NotContains(t, got.stderr, "sudo was called")
+	})
+}
+
+// A full disk or an interruption while the new rr is written must not damage
+// the old one.
+func TestInstallScriptKeepsOldBinaryWhenWritingFails(t *testing.T) {
+	tests := []struct {
+		name  string
+		stubs map[string][]byte
+	}{
+		{
+			name:  "copy stops partway",
+			stubs: map[string][]byte{"cp": []byte("#!/bin/sh\nfor dest; do :; done\necho partial > \"$dest\"\nexit 1\n")},
+		},
+		{
+			name:  "rename fails",
+			stubs: map[string][]byte{"mv": []byte("#!/bin/sh\nexit 1\n")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), stubs: tt.stubs, installDir: oldInstall(t)})
+
+			assertInstallRefused(t, got, "Could not install rr to "+got.installDir)
+		})
+	}
+}
+
+// With sudo, rr belongs to root, so a user's own programs can't replace a
+// command that everyone runs.
+func TestInstallScriptSudo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to every directory, so the installer never needs sudo")
+	}
+	dir := oldInstall(t)
+	require.NoError(t, os.Chmod(dir, 0o555))                      // #nosec G302 -- a directory needs its execute bits
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o755)) }) // #nosec G302 -- as above
+	owners := filepath.Join(t.TempDir(), "owners")
+	stubs := map[string][]byte{
+		// Like root, this can write to the read-only install directory.
+		"sudo": []byte("#!/bin/sh\nchmod 755 '" + dir + "'\nAS_ROOT=1 \"$@\"\nstatus=$?\nchmod 555 '" + dir + "'\nexit $status\n"),
+		// Only root can give a file away, so the test records the new owner.
+		"chown": []byte("#!/bin/sh\n[ -n \"$AS_ROOT\" ] || exit 1\necho \"$1 ${2%/*}\" >> '" + owners + "'\n"),
+	}
+
+	got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), stubs: stubs, installDir: dir})
+
+	assertInstallSucceeded(t, got)
+	assert.Contains(t, got.stdout, "Requesting sudo")
+	changed, err := os.ReadFile(owners)
+	require.NoError(t, err)
+	assert.Equal(t, "0:0 "+dir+"\n", string(changed))
 }

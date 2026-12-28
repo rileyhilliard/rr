@@ -132,6 +132,16 @@ func assertInstalled(t *testing.T, path, content string) {
 	assert.Len(t, entries, 1, "only rr stays in the install directory: %v", entries)
 }
 
+// assertUpdated checks that the new binary is at path, alone in its directory,
+// and that every user can run it.
+func assertUpdated(t *testing.T, path string) {
+	t.Helper()
+	assertInstalled(t, path, newBinary)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o755), info.Mode())
+}
+
 func TestUpdateInstallsOnlyVerifiedDownloads(t *testing.T) {
 	archiveName := getAssetName()
 	archive := releaseArchive(t, "rr", newBinary)
@@ -142,6 +152,7 @@ func TestUpdateInstallsOnlyVerifiedDownloads(t *testing.T) {
 		name         string
 		files        map[string][]byte
 		wantErr      []string // substrings of the error; nil for success
+		notInErr     string   // substring the error must not have; "" to skip
 		wantRequests []string
 	}{
 		{
@@ -177,9 +188,14 @@ func TestUpdateInstallsOnlyVerifiedDownloads(t *testing.T) {
 			wantErr: []string{"has no checksums.txt"},
 		},
 		{
-			name:         "checksums.txt can't be downloaded",
-			files:        map[string][]byte{archiveName: archive, "checksums.txt": nil},
-			wantErr:      []string{"checksums.txt", "404"},
+			name:  "checksums.txt can't be downloaded",
+			files: map[string][]byte{archiveName: archive, "checksums.txt": nil},
+			wantErr: []string{
+				"GitHub returned 404 Not Found for checksums.txt",
+				"Try again later",
+				"https://github.com/rileyhilliard/rr/releases",
+			},
+			notInErr:     "internet connection",
 			wantRequests: []string{"checksums.txt"},
 		},
 	}
@@ -193,7 +209,7 @@ func TestUpdateInstallsOnlyVerifiedDownloads(t *testing.T) {
 			assert.Equal(t, tt.wantRequests, release.requests())
 			if tt.wantErr == nil {
 				require.NoError(t, err)
-				assertInstalled(t, binaryPath, newBinary)
+				assertUpdated(t, binaryPath)
 				return
 			}
 			assertInstalled(t, binaryPath, oldBinary)
@@ -201,6 +217,9 @@ func TestUpdateInstallsOnlyVerifiedDownloads(t *testing.T) {
 			assert.True(t, errors.IsCode(err, errors.ErrExec), "got %v", err)
 			for _, want := range tt.wantErr {
 				assert.Contains(t, err.Error(), want)
+			}
+			if tt.notInErr != "" {
+				assert.NotContains(t, err.Error(), tt.notInErr)
 			}
 		})
 	}
@@ -224,7 +243,7 @@ func TestUpdateReplacesReadOnlyBinary(t *testing.T) {
 
 	require.NoError(t, forceUpdate(t, verifiedRelease(t, "rr"), binaryPath))
 
-	assertInstalled(t, binaryPath, newBinary)
+	assertUpdated(t, binaryPath)
 }
 
 // Linux refuses to open a running program for writing (ETXTBSY), which is
@@ -249,7 +268,7 @@ func TestUpdateReplacesRunningBinary(t *testing.T) {
 
 	require.NoError(t, forceUpdate(t, verifiedRelease(t, "rr"), binaryPath))
 
-	assertInstalled(t, binaryPath, newBinary)
+	assertUpdated(t, binaryPath)
 }
 
 // TestUpdateHoldStdin is the program TestUpdateReplacesRunningBinary runs. It
@@ -260,6 +279,37 @@ func TestUpdateHoldStdin(t *testing.T) {
 	}
 	_, err := io.Copy(io.Discard, os.Stdin)
 	require.NoError(t, err)
+}
+
+// An interrupted update under sudo can leave a file the next one can't write.
+// A directory stands in for it, since root could write to a file.
+func TestUpdateIgnoresLeftoverTempFile(t *testing.T) {
+	binaryPath := installOldBinary(t, 0o755)
+	require.NoError(t, os.Mkdir(binaryPath+".tmp", 0o755))
+
+	require.NoError(t, forceUpdate(t, verifiedRelease(t, "rr"), binaryPath))
+
+	got, err := os.ReadFile(binaryPath)
+	require.NoError(t, err)
+	assert.Equal(t, newBinary, string(got))
+}
+
+func TestUpdateReplaceRefused(t *testing.T) {
+	// A file can't be renamed over a directory, even by root.
+	binaryPath := filepath.Join(t.TempDir(), "rr")
+	require.NoError(t, os.Mkdir(binaryPath, 0o755))
+
+	err := forceUpdate(t, verifiedRelease(t, "rr"), binaryPath)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Couldn't replace "+binaryPath)
+	assert.Contains(t, err.Error(), "another user")
+	assert.Contains(t, err.Error(), "sticky")
+	assert.Contains(t, err.Error(), "sudo rr update")
+	assert.NotContains(t, err.Error(), "currently running")
+	entries, err := os.ReadDir(filepath.Dir(binaryPath))
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "the temp file is removed: %v", entries)
 }
 
 func TestUpdateUnwritableDirectory(t *testing.T) {

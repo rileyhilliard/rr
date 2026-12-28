@@ -41,6 +41,9 @@ const (
 	// checksumsTimeout is the max time to wait for the checksums file
 	checksumsTimeout = 30 * time.Second
 
+	// updateTempPattern names the files an update makes in the install directory
+	updateTempPattern = ".rr-update-*"
+
 	// goInstallCommand installs rr from source
 	goInstallCommand = "go install github.com/rileyhilliard/rr/cmd/rr@latest"
 )
@@ -379,7 +382,9 @@ func publishedChecksum(release *githubReleaseWithAssets, assetName string) (stri
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", checksumsDownloadError(fmt.Errorf("download returned %d", resp.StatusCode))
+		return "", errors.New(errors.ErrExec,
+			fmt.Sprintf("GitHub returned %s for %s, so the download can't be verified", resp.Status, checksumsAssetName),
+			"Try again later, or see "+releasesPageURL)
 	}
 
 	checksum, err := findChecksum(resp.Body, assetName)
@@ -394,7 +399,8 @@ func publishedChecksum(release *githubReleaseWithAssets, assetName string) (stri
 	return checksum, nil
 }
 
-// checksumsDownloadError reports that the checksums file couldn't be read.
+// checksumsDownloadError reports a connection that failed before the whole
+// checksums file arrived.
 func checksumsDownloadError(err error) error {
 	return errors.WrapWithCode(err, errors.ErrExec,
 		fmt.Sprintf("Couldn't download %s to verify the update", checksumsAssetName),
@@ -535,43 +541,60 @@ func extractFromTarGz(archivePath, destPath string) error {
 		"The downloaded release archive doesn't contain the rr binary. This might be a corrupted download or an issue with the release.")
 }
 
-// writeExecutable writes the binary to the destination path
+// writeExecutable replaces destPath with an executable read from reader. The
+// new file is complete before it's renamed over destPath, so a failure leaves
+// the old one as it was.
 func writeExecutable(reader io.Reader, destPath string) error {
-	// Write to temp file first, then rename (atomic)
-	tmpPath := destPath + ".tmp"
-
-	// #nosec G302 - executable needs 0755 permissions
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	tmpPath, err := writeTempExecutable(reader, filepath.Dir(destPath))
 	if err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		os.Remove(tmpPath)
 		return errors.WrapWithCode(err, errors.ErrExec,
+			fmt.Sprintf("Couldn't replace %s", destPath),
+			"It may belong to another user in a sticky directory, where only a file's owner can replace it. Try: sudo rr update")
+	}
+	return nil
+}
+
+// writeTempExecutable writes reader to a new file in dir that every user can
+// run, and returns its path. The name is unique, so a leftover from an
+// interrupted update or a second update running now can't get in the way.
+func writeTempExecutable(reader io.Reader, dir string) (string, error) {
+	out, err := os.CreateTemp(dir, updateTempPattern)
+	if err != nil {
+		return "", errors.WrapWithCode(err, errors.ErrExec,
 			"Couldn't create temporary file for update",
 			"Check that you have write permissions in the rr install directory.")
 	}
 
 	if _, err := io.Copy(out, reader); err != nil {
 		out.Close()
-		os.Remove(tmpPath)
-		return errors.WrapWithCode(err, errors.ErrExec,
+		os.Remove(out.Name())
+		return "", errors.WrapWithCode(err, errors.ErrExec,
 			"Failed to write the new binary",
 			"Check available disk space and try again.")
 	}
 
+	// Chmod isn't filtered by the umask, which can be 077 under sudo.
+	// #nosec G302 - executable needs 0755 permissions
+	if err := out.Chmod(0o755); err != nil {
+		out.Close()
+		os.Remove(out.Name())
+		return "", errors.WrapWithCode(err, errors.ErrExec,
+			"Couldn't make the new binary executable",
+			"Check that the rr install directory's filesystem supports file permissions.")
+	}
+
 	if err := out.Close(); err != nil {
-		os.Remove(tmpPath)
-		return errors.WrapWithCode(err, errors.ErrExec,
+		os.Remove(out.Name())
+		return "", errors.WrapWithCode(err, errors.ErrExec,
 			"Failed to save the new binary",
 			"Check available disk space and try again.")
 	}
-
-	// Atomic rename
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		os.Remove(tmpPath)
-		return errors.WrapWithCode(err, errors.ErrExec,
-			"Couldn't replace the old binary with the new one",
-			"Make sure rr isn't currently running and you have write permissions.")
-	}
-
-	return nil
+	return out.Name(), nil
 }
 
 // getCurrentBinaryPath returns the path to the currently running binary
@@ -763,7 +786,7 @@ func updateViaBrew(prefix, currentVersion, latestVersion, releaseURL string, for
 // directory's permissions decide. Opening the binary itself for writing would
 // fail on Linux while it runs (ETXTBSY).
 func checkWriteAccess(path string) error {
-	probe, err := os.CreateTemp(filepath.Dir(path), ".rr-update-*")
+	probe, err := os.CreateTemp(filepath.Dir(path), updateTempPattern)
 	if err != nil {
 		return err
 	}

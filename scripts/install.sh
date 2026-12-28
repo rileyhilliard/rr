@@ -9,7 +9,9 @@ set -e
 # installed unless it matches.
 #
 # Environment:
-#   RR_INSTALL_DIR  Existing directory to install rr into (default: /usr/local/bin)
+#   RR_INSTALL_DIR  Directory to install rr into (default: /usr/local/bin).
+#                   Created if it's missing. sudo is used only when the
+#                   directory exists and you can't write to it.
 
 REPO="rileyhilliard/rr"
 INSTALL_DIR="${RR_INSTALL_DIR:-/usr/local/bin}"
@@ -55,6 +57,14 @@ else
   exit 1
 fi
 
+# Create a missing install directory as the current user. sudo is only for a
+# directory that already exists, so a missing one that needs root is an error.
+if [ ! -d "$INSTALL_DIR" ] && ! mkdir -p "$INSTALL_DIR"; then
+  echo "Error: Could not create ${INSTALL_DIR}"
+  echo "Create it yourself, or set RR_INSTALL_DIR to a directory you can write to"
+  exit 1
+fi
+
 # Get latest version from GitHub API
 echo "Fetching latest release..."
 VERSION=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name":' | cut -d'"' -f4)
@@ -75,9 +85,18 @@ CHECKSUMS_URL="${RELEASE_URL}/checksums.txt"
 
 echo "Downloading ${URL}..."
 
-# Create temp directory for download
+# Create temp directory for download. STAGED is the new rr while it's being
+# written to the install directory, and SUDO is the prefix for writing there.
+STAGED=""
+SUDO=()
 TMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TMP_DIR"' EXIT
+cleanup() {
+  rm -rf "$TMP_DIR"
+  if [ -n "$STAGED" ]; then
+    "${SUDO[@]}" rm -f "$STAGED"
+  fi
+}
+trap cleanup EXIT
 
 # Download the archive and the release's checksums
 if ! curl -fsSL "$URL" -o "${TMP_DIR}/${FILENAME}"; then
@@ -119,17 +138,30 @@ if [ -z "$BINARY" ]; then
   exit 1
 fi
 
-# Make sure it's executable
-chmod +x "$BINARY"
-
 # Install to destination
 echo "Installing to ${INSTALL_DIR}/rr..."
-if [ -w "$INSTALL_DIR" ]; then
-  mv "$BINARY" "${INSTALL_DIR}/rr"
-else
+if [ ! -w "$INSTALL_DIR" ]; then
   echo "Requesting sudo to install to ${INSTALL_DIR}..."
-  sudo mv "$BINARY" "${INSTALL_DIR}/rr"
+  SUDO=(sudo)
 fi
+
+install_failed() {
+  echo "Error: Could not install rr to ${INSTALL_DIR}"
+  echo "Check its permissions and free disk space, then try again"
+  exit 1
+}
+
+# Write a complete copy next to rr, then rename it into place. The download is
+# often on another filesystem, where mv would delete the old rr and then copy.
+STAGED=$("${SUDO[@]}" mktemp "${INSTALL_DIR}/.rr-install.XXXXXX") || install_failed
+"${SUDO[@]}" cp "$BINARY" "$STAGED" || install_failed
+if [ ${#SUDO[@]} -gt 0 ]; then
+  # By number, because root's group is called wheel on macOS
+  "${SUDO[@]}" chown 0:0 "$STAGED" || install_failed
+fi
+"${SUDO[@]}" chmod 755 "$STAGED" || install_failed
+"${SUDO[@]}" mv -f "$STAGED" "${INSTALL_DIR}/rr" || install_failed
+STAGED=""
 
 echo ""
 echo "Successfully installed rr ${VERSION}"
