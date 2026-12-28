@@ -14,6 +14,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/logger"
+	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -54,7 +55,8 @@ func WithWaitFunc(fn func(holder *LockInfo)) AcquireOption {
 	}
 }
 
-// WithContext makes Acquire stop waiting when ctx is done. It then returns an
+// WithContext makes Acquire stop waiting when ctx is done, and TryAcquire stop
+// retrying a lock directory it can't create. They then return an
 // ErrInterrupted error that wraps ctx.Err(), so errors.Is(err,
 // context.Canceled) holds.
 func WithContext(ctx context.Context) AcquireOption {
@@ -156,7 +158,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	// Create our lock info
 	info, err := NewLockInfo(command)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
+		return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 			"Couldn't create lock info",
 			"Check your hostname and user environment variables.")
 	}
@@ -165,18 +167,8 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	// Ensure the parent directory exists (e.g., /tmp/rr-locks)
 	// This is done once before the retry loop since parent creation is idempotent
 	if baseDir != "/tmp" {
-		mkdirParentCmd := fmt.Sprintf("mkdir -p %q", baseDir)
-		log.Debug("ensuring parent directory exists: %s", mkdirParentCmd)
-		_, stderr, exitCode, err := conn.Client.Exec(mkdirParentCmd)
-		if err != nil {
-			return nil, errors.WrapWithCode(err, errors.ErrLock,
-				"Couldn't create the lock directory",
-				"Check your SSH connection.")
-		}
-		if exitCode != 0 {
-			return nil, errors.New(errors.ErrLock,
-				fmt.Sprintf("Couldn't create lock directory at %s", baseDir),
-				fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+		if err := createBaseDir(conn, baseDir, log); err != nil {
+			return nil, err
 		}
 	}
 
@@ -228,7 +220,7 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 
 		// Take the lock if it's free, unless another run is ahead in line.
 		if !mustWait(conn, cfg, ticket) {
-			taken, err := takeFreeLock(conn, cfg, info, ticket.resuming(), log)
+			taken, err := takeFreeLock(options.ctx, conn, cfg, info, ticket.resuming(), log)
 			if err != nil {
 				return err
 			}
@@ -307,19 +299,13 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 // resuming is set for a run taking the host back after a Yield. Any other
 // run also gives the lock straight back when a run of its directory is
 // waiting to resume (see resumeGuard).
-func takeFreeLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, resuming bool, log logger.Logger) (bool, error) {
+func takeFreeLock(ctx context.Context, conn *host.Connection, cfg config.LockConfig, info *LockInfo, resuming bool, log logger.Logger) (bool, error) {
 	lockDir := LockDir(cfg)
 	infoFile := filepath.Join(lockDir, "info.json")
 
-	stdout, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("mkdir %q", lockDir))
-	log.Debug("mkdir %s: exitCode=%d, stdout=%q, stderr=%q, err=%v", lockDir, exitCode, string(stdout), string(stderr), err)
-	if err != nil {
-		return false, errors.WrapWithCode(err, errors.ErrLock,
-			"Lock command failed",
-			"Check your SSH connection.")
-	}
-	if exitCode != 0 {
-		return false, nil
+	gotDir, err := createLockDir(ctx, conn, lockDir, log)
+	if err != nil || !gotDir {
+		return false, err
 	}
 
 	info.Started = time.Now()
@@ -327,7 +313,7 @@ func takeFreeLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, 
 	if err != nil {
 		// Clean up the lock dir if we can't write info
 		forceRemove(conn.Client, lockDir)
-		return false, errors.WrapWithCode(err, errors.ErrLock,
+		return false, errors.WrapWithCode(err, errors.ErrLockFailed,
 			"Couldn't serialize lock info",
 			"This is unexpected - please report this bug!")
 	}
@@ -336,9 +322,9 @@ func takeFreeLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, 
 	if !resuming {
 		guard = resumeGuard(cfg, lockDir, info.Dir)
 	}
-	claimed, claimErr := claimLock(conn.Client, infoFile, infoJSON, guard)
+	claimed, claimErr := claimLock(conn, infoFile, infoJSON, guard)
 	if claimErr != nil {
-		if err := removeOwnLock(conn.Client, lockDir, infoFile, infoJSON); err != nil {
+		if err := removeOwnLock(conn, lockDir, infoFile, infoJSON); err != nil {
 			log.Debug("couldn't clean up %s after a failed claim: %v", lockDir, err)
 		}
 		return false, claimErr
@@ -423,6 +409,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	// Apply options
 	options := &acquireOptions{
 		logger: defaultLogger,
+		ctx:    context.Background(),
 	}
 	for _, opt := range opts {
 		opt(options)
@@ -447,7 +434,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	// Create our lock info
 	info, err := NewLockInfo(command)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
+		return nil, errors.WrapWithCode(err, errors.ErrLockFailed,
 			"Couldn't create lock info",
 			"Check your hostname and user environment variables.")
 	}
@@ -455,18 +442,8 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 
 	// Ensure the parent directory exists (e.g., /tmp/rr-locks)
 	if baseDir != "/tmp" {
-		mkdirParentCmd := fmt.Sprintf("mkdir -p %q", baseDir)
-		log.Debug("TryAcquire: ensuring parent directory exists: %s", mkdirParentCmd)
-		_, stderr, exitCode, err := conn.Client.Exec(mkdirParentCmd)
-		if err != nil {
-			return nil, errors.WrapWithCode(err, errors.ErrLock,
-				"Couldn't create the lock directory",
-				"Check your SSH connection.")
-		}
-		if exitCode != 0 {
-			return nil, errors.New(errors.ErrLock,
-				fmt.Sprintf("Couldn't create lock directory at %s", baseDir),
-				fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+		if err := createBaseDir(conn, baseDir, log); err != nil {
+			return nil, err
 		}
 	}
 
@@ -501,7 +478,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		return nil, ErrLocked
 	}
 
-	taken, err := takeFreeLock(conn, cfg, info, options.ticket.resuming(), log)
+	taken, err := takeFreeLock(options.ctx, conn, cfg, info, options.ticket.resuming(), log)
 	if err != nil {
 		return nil, err
 	}
@@ -681,8 +658,9 @@ func (l *Lock) StopHeartbeat() {
 // may be another run that's between its mkdir and its claim, while this run
 // never leaves its own that way. An unreadable file goes stale by itself.
 //
-// It returns an ErrLock error when the holder can't be read because the
-// command failed, or the lock can't be removed. A later call then tries again.
+// It returns an ErrSSH error when a command can't run on the host, and an
+// ErrLockFailed error when the lock can't be removed. A later call then tries
+// again.
 func (l *Lock) Release() error {
 	if l == nil || l.conn == nil || l.conn.Client == nil {
 		return nil // Nothing to release
@@ -706,11 +684,11 @@ func (l *Lock) Release() error {
 	if held {
 		infoJSON, err := l.Info.Marshal()
 		if err != nil {
-			return errors.WrapWithCode(err, errors.ErrLock,
+			return errors.WrapWithCode(err, errors.ErrLockFailed,
 				"Couldn't serialize lock info",
 				"This is unexpected - please report this bug!")
 		}
-		if err := removeOwnLock(l.conn.Client, l.Dir, filepath.Join(l.Dir, "info.json"), infoJSON); err != nil {
+		if err := removeOwnLock(l.conn, l.Dir, filepath.Join(l.Dir, "info.json"), infoJSON); err != nil {
 			return err
 		}
 	} else {
@@ -725,13 +703,13 @@ func (l *Lock) Release() error {
 // sameHolder. A missing or unparseable file is a no. The caller holds infoMu,
 // so this run isn't halfway through writing the file itself.
 //
-// It returns an ErrLock error when the command can't run, which says nothing
+// It returns an ErrSSH error when the command can't run, which says nothing
 // about the lock.
 func (l *Lock) stillOurs() (bool, error) {
 	infoFile := filepath.Join(l.Dir, "info.json")
 	stdout, stderr, exitCode, err := l.conn.Client.Exec(fmt.Sprintf("cat %q", infoFile))
 	if err != nil {
-		return false, errors.WrapWithCode(err, errors.ErrLock,
+		return false, errors.WrapWithCode(err, errors.ErrSSH,
 			fmt.Sprintf("Couldn't check who holds the lock on %s", l.conn.Name),
 			"Check your SSH connection.")
 	}
@@ -750,12 +728,12 @@ func (l *Lock) stillOurs() (bool, error) {
 // removeOwnLock removes a lock dir this run holds. A removal that fails can
 // still have deleted info.json, and a lock that doesn't say whose it is never
 // goes stale. So it puts infoJSON back, unless there's an info.json already.
-func removeOwnLock(client sshutil.SSHClient, lockDir, infoFile string, infoJSON []byte) error {
-	removeErr := forceRemove(client, lockDir)
+func removeOwnLock(conn *host.Connection, lockDir, infoFile string, infoJSON []byte) error {
+	removeErr := forceRemove(conn.Client, lockDir)
 	if removeErr == nil {
 		return nil
 	}
-	if _, err := claimLock(client, infoFile, infoJSON, ""); err != nil {
+	if _, err := claimLock(conn, infoFile, infoJSON, ""); err != nil {
 		debugf("couldn't restore %s after a failed removal: %v", infoFile, err)
 	}
 	return removeErr
@@ -931,49 +909,133 @@ func holderHasLiveLocalJob(client sshutil.SSHClient, infoFile string) bool {
 	return true
 }
 
+// Exit codes of the commands that take a lock. Each command checks for
+// itself why it failed, because the holder can release the lock before a
+// second command gets to look.
+const (
+	exitLockHeld   = 73 // another run's lock directory or info file is there
+	exitLockFailed = 74 // it isn't, so the host couldn't create or write it
+)
+
+// A failed mkdir that leaves no lock directory behind means either that the
+// holder released the lock in between, which the next mkdir finds free, or
+// that the host can't create the directory at all. mkdirAttempts misses in a
+// row, mkdirRetryPause apart, are taken for the second.
+const (
+	mkdirAttempts   = 3
+	mkdirRetryPause = 100 * time.Millisecond
+)
+
+// createBaseDir makes lock.dir, which holds the lock directory, if it isn't
+// there yet.
+func createBaseDir(conn *host.Connection, baseDir string, log logger.Logger) error {
+	log.Debug("ensuring parent directory exists: %s", baseDir)
+	_, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("mkdir -p %q", baseDir))
+	if err != nil {
+		return lockCommandError(err)
+	}
+	if exitCode != 0 {
+		return lockFailedError(conn.Name, "create the lock directory", baseDir, exitCode, stderr)
+	}
+	return nil
+}
+
+// createLockDir makes the lock directory and reports whether this run did.
+// It returns false with no error when the directory already exists, meaning
+// another run holds the lock, an ErrLockFailed error with the host's own
+// message when the directory can't be created, and an ErrInterrupted error
+// when ctx ends before it knows.
+func createLockDir(ctx context.Context, conn *host.Connection, lockDir string, log logger.Logger) (bool, error) {
+	cmd := fmt.Sprintf("mkdir %[1]q || { [ -d %[1]q ] && exit %[2]d; exit %[3]d; }", lockDir, exitLockHeld, exitLockFailed)
+	for attempt := 1; ; attempt++ {
+		_, stderr, exitCode, err := conn.Client.Exec(cmd)
+		log.Debug("mkdir %s: attempt=%d, exitCode=%d, stderr=%q, err=%v", lockDir, attempt, exitCode, string(stderr), err)
+		if err != nil {
+			return false, lockCommandError(err)
+		}
+		switch exitCode {
+		case 0:
+			return true, nil
+		case exitLockHeld:
+			return false, nil
+		}
+
+		if err := ctx.Err(); err != nil {
+			return false, InterruptedError(conn.Name, err)
+		}
+		if attempt == mkdirAttempts {
+			return false, lockFailedError(conn.Name, "create the lock directory", lockDir, exitCode, stderr)
+		}
+		select {
+		case <-ctx.Done():
+			return false, InterruptedError(conn.Name, ctx.Err())
+		case <-time.After(mkdirRetryPause):
+		}
+	}
+}
+
+// lockCommandError is the error for a lock command that never ran on the
+// host. It says nothing about the lock, so it isn't a lock error.
+func lockCommandError(cause error) error {
+	return errors.WrapWithCode(cause, errors.ErrSSH,
+		"Lock command failed",
+		"Check your SSH connection.")
+}
+
+// lockFailedError is the error for a path the host can't create or write
+// while taking the lock; action says which, as in "create the lock
+// directory". The host's output goes in the message because the JSON result
+// has no cause.
+func lockFailedError(hostName, action, path string, exitCode int, stderr []byte) error {
+	reason := strings.TrimSpace(string(stderr))
+	if reason == "" {
+		reason = fmt.Sprintf("the command exited %d", exitCode)
+	}
+	return errors.New(errors.ErrLockFailed,
+		fmt.Sprintf("Couldn't %s %s on %s: %s", action, path, hostName, reason),
+		fmt.Sprintf("No other run holds this lock. Check that %s is writable and its disk has space, or set lock.dir to another directory.",
+			filepath.Dir(path)))
+}
+
 // claimLock writes the new holder's info file, but only if there isn't one
 // yet, and reports whether this run now holds the lock. The lock dir's mkdir
 // picks the holder on most systems, but some mkdir implementations (uutils
 // coreutils, Ubuntu 26's default) can tell two racing runs they both created
 // it. set -C makes the shell itself create the file exclusively (O_EXCL), so
-// of any runs whose mkdir succeeded, only one writes info.json. It returns
+// of any runs whose mkdir succeeded, only one creates info.json. It returns
 // false with no error when another run's info file is already there.
+//
+// Creating the file and writing it are separate steps with their own exit
+// codes, because on a full disk the first works and the second fails. The
+// content isn't a heredoc: some shells keep those in a temp file, which fails
+// on a full /tmp, and zsh exits 0 when writing one fails.
 //
 // guard is shell that runs once the claim succeeded, in the same round trip.
 // If it gives the lock back it exits with gaveLockBack, and claimLock returns
 // false (see resumeGuard). Empty for none.
 //
-// It returns an ErrLock error when info.json can't be written, or when guard
-// exits with cantGiveLockBack. The lock dir may then still be this run's, and
-// the caller removes it.
-func claimLock(client sshutil.SSHClient, infoFile string, infoJSON []byte, guard string) (bool, error) {
-	writeCmd := fmt.Sprintf("set -C; cat > %q << 'LOCKINFO'\n%s\nLOCKINFO", infoFile, string(infoJSON))
+// It returns an ErrLockFailed error when info.json can't be written, or when
+// guard exits with cantGiveLockBack. The lock dir may then still be this
+// run's, and the caller removes it.
+func claimLock(conn *host.Connection, infoFile string, infoJSON []byte, guard string) (bool, error) {
+	cmd := fmt.Sprintf(`f=%[1]q; set -C; true > "$f" || { [ -f "$f" ] && exit %[2]d; exit %[3]d; }; set +C; printf '%%s\n' %[4]s > "$f" || exit %[3]d`,
+		infoFile, exitLockHeld, exitLockFailed, util.ShellQuote(string(infoJSON)))
 	if guard != "" {
-		writeCmd += "\n[ $? -eq 0 ] || exit 1\n" + guard
+		cmd += "\n" + guard
 	}
-	_, stderr, exitCode, err := client.Exec(writeCmd)
-	cantWrite := func(cause error) error {
-		return errors.WrapWithCode(cause, errors.ErrLock,
-			"Couldn't write the lock info file",
-			"Check disk space and permissions in the lock dir on that host.")
-	}
+	_, stderr, exitCode, err := conn.Client.Exec(cmd)
 	if err != nil {
-		return false, cantWrite(err)
+		return false, lockCommandError(err)
 	}
 	switch exitCode {
 	case 0:
 		return true, nil
-	case gaveLockBack:
+	case exitLockHeld, gaveLockBack:
 		return false, nil
 	case cantGiveLockBack:
-		return false, errors.New(errors.ErrLock,
-			fmt.Sprintf("Couldn't give the lock back to the run it's reserved for: %s", strings.TrimSpace(string(stderr))),
-			fmt.Sprintf("Check permissions on %s on that host.", filepath.Dir(infoFile)))
+		return false, lockFailedError(conn.Name, "give the lock back to the run it's reserved for in", filepath.Dir(infoFile), exitCode, stderr)
 	}
-	if _, _, existsCode, err := client.Exec(fmt.Sprintf("test -f %q", infoFile)); err == nil && existsCode == 0 {
-		return false, nil
-	}
-	return false, cantWrite(fmt.Errorf("writing %s failed (exit %d): %s", infoFile, exitCode, strings.TrimSpace(string(stderr))))
+	return false, lockFailedError(conn.Name, "write the lock info file", infoFile, exitCode, stderr)
 }
 
 // readLockInfo reads and parses the lock info file.
@@ -983,7 +1045,7 @@ func readLockInfo(client sshutil.SSHClient, infoFile string) (*LockInfo, error) 
 		return nil, err
 	}
 	if exitCode != 0 {
-		return nil, errors.New(errors.ErrLock, "lock info file not readable", "")
+		return nil, errors.New(errors.ErrLockFailed, "lock info file not readable", "")
 	}
 	return ParseLockInfo(stdout)
 }
@@ -1043,12 +1105,12 @@ func forceRemove(client sshutil.SSHClient, dir string) error {
 	_, stderr, exitCode, err := client.Exec(rmCmd)
 	debugf("forceRemove: exitCode=%d, stderr=%q, err=%v", exitCode, string(stderr), err)
 	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrLock,
+		return errors.WrapWithCode(err, errors.ErrSSH,
 			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
 			"Check your SSH connection.")
 	}
 	if exitCode != 0 {
-		return errors.New(errors.ErrLock,
+		return errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
 			fmt.Sprintf("Remote error: %s", string(stderr)))
 	}

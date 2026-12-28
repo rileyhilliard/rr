@@ -293,7 +293,8 @@ func (s *schedule) latestFault(task *scheduledTask) hostFault {
 }
 
 // firstWorkers picks the hosts the run starts on: as many as can have a task
-// at once, in order, and any others that pinned tasks need.
+// at once, in order, and any others that pinned tasks need. A host no task may
+// run on is left alone, since even connecting to it would be for nothing.
 func (s *schedule) firstWorkers() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -302,9 +303,12 @@ func (s *schedule) firstWorkers() []string {
 	if s.maxRunning > 0 {
 		count = min(count, s.maxRunning)
 	}
-	first := slices.Clone(s.hosts[:count])
-	for _, host := range first {
-		s.working[host] = true
+	var first []string
+	for _, host := range s.hosts {
+		if len(first) < count && s.nextFor(host) >= 0 {
+			s.working[host] = true
+			first = append(first, host)
+		}
 	}
 	return append(first, s.coverPending()...)
 }

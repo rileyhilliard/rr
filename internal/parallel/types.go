@@ -45,7 +45,8 @@ type Config struct {
 	// importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
 
-	// ProbeTimeout bounds each connection attempt to a host (0 = default).
+	// ProbeTimeout bounds each connection attempt to a host (0 = the
+	// configured probe_timeout).
 	ProbeTimeout time.Duration
 
 	// CheckTask, if set, reports whether a connected host can run a task (its
@@ -64,8 +65,9 @@ type Config struct {
 	// OnRequeue, if set, is called when a task has to go to another host, with
 	// the reason, so the CLI can report it as a structured event. Either
 	// CheckTask kept that one task off the host, or the host left the run: it
-	// couldn't be reached, its connection died (sshutil.IsConnectionLost), its
-	// sync failed, or another run took its lock over. For a host that had no
+	// couldn't be reached or locked, its connection died
+	// (sshutil.IsConnectionLost), its sync failed, or another run took its lock
+	// over. For a host that had no
 	// task yet, taskName is the one it would have run next, empty for none.
 	OnRequeue func(taskName, hostName string, cause error)
 

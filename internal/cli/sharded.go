@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -250,12 +249,4 @@ func shardedHelp(name string, task *config.TaskConfig) string {
 func plainRun(run string) string {
 	cmd, _ := config.ExpandArgs(run, nil)
 	return cmd
-}
-
-// probeTimeoutOr returns the timeout for connecting to a host in a fan-out.
-func probeTimeoutOr(flag time.Duration, resolved *config.ResolvedConfig) time.Duration {
-	if flag > 0 {
-		return flag
-	}
-	return resolved.Global.Defaults.ProbeTimeout
 }

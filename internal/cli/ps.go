@@ -123,7 +123,7 @@ func psCommand(opts PsOptions) error {
 		return err
 	}
 
-	answers := askHosts(order, hosts, resolved.Project.Lock, probeTimeoutOr(0, resolved))
+	answers := askHosts(order, hosts, resolved.Project.Lock, resolved.Global.Defaults.ProbeTimeout)
 	if PrettyMode() {
 		err = writePsText(os.Stdout, answers)
 	} else {
@@ -188,9 +188,8 @@ func askHosts(order []string, hosts map[string]config.Host, lockCfg config.LockC
 var psReadTimeout = 10 * time.Second
 
 // askHost asks one host, and calls it unreachable if it takes too long. The
-// limit is around everything because neither step ends by itself: the probe
-// timeout only covers the TCP connection, not a server that then stays silent,
-// and the lock package's reads have no limit.
+// limit is around everything because the lock package's reads have none: a host
+// that freezes after it let rr in would keep the others' answers back.
 func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeTimeout time.Duration) PsHost {
 	if probeTimeout <= 0 {
 		probeTimeout = host.DefaultProbeTimeout

@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -60,6 +61,15 @@ func (w *hostWorker) ensureConnection() error {
 	return nil
 }
 
+// connectTimeout is how long each connection attempt to a host may take: the
+// run's own limit, else the configured probe_timeout, else 0 for the default.
+func connectTimeout(cfg Config, resolved *config.ResolvedConfig) time.Duration {
+	if cfg.ProbeTimeout > 0 || resolved == nil || resolved.Global == nil {
+		return cfg.ProbeTimeout
+	}
+	return resolved.Global.Defaults.ProbeTimeout
+}
+
 // connectWithin returns the function that opens a host's connection, giving
 // each SSH alias timeout to answer, or the default when it's 0.
 func connectWithin(timeout time.Duration) func(string, config.Host) (*host.Connection, error) {
@@ -104,7 +114,7 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 
 // claimHost makes sure the host is still ours to use and names task in its
 // lock, where 'rr monitor' and waiting runs see it. It fails when the
-// connection died or another run took the lock over.
+// connection died or another run took the lock over (ErrLock).
 func (w *hostWorker) claimHost(task string) error {
 	if err := w.ensureConnection(); err != nil {
 		return err
@@ -113,7 +123,7 @@ func (w *hostWorker) claimHost(task string) error {
 		return nil
 	}
 	err := w.hostLock.UpdateCommand(task)
-	if errors.IsCode(err, errors.ErrLock) {
+	if errors.IsCode(err, errors.ErrLock) || errors.IsCode(err, errors.ErrSSH) {
 		return err
 	}
 	return nil // failing to write the name leaves the lock ours
@@ -286,30 +296,19 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	}
 
 	result := w.newResult(task)
-	var stdout, stderr bytes.Buffer
-	exitCode, err := w.execCommand(execCtx, task.Command, task.Env, workDir, &stdout, &stderr)
+	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false)
+	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true)
+	exitCode, err := w.execCommand(execCtx, task.Command, task.Env, workDir, stdout, stderr)
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode = config.TimeoutExitCode
 	}
 	result.Ran = true
 	result.ExitCode = exitCode
 	result.Error = err
+	result.Output = append(stdout.finish(), stderr.finish()...)
 	result.EndTime = time.Now()
 	result.Duration = result.EndTime.Sub(result.StartTime)
-
-	w.orchestrator.showOutput(task, stdout.Bytes(), false)
-	w.orchestrator.showOutput(task, stderr.Bytes(), true)
-	result.Output = append(stdout.Bytes(), stderr.Bytes()...)
 	return result
-}
-
-// showOutput passes a finished command's output to the display line by line.
-func (o *Orchestrator) showOutput(task TaskInfo, output []byte, isStderr bool) {
-	for _, line := range bytes.Split(output, []byte("\n")) {
-		if len(line) > 0 {
-			o.outputMgr.TaskOutput(task.Name, task.Index, line, isStderr)
-		}
-	}
 }
 
 // execCommand executes a command on the host with output capture.
@@ -318,7 +317,7 @@ func (w *hostWorker) execCommand(
 	cmd string,
 	env map[string]string,
 	workDir string,
-	stdout, stderr *bytes.Buffer,
+	stdout, stderr io.Writer,
 ) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 1, err
@@ -368,15 +367,18 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
 	defer cancel()
 
-	var output bytes.Buffer
+	// One writer for both, so the command gets one pipe and its output keeps
+	// its order.
+	output := newStreamWriter(w.orchestrator.outputMgr, task, false)
 	cmd := w.command(task.Command, task.Env)
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	cmd.Stdout = output
+	cmd.Stderr = output
 	cmd.Dir = task.WorkDir // empty runs it in the current directory
 
 	result.Ran = true
 	result.StartTime = time.Now()
 	exitCode, err := rrexec.RunLocalCommand(execCtx, cmd)
+	result.Output = output.finish()
 	result.EndTime = time.Now()
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	result.ExitCode = exitCode
@@ -389,8 +391,6 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 			result.ExitCode = 1
 		}
 	}
-	result.Output = output.Bytes()
-	w.orchestrator.showOutput(task, output.Bytes(), false)
 	return result
 }
 

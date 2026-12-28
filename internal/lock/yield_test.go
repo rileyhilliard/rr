@@ -311,7 +311,7 @@ func TestYield_StopsWithoutTheHost(t *testing.T) {
 			assert.Equal(t, "waiter", holderCommand(conn, cfg))
 
 			_, err = held.Yield(context.Background(), cfg)
-			require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "there's nothing left to yield: %v", err)
+			require.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "there's nothing left to yield: %v", err)
 		})
 	}
 }
@@ -327,7 +327,7 @@ func TestYield_FailedReleaseCanBeRetried(t *testing.T) {
 	client.refuse = func(cmd string) bool { return strings.HasPrefix(cmd, "rm -rf") }
 
 	yielded, err := held.Yield(context.Background(), cfg)
-	require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+	require.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
 	assert.False(t, yielded)
 	assert.Equal(t, []string{waiter.name}, queued(t, cfg))
 	assert.True(t, IsLocked(conn, cfg))
@@ -486,7 +486,7 @@ func TestYield_AfterItsLockWasStolenWithoutAQueue(t *testing.T) {
 		client.after = func(string) { client.lost = true }
 
 		_, err := sleeper.Yield(context.Background(), cfg)
-		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+		require.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
 		assert.Equal(t, "thief", holderCommand(connIn(repoDir), cfg))
 	})
 }

@@ -2,6 +2,12 @@ package parallel
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -9,6 +15,7 @@ import (
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestLocalWorker_ExecuteTask_Success(t *testing.T) {
@@ -228,6 +235,40 @@ func TestResolveWorkDir(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+// A host that accepts connections but never answers is given up on after the
+// configured probe_timeout, as in a single run.
+func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
+	// A key of its own, since rr doesn't dial at all without one.
+	home := t.TempDir()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	require.NoError(t, err)
+	key := filepath.Join(home, "id_ed25519")
+	require.NoError(t, os.WriteFile(key, pem.EncodeToMemory(block), 0o600))
+	t.Setenv("HOME", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("RR_TEST_SSH_KEY", key)
+
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { silent.Close() })
+	box := config.Host{SSH: []string{silent.Addr().String()}}
+	resolved := &config.ResolvedConfig{Global: &config.GlobalConfig{
+		Defaults: config.GlobalDefaults{ProbeTimeout: 300 * time.Millisecond},
+	}}
+	worker := &hostWorker{
+		orchestrator: NewOrchestrator(nil, map[string]config.Host{"box": box}, nil, resolved, Config{}),
+		hostName:     "box",
+		host:         box,
+	}
+
+	err = worker.ensureConnection()
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "within 300ms")
 }
 
 // TestHostWorker_FullCommand_MergesEnvAndSetup checks that parallel subtasks

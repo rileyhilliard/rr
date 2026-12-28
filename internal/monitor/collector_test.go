@@ -386,6 +386,23 @@ CPU usage: 5.26% user, 10.52% sys, 84.21% idle`,
 			wantLoad:    [3]float64{2.45, 3.12, 3.56},
 		},
 		{
+			name: "two samples: the first includes top's own start-up",
+			topOutput: `Processes: 1269 total, 2 running, 1 stuck, 1266 sleeping, 7312 threads
+2026/12/28 07:12:17
+Load Avg: 12.00, 11.78, 11.18
+CPU usage: 27.45% user, 36.55% sys, 35.98% idle
+SharedLibs: 1172M resident, 161M data, 403M linkedit.
+
+
+Processes: 1274 total, 6 running, 1 stuck, 1267 sleeping, 7351 threads
+2026/12/28 07:12:18
+Load Avg: 12.10, 11.80, 11.19
+CPU usage: 22.54% user, 32.8% sys, 45.37% idle
+SharedLibs: 1172M resident, 161M data, 403M linkedit.`,
+			wantPercent: 54.63,
+			wantLoad:    [3]float64{12.10, 11.80, 11.19},
+		},
+		{
 			name:        "empty output",
 			topOutput:   "",
 			wantPercent: 0,
@@ -399,7 +416,7 @@ CPU usage: 5.26% user, 10.52% sys, 84.21% idle`,
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			assert.InDelta(t, tt.wantPercent, result.Percent, 0.1)
-			assert.InDelta(t, tt.wantLoad[0], result.LoadAvg[0], 0.01)
+			assert.Equal(t, tt.wantLoad, result.LoadAvg)
 		})
 	}
 }
@@ -662,12 +679,44 @@ func TestCollector_parseLockSection_StaleThresholdFromConfig(t *testing.T) {
 	assert.True(t, info.IsLocked)
 }
 
+// The heartbeat decides whether a lock is live, by the host's own clock. A
+// heartbeat line that can't be read falls back to when the run started.
+func TestCollector_parseLockSection_Heartbeat(t *testing.T) {
+	tests := []struct {
+		name       string
+		heartbeat  string
+		started    time.Duration // how long ago
+		wantLocked bool
+	}{
+		{name: "long run, still beating", heartbeat: "heartbeat 1000 1030\n", started: time.Hour, wantLocked: true},
+		{name: "long run, stopped beating", heartbeat: "heartbeat 1000 1400\n", started: time.Hour},
+		{name: "touched after the clock was read", heartbeat: "heartbeat 1001 1000\n", started: time.Hour, wantLocked: true},
+		{name: "unreadable, started recently", heartbeat: "heartbeat ? 1030\n", started: time.Minute, wantLocked: true},
+		{name: "unreadable, started long ago", heartbeat: "heartbeat \n", started: time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := NewCollector(map[string]config.Host{})
+			c.SetLockConfig(config.LockConfig{Stale: 5 * time.Minute})
+
+			got := c.parseLockSection(tt.heartbeat + lockInfoJSON(t, time.Now().Add(-tt.started), "rr build"))
+			if !tt.wantLocked {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, "rr build", got.Command)
+		})
+	}
+}
+
 func TestCollector_parseLockSection_InvalidPayload(t *testing.T) {
 	c := NewCollector(map[string]config.Host{})
 
 	assert.Nil(t, c.parseLockSection(""))
 	assert.Nil(t, c.parseLockSection("   \n"))
 	assert.Nil(t, c.parseLockSection("not valid json"))
+	assert.Nil(t, c.parseLockSection("heartbeat 1000 1000\n"), "the lock was released between the two reads")
 }
 
 func TestCollector_lockDir(t *testing.T) {

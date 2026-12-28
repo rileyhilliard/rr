@@ -1122,7 +1122,7 @@ The same `DialAliases` path backs the monitor's connection pool, so failover beh
 
 ### Lock Management
 
-Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
+Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. Both commands report by exit code whether another run holds the lock or the host refused, so no second round trip can see a lock that has since been released. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
 
 ```mermaid
 stateDiagram-v2
@@ -1137,7 +1137,9 @@ stateDiagram-v2
     RemoveLock --> CheckDeadHolder: Lock removed (warning emitted)
 
     CreateLock --> LockAcquired: mkdir succeeds
-    CreateLock --> Wait: mkdir fails (held)
+    CreateLock --> Wait: mkdir fails, lock dir exists (held)
+    CreateLock --> CreateLock: mkdir fails, no lock dir (just released), up to 3 tries
+    CreateLock --> Failed: still no lock dir, or info.json can't be written
 
     Wait --> CheckDeadHolder: 2s elapsed
     Wait --> Timeout: lock.timeout exceeded
@@ -1148,10 +1150,14 @@ stateDiagram-v2
     Heartbeat --> [*]: Release() stops heartbeat, rm -rf lock dir
     Timeout --> [*]: Error names the holder and suggests rr unlock
     Interrupted --> [*]: ErrInterrupted, nothing ran
+    Failed --> [*]: ErrLockFailed with the host's own message
 
     style LockAcquired fill:#dcfce7,stroke:#10b981,stroke-width:2px
     style Timeout fill:#fee2e2,stroke:#ef4444,stroke-width:2px
+    style Failed fill:#fee2e2,stroke:#ef4444,stroke-width:2px
 ```
+
+A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. A lock the host can't create, write or remove is `ErrLockFailed` (`LOCK_FAILED`), where waiting doesn't help. A lock command that never ran because the connection dropped is `ErrSSH`. In a pool, a host with either of the last two drops out like one that can't be reached: the load-balanced workflow tries the others, and a parallel worker leaves the queue to the others. With no host left, the run or its subtasks fail with the lock error.
 
 **Lock file structure:**
 
@@ -1346,6 +1352,7 @@ rr/
 │   │   ├── orchestrator.go      # Work-stealing queue, host workers, requeue
 │   │   ├── worker.go            # Per-host connect, lock, sync, setup, exec
 │   │   ├── output.go            # Progress/stream/verbose/quiet output modes
+│   │   ├── stream_writer.go     # Passes a running task's output on line by line
 │   │   ├── summary.go           # Result summary rendering
 │   │   ├── types.go
 │   │   └── logs/                # Run log directories and retention (all runs)
@@ -1663,9 +1670,11 @@ flowchart TB
 **Per tick, per host: two SSH sessions on one connection.**
 
 1. **Latency probe** (`echo 1`) measures real network round-trip. Keeping it separate means the reported latency is network time, not collection time.
-2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock's `info.json`. The lock check is the final section of the same command rather than a separate round trip.
+2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock's heartbeat and `info.json`. The lock check is the final section of the same command rather than a separate round trip.
 
-**Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool dials all of them in parallel through `host.DialAliases` and keeps the winner, with a short preference grace period so an earlier-listed alias (LAN) can beat a later one (VPN) that answered first. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both.
+**Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool dials all of them in parallel through `host.DialAliases` and keeps the winner, with a short preference grace period so an earlier-listed alias (LAN) can beat a later one (VPN) that answered first. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both. Collection rounds can overlap, so only one dial per host runs at a time and later rounds wait for it.
+
+When a round times out, the pool closes the connection it used and the next round dials a new one. A host that loses power leaves a connection that looks open, and SSH calls on it would block until the OS gives up. If another round has finished on the connection in the meantime, only the slow round's session is closed; a second timeout with no reply in between closes the connection. Overlapping rounds that share a failed dial or a lost connection report it once, so it counts as one failure toward the backoff.
 
 **Streaming results:** `Collector.CollectStreaming` returns a channel. The model consumes one `hostResultMsg` at a time and re-renders, so a fast host shows up immediately instead of waiting on the slowest host in the fleet.
 
@@ -1679,7 +1688,7 @@ flowchart TB
 
 The design problem is that CPU percent, per-core usage, disk I/O and network throughput are all *rates*, computed from the delta between two counter readings. The dashboard gets its second reading for free on the next tick. A one-shot run has no next tick, so a naive snapshot reports zeros.
 
-`BuildSnapshotCommand` solves this without a second round trip: it emits a priming read of the delta sources, sleeps 1s on the remote, then emits exactly the sections `BuildMetricsCommand` produces. The parsers apply unchanged after dropping the prime prefix. Linux primes `/proc/stat`, `/proc/net/dev` and `/proc/diskstats`; macOS only primes `netstat -ibn`, since `top -l 1` is not delta-based. Snapshot mode uses the same two-session shape as a tick (latency probe plus the batched command); the remote sleep is what buys the second sample, so the per-host timeout is extended by it.
+`BuildSnapshotCommand` solves this without a second round trip: it emits a priming read of the delta sources, waits at least 1s on the remote, then emits exactly the sections `BuildMetricsCommand` produces. The parsers apply unchanged after dropping the prime prefix. Linux primes `/proc/stat`, `/proc/net/dev` and `/proc/diskstats`; macOS only primes `netstat -ibn`, since `top` takes its own two samples. On Linux the wait is a `sleep`; on macOS it's `top`'s sampling gap, which runs longer on a busy host, so both `netstat` reads carry a monotonic clock reading and rates divide by the measured time. Snapshot mode uses the same two-session shape as a tick (latency probe plus the batched command); the remote sleep is what buys the second sample, so the per-host timeout is extended by it.
 
 Output is a human-readable table by default (HOST, STATUS, CPU, RAM, GPU, DISK, LATENCY, LOCK) and a snake_case JSON document with `--json`. The command exits non-zero only when *every* host failed: a partially reachable fleet is still a useful answer.
 
@@ -1739,19 +1748,19 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 
 | Metric | Linux source | macOS source | Notes |
 |--------|--------------|--------------|-------|
-| CPU % | `/proc/stat` delta | `top -l 1` | Linux is delta-based, so the first sample has no baseline |
+| CPU % | `/proc/stat` delta | `top -l 2 -s 1`, second sample | Linux is delta-based, so the first sample has no baseline. `top`'s first sample includes its own start-up and reads too high |
 | Per-core CPU % | `/proc/stat` per-cpu lines | not collected | Drives the detail-view heat strip |
 | CPU temperature | `/sys/class/hwmon/*/temp1_input` | not collected | Shown in the detail CPU header |
-| Load average | `/proc/loadavg` | `top -l 1` | 1m/5m/15m |
+| Load average | `/proc/loadavg` | `top -l 2 -s 1` | 1m/5m/15m |
 | CPU cores | `/proc/stat` cpu lines | `sysctl -n hw.ncpu` | |
 | RAM used/total | `/proc/meminfo` | `vm_stat` + `sysctl hw.memsize` | |
-| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped |
+| GPU | `nvidia-smi --query-gpu=...` | `ioreg -r -c AGXAccelerator` | Absent GPU tooling fails silently; the section is skipped. Several NVIDIA GPUs are combined into one entry: mean utilization, summed memory and power, hottest temperature, named `4x <model>` (or `4 GPUs` when models differ) |
 | Network throughput | `/proc/net/dev` delta | `netstat -ibn` delta | Aggregated across non-loopback interfaces |
 | Disk usage | `df -P -k /` | `df -P -k /` | Root filesystem only |
 | Disk I/O rates | `/proc/diskstats` delta | not collected | |
 | Processes | `ps aux --sort=-%cpu` | `ps aux -r` | Top 16 collected; cards show 1-3, detail shows 10 |
 | System info | `/proc/uptime` + `uname -r` | `sysctl kern.boottime` + `uname -r` | Uptime, kernel, OS |
-| Lock status | `cat <lockdir>/info.json` | same | Final section of the batched command |
+| Lock status | `stat` and `cat` of `<lockdir>/info.json` | same | Final section of the batched command. Staleness goes by the file's mtime against the host's clock, as in locking, or by `started` when `stat` fails |
 
 **First-sample handling:** Linux CPU percent has no meaning without a previous `/proc/stat` reading. Rather than report a fake `0.0%`, the collector sets `FirstSample` and the UI renders a dim "warming up" until the second tick. The same flag surfaces in `--once --json` as `cpu.percent_unavailable`.
 
@@ -1873,7 +1882,7 @@ The dashboard re-renders on every result, so rendering cost is in the hot path.
 
 **Host unreachable:** the card shows the error and a suggestion, other hosts keep updating, and the host enters backoff after 3 consecutive failures.
 
-**Collection timeout:** bounded by `monitor.timeout` (default 8s) per host. `--once` extends its context by the snapshot's remote sleep on top of that.
+**Collection timeout:** bounded by `monitor.timeout` (default 8s) per host. `--once` gives each host one more second for the gap between the snapshot's two samples.
 
 **Missing GPU tooling:** the GPU section of the batched command is `|| true` guarded, so a host without `nvidia-smi` just has no GPU section. Same for hwmon, diskstats and `df`.
 

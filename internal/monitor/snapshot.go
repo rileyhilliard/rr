@@ -2,7 +2,9 @@ package monitor
 
 import (
 	"context"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,7 +13,8 @@ import (
 )
 
 // snapshotInterval is the wall-clock gap between the two samples taken by
-// BuildSnapshotCommand. Delta rates are divided by this.
+// BuildSnapshotCommand. Delta rates are divided by this, except on macOS,
+// where the gap is measured (see darwinSampleInterval).
 const snapshotInterval = SnapshotSleepSeconds * time.Second
 
 // CollectSnapshot gathers one complete, delta-accurate reading from every
@@ -19,8 +22,9 @@ const snapshotInterval = SnapshotSleepSeconds * time.Second
 //
 // Unlike CollectStreaming (which relies on the TUI polling repeatedly for
 // deltas), this issues a single SSH command per host that samples the
-// delta-based sources twice around a one-second sleep. CPU%, per-core usage,
+// delta-based sources twice, at least a second apart. CPU%, per-core usage,
 // disk I/O rates and network rates are therefore real on the very first call.
+// Each host gets the gap between samples on top of the collection timeout.
 func (c *Collector) CollectSnapshot(ctx context.Context) []HostResult {
 	aliases := c.Hosts()
 	results := make([]HostResult, len(aliases))
@@ -31,7 +35,7 @@ func (c *Collector) CollectSnapshot(ctx context.Context) []HostResult {
 		go func(idx int, alias string) {
 			defer wg.Done()
 
-			hostCtx, cancel := context.WithTimeout(ctx, c.timeout)
+			hostCtx, cancel := context.WithTimeout(ctx, c.timeout+snapshotInterval)
 			defer cancel()
 
 			results[idx] = c.snapshotOne(hostCtx, alias)
@@ -66,55 +70,16 @@ func (c *Collector) snapshotOne(ctx context.Context, alias string) HostResult {
 		return result
 	}
 
-	client, platform, err := c.pool.GetWithPlatform(alias)
+	run, err := c.runRemote(ctx, alias, BuildSnapshotCommand)
+	result.Platform = run.platform
+	result.Latency = run.latency
 	if err != nil {
 		result.Error = err
 		return result
 	}
-	result.Platform = platform
-
-	if latency, err := c.probeLatency(ctx, client); err == nil {
-		result.Latency = latency
-	}
-
-	session, err := client.Client.NewSession()
-	if err != nil {
-		c.pool.CloseOne(alias)
-		result.Error = err
-		return result
-	}
-	defer session.Close()
-
-	type runResult struct {
-		output []byte
-		err    error
-	}
-	resultCh := make(chan runResult, 1)
-	cmd := BuildSnapshotCommand(platform, c.lockDir())
-	go func() {
-		out, err := session.CombinedOutput(cmd)
-		resultCh <- runResult{out, err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		// Explicit close (despite the defer) is what unblocks the
-		// CombinedOutput goroutine when the context is cancelled mid-command.
-		_ = session.Close()
-		result.Error = ctx.Err()
-		return result
-	case r := <-resultCh:
-		if r.err != nil {
-			result.Error = r.err
-			return result
-		}
-		metrics, lockInfo, netRates := c.parseSnapshotOutput(alias, platform, string(r.output))
-		result.Metrics = metrics
-		result.LockInfo = lockInfo
-		result.NetRates = netRates
-		result.ConnectedVia = c.pool.GetConnectedVia(alias)
-		return result
-	}
+	result.Metrics, result.LockInfo, result.NetRates = c.parseSnapshotOutput(alias, run.platform, run.output)
+	result.ConnectedVia = c.pool.GetConnectedVia(alias)
+	return result
 }
 
 // parseSnapshotOutput splits the snapshot output into the priming sections and
@@ -131,17 +96,21 @@ func (c *Collector) parseSnapshotOutput(alias string, platform Platform, output 
 		return metrics, lockInfo, nil
 	}
 
-	// The sleep runs after the last priming separator, so its (empty) output
-	// is the head of the first regular section; the shell emits nothing there.
-	primeSections := sections[:prime]
-	rest := strings.Join(sections[prime:], OutputSeparator+"\n")
+	// On Linux the sleep runs after the last priming separator, so its (empty)
+	// output is the head of the first regular section.
+	primeSections, regular := sections[:prime], sections[prime:]
+	rest := strings.Join(regular, OutputSeparator+"\n")
 
 	// Seed delta state from the first sample, timestamped one interval back so
 	// the rate math divides by the real gap.
 	primeAt := time.Now().Add(-snapshotInterval)
+	netInterval := snapshotInterval
 	var primeNet []NetworkInterface
 	if platform == PlatformDarwin {
 		primeNet = c.seedDarwinSnapshot(primeSections)
+		if len(regular) > darwinNetworkSection {
+			netInterval = darwinSampleInterval(primeSections[0], regular[darwinNetworkSection])
+		}
 	} else {
 		primeNet = c.seedLinuxSnapshot(alias, primeSections, primeAt)
 	}
@@ -150,7 +119,7 @@ func (c *Collector) parseSnapshotOutput(alias string, platform Platform, output 
 
 	var rates *NetRates
 	if metrics != nil {
-		rates = networkRatesFromSamples(primeNet, metrics.Network, snapshotInterval)
+		rates = networkRatesFromSamples(primeNet, metrics.Network, netInterval)
 	}
 	return metrics, lockInfo, rates
 }
@@ -175,9 +144,39 @@ func (c *Collector) seedLinuxSnapshot(alias string, sections []string, at time.T
 	return nil
 }
 
-// seedDarwinSnapshot returns the priming netstat counters. macOS CPU comes
-// from `top -l 1` (already instantaneous) and there is no disk counter
-// section, so nothing needs to enter the delta maps.
+// darwinClockRe extracts the microseconds from darwinClockCommand's output,
+// e.g. `kern.monotonicclock_usecs: 9911803164581 34930939425201`.
+var darwinClockRe = regexp.MustCompile(`kern\.monotonicclock_usecs:\s*(\d+)`)
+
+// darwinSampleInterval returns the time between two netstat sections, from the
+// clock reading in each. top runs between them and takes longer the busier the
+// host is, so assuming a fixed gap would overstate the rates. Without both
+// readings it returns snapshotInterval, the gap top is asked for.
+func darwinSampleInterval(first, second string) time.Duration {
+	start, okStart := parseDarwinClock(first)
+	end, okEnd := parseDarwinClock(second)
+	if !okStart || !okEnd || end <= start {
+		return snapshotInterval
+	}
+	return end - start
+}
+
+// parseDarwinClock returns the clock reading in a netstat section, if any.
+func parseDarwinClock(section string) (time.Duration, bool) {
+	match := darwinClockRe.FindStringSubmatch(section)
+	if match == nil {
+		return 0, false
+	}
+	usecs, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return time.Duration(usecs) * time.Microsecond, true
+}
+
+// seedDarwinSnapshot returns the priming netstat counters. top takes its own
+// two samples for CPU and there is no disk counter section, so nothing needs
+// to enter the delta maps.
 func (c *Collector) seedDarwinSnapshot(sections []string) []NetworkInterface {
 	if len(sections) == 0 {
 		return nil

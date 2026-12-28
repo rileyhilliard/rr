@@ -330,7 +330,8 @@ rr update --check   # Only check for a newer version
 rr version
 ```
 
-If Homebrew installed rr, `rr update` runs `brew upgrade --cask rileyhilliard/tap/rr` (`--force` runs `brew reinstall`), so Homebrew's record of the installed version stays right.
+If Homebrew installed rr, `rr update` runs `brew upgrade --cask rileyhilliard/tap/rr` (`--force` runs `brew reinstall`), so Homebrew's record of the installed version stays right. Otherwise it replaces the binary, but only when the download's SHA-256 matches the release's `checksums.txt`. Native Windows isn't supported: run rr in WSL.
+
 ### `rr completion <shell>`
 
 Generate shell completion script.

@@ -95,7 +95,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	}
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 	if sharded {
-		parallelCfg.ProbeTimeout = probeTimeoutOr(opts.ProbeTimeout, resolved)
+		parallelCfg.ProbeTimeout = opts.ProbeTimeout
 	}
 	parallelCfg.CheckTask = checkTaskTools(resolved)
 	// Pull every subtask's files, pass or fail: a failed shard's junit and

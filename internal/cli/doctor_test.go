@@ -387,6 +387,16 @@ func TestGetSSHErrorSuggestion(t *testing.T) {
 			contains: []string{"ssh-add"},
 		},
 		{
+			name: "unfinished authentication uses the dial's advice",
+			err: &host.ProbeError{
+				SSHAlias: "test",
+				Reason:   host.ProbeFailAuth,
+				Cause:    errors.WrapWithCode(sshutil.ErrAuthUnfinished, errors.ErrSSH, "didn't finish", "look for the agent's prompt"),
+			},
+			alias:    "myserver",
+			contains: []string{"look for the agent's prompt"},
+		},
+		{
 			name: "host key mismatch",
 			err: &host.ProbeError{
 				SSHAlias: "test",

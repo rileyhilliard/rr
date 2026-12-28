@@ -40,6 +40,9 @@ type Orchestrator struct {
 	resultsMu   sync.Mutex
 	results     []TaskResult
 	hostReached bool
+	// handedBack has the index of each task reported as moving to another
+	// host. It gets a result even when fail-fast stops the run first.
+	handedBack map[int]bool
 }
 
 // NewOrchestrator creates a new orchestrator for parallel task execution.
@@ -61,16 +64,18 @@ func NewOrchestrator(tasks []TaskInfo, hosts map[string]config.Host, hostOrder [
 		hostList: hostList,
 		config:   cfg,
 		resolved: resolved,
-		connect:  connectWithin(cfg.ProbeTimeout),
+		connect:  connectWithin(connectTimeout(cfg, resolved)),
 		// Run replaces it with one for the configured mode.
-		outputMgr: NewOutputManager(OutputNone, false),
-		results:   make([]TaskResult, 0, len(tasks)),
+		outputMgr:  NewOutputManager(OutputNone, false),
+		results:    make([]TaskResult, 0, len(tasks)),
+		handedBack: make(map[int]bool),
 	}
 }
 
 // Run executes all tasks across the hosts and returns once each has a result.
 // The exception is fail-fast, which leaves out the tasks it kept from
-// starting. With no hosts, tasks run on this machine one after another.
+// starting, unless one was reported as moving to another host. With no hosts,
+// tasks run on this machine one after another.
 //
 // One worker per host takes tasks from a shared schedule, so faster hosts do
 // more of them. A host that can't be reached, locked or synced drops out and
@@ -105,12 +110,11 @@ func (o *Orchestrator) runOnHosts(ctx context.Context) {
 	o.startWorkers(ctx, o.schedule.firstWorkers())
 	o.workers.Wait()
 
-	if stoppedByFailFast(ctx) {
-		return
-	}
 	unstarted := o.schedule.takeUnstarted()
 	for i := range unstarted {
-		o.record(notRunResult(&unstarted[i], ctx.Err()))
+		if !stoppedByFailFast(ctx) || o.handedBack[unstarted[i].Index] {
+			o.record(notRunResult(&unstarted[i], ctx.Err()))
+		}
 	}
 }
 
@@ -205,12 +209,21 @@ func (o *Orchestrator) reportUnavailable(hostName string, cause error, task *Tas
 	if task != nil {
 		taskName = task.Name
 		o.outputMgr.TaskRequeued(task.Name, task.Index, hostName)
+		o.markHandedBack(task)
 	} else {
 		o.outputMgr.Warn(hostName + " unavailable")
 	}
 	if o.config.OnRequeue != nil {
 		o.config.OnRequeue(taskName, hostName, cause)
 	}
+}
+
+// markHandedBack notes that a task is reported as moving to another host, so
+// it has to turn up in the result.
+func (o *Orchestrator) markHandedBack(task *TaskInfo) {
+	o.resultsMu.Lock()
+	defer o.resultsMu.Unlock()
+	o.handedBack[task.Index] = true
 }
 
 // buildResult constructs the final Result from collected task results.

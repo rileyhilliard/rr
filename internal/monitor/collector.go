@@ -3,7 +3,9 @@ package monitor
 import (
 	"bufio"
 	"context"
+	stderrors "errors"
 	"fmt"
+	"math"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -12,9 +14,11 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
+	"golang.org/x/crypto/ssh"
 )
 
 // cpuJiffies stores CPU jiffies for delta calculation.
@@ -104,6 +108,9 @@ func (c *Collector) CollectStreaming(ctx context.Context) <-chan HostResult {
 
 // CollectStreamingHosts collects metrics from only the specified hosts.
 // This is useful for implementing backoff - skip hosts that are in backoff period.
+// Rounds may overlap and share a host's dial and connection. When either
+// fails, only the first round to notice sends a result for that host, so one
+// failure doesn't count as several.
 func (c *Collector) CollectStreamingHosts(ctx context.Context, hostList []string) <-chan HostResult {
 	results := make(chan HostResult, len(hostList))
 
@@ -127,6 +134,9 @@ func (c *Collector) CollectStreamingHosts(ctx context.Context, hostList []string
 			defer cancel()
 
 			metrics, hostLock, latency, err := c.collectOneWithContext(hostCtx, alias)
+			if stderrors.Is(err, errAlreadyReported) {
+				return
+			}
 
 			result := HostResult{
 				Alias:   alias,
@@ -170,10 +180,11 @@ func (c *Collector) lockDir() string {
 	return baseDir + "/rr.lock"
 }
 
-// parseLockSection parses the lock info.json payload from the batched metrics
-// output. Returns lock info if locked, nil otherwise (empty section = unlocked).
+// parseLockSection parses the lock section of the batched metrics output (see
+// buildLockSection). Returns lock info if locked, nil otherwise (empty section
+// = unlocked).
 func (c *Collector) parseLockSection(section string) *HostLockInfo {
-	section = strings.TrimSpace(section)
+	heartbeatAge, hasHeartbeat, section := cutHeartbeat(strings.TrimSpace(section))
 	if section == "" {
 		// No lock held
 		return nil
@@ -190,8 +201,14 @@ func (c *Collector) parseLockSection(section string) *HostLockInfo {
 	if c.lockConfig != nil && c.lockConfig.Stale > 0 {
 		staleThreshold = c.lockConfig.Stale
 	}
+	// Judge by the heartbeat, as in lock.Acquire: a long run is still live.
+	// Started is the fallback when the host couldn't stat the file.
+	age := info.Age()
+	if hasHeartbeat {
+		age = heartbeatAge
+	}
 	// A job still running on this machine keeps its lock, as in lock.Acquire.
-	if info.Age() > staleThreshold && !info.HasLiveLocalJob() {
+	if age > staleThreshold && !info.HasLiveLocalJob() {
 		return nil // Stale locks don't count
 	}
 
@@ -201,6 +218,29 @@ func (c *Collector) parseLockSection(section string) *HostLockInfo {
 		Started:  info.Started,
 		Command:  info.Command,
 	}
+}
+
+// cutHeartbeat splits the heartbeat line off a lock section. It returns how
+// long ago the holder last touched info.json, whether the line was there, and
+// the rest of the section. Both times on the line are from the host's clock,
+// so a clock that differs from this machine's doesn't matter.
+func cutHeartbeat(section string) (age time.Duration, ok bool, rest string) {
+	line, found := strings.CutPrefix(section, heartbeatPrefix)
+	if !found {
+		return 0, false, section
+	}
+	line, rest, _ = strings.Cut(line, "\n")
+
+	fields := strings.Fields(line)
+	if len(fields) != 2 {
+		return 0, false, rest
+	}
+	touched, touchedErr := strconv.ParseInt(fields[0], 10, 64)
+	now, nowErr := strconv.ParseInt(fields[1], 10, 64)
+	if touchedErr != nil || nowErr != nil {
+		return 0, false, rest
+	}
+	return time.Duration(now-touched) * time.Second, true, rest
 }
 
 // collectOneWithContext gathers metrics from a single host with context for timeout.
@@ -218,54 +258,178 @@ func (c *Collector) collectOneWithContext(ctx context.Context, alias string) (*H
 		return c.collectLocal(ctx, alias)
 	}
 
-	// Get connection with platform detection
-	client, platform, err := c.pool.GetWithPlatform(alias)
+	run, err := c.runRemote(ctx, alias, BuildMetricsCommand)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, run.latency, err
 	}
+	metrics, lockInfo := c.parseOutput(alias, run.platform, run.output)
+	return metrics, lockInfo, run.latency, nil
+}
 
-	// First, measure actual SSH latency with a lightweight probe command.
-	// This gives us real network latency, not metrics collection time.
-	probeLatency, err := c.probeLatency(ctx, client)
+// errAlreadyReported is a round that failed with a dial or connection whose
+// failure another round has already reported.
+var errAlreadyReported = stderrors.New("connection failure already reported by another round")
+
+// remoteRun is what a round got from a remote host. After an error it holds
+// what was learned before it.
+type remoteRun struct {
+	platform Platform
+	latency  time.Duration // zero when the latency probe failed
+	output   string        // combined output of the metrics command
+}
+
+// runRemote runs the command build returns for the host's platform (given the
+// lock dir) over its pooled connection, after measuring latency. The SSH
+// library takes no context: on a connection whose traffic is silently dropped,
+// opening a session or running a command blocks until the OS gives up. So
+// when ctx ends the connection is closed, which fails whichever step is
+// waiting, and the next round dials a new one. It stays open when only the
+// metrics command is slow and another round has finished on it since (see
+// roundTimedOut).
+func (c *Collector) runRemote(ctx context.Context, alias string, build func(Platform, string) string) (remoteRun, error) {
+	var run remoteRun
+
+	client, err := c.pool.Get(ctx, alias)
 	if err != nil {
-		// Probe failed, but we can still try to collect metrics
-		probeLatency = 0
+		return run, err
 	}
+	conn := newRoundConnection(c.pool, alias, client)
+	stopWatching := context.AfterFunc(ctx, func() {
+		conn.claimFailure() // before closing, which drops the pool's record of it
+		c.pool.CloseClient(alias, client)
+	})
+	defer stopWatching()
 
-	// Build and execute the batched metrics command (includes lock status)
-	cmd := BuildMetricsCommand(platform, c.lockDir())
+	run.platform = c.pool.Platform(alias, client)
+
+	// Latency comes from its own lightweight command, so it's network time
+	// and not collection time. Without it we can still try for the metrics.
+	if latency, probeErr := probeLatency(client); probeErr == nil {
+		run.latency = latency
+	}
 
 	// Use embedded ssh.Client's NewSession directly for full session capabilities
 	session, err := client.Client.NewSession()
 	if err != nil {
-		c.pool.CloseOne(alias)
-		return nil, nil, probeLatency, err
+		return run, c.sessionFailure(ctx, conn, err)
 	}
 	defer session.Close()
 
-	// Run metrics command with timeout (we don't track this time since it's not network latency)
+	// runCommand returns when ctx ends, so whether to close the connection can
+	// be decided after it.
+	stopWatching()
+	out, err := runCommand(ctx, session, build(run.platform, c.lockDir()))
+	var exitErr *ssh.ExitError
+	if err == nil || stderrors.As(err, &exitErr) {
+		c.pool.markReply(alias, client)
+		run.output = out
+		return run, err
+	}
+	return run, c.lostConnection(ctx, conn, err)
+}
+
+// roundConnection is a pooled connection as one round uses it.
+type roundConnection struct {
+	alias  string
+	client *sshutil.Client
+	joined time.Time // when the round got the connection
+
+	// claimFailure is Pool.claimFailure for this round. It claims once and
+	// then repeats the answer.
+	claimFailure func() bool
+}
+
+func newRoundConnection(pool *Pool, alias string, client *sshutil.Client) *roundConnection {
+	return &roundConnection{
+		alias:        alias,
+		client:       client,
+		joined:       time.Now(),
+		claimFailure: sync.OnceValue(func() bool { return pool.claimFailure(alias, client) }),
+	}
+}
+
+// runCommand runs cmd in session and returns its combined output. When ctx
+// ends first it returns ctx's error and leaves the command running until the
+// session or its connection is closed.
+func runCommand(ctx context.Context, session *ssh.Session, cmd string) (string, error) {
 	type result struct {
 		output []byte
 		err    error
 	}
 	resultCh := make(chan result, 1)
-
 	go func() {
-		out, err := session.CombinedOutput(cmd)
-		resultCh <- result{out, err}
+		output, err := session.CombinedOutput(cmd)
+		resultCh <- result{output, err}
 	}()
 
 	select {
 	case <-ctx.Done():
-		_ = session.Close()
-		return nil, nil, probeLatency, ctx.Err()
+		return "", ctx.Err()
 	case r := <-resultCh:
-		if r.err != nil {
-			return nil, nil, probeLatency, r.err
-		}
-		metrics, lockInfo := c.parseOutput(alias, platform, string(r.output))
-		return metrics, lockInfo, probeLatency, nil
+		return string(r.output), r.err
 	}
+}
+
+// sessionFailure returns the error to report when the metrics session couldn't
+// be opened. A host that refuses it (sshd allows MaxSessions per connection)
+// has answered, so a connection other rounds are using stays open. If none has
+// finished for a whole timeout, hung commands hold every session and only a
+// new connection helps.
+func (c *Collector) sessionFailure(ctx context.Context, conn *roundConnection, err error) error {
+	var refused *ssh.OpenChannelError
+	if !stderrors.As(err, &refused) {
+		return c.lostConnection(ctx, conn, err)
+	}
+	err = errors.WrapWithCode(err, errors.ErrSSH, fmt.Sprintf("'%s' refused to open an SSH session", conn.alias),
+		"It may be at its session limit (MaxSessions in sshd_config). Raise that, or set a longer monitor.interval in .rr.yaml.")
+	if ctx.Err() == nil && c.pool.repliedSince(conn.alias, conn.client, time.Now().Add(-c.timeout)) {
+		return err
+	}
+	return c.lostConnection(ctx, conn, err)
+}
+
+// lostConnection returns the error to report for a round whose connection
+// failed with err. If ctx ended, that's what failed it (see roundTimedOut).
+// Otherwise the connection is dead and gets closed, and only the first round
+// to find that reports err.
+func (c *Collector) lostConnection(ctx context.Context, conn *roundConnection, err error) error {
+	if ctx.Err() != nil {
+		return c.roundTimedOut(ctx, conn)
+	}
+	first := conn.claimFailure()
+	c.pool.CloseClient(conn.alias, conn.client)
+	if !first {
+		return fmt.Errorf("%w: %w", errAlreadyReported, err)
+	}
+	return err
+}
+
+// roundTimedOut returns the error for a round whose ctx ended after it
+// connected, and closes the connection unless it seems to work. It does when
+// another round finished on it after this one joined. A reply can also come
+// just before the traffic drops, though, so a second timeout with no reply
+// since the first closes it anyway, and isn't reported again.
+func (c *Collector) roundTimedOut(ctx context.Context, conn *roundConnection) error {
+	first := conn.claimFailure()
+	if !first || !c.pool.repliedSince(conn.alias, conn.client, conn.joined) {
+		c.pool.CloseClient(conn.alias, conn.client)
+	}
+
+	err := endedError(ctx, fmt.Sprintf("Collecting metrics from '%s' timed out", conn.alias))
+	if !first {
+		return fmt.Errorf("%w: %w", errAlreadyReported, err)
+	}
+	return err
+}
+
+// endedError explains a round whose ctx ended: message and advice when it ran
+// out of time, or ctx's own error when it was canceled. It wraps ctx's error.
+func endedError(ctx context.Context, message string) error {
+	if !stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ctx.Err()
+	}
+	return errors.WrapWithCode(ctx.Err(), errors.ErrSSH, message,
+		"Check that the host is awake and reachable: rr doctor. If it's only slow, raise monitor.timeout in .rr.yaml.")
 }
 
 // collectLocal gathers metrics for a host with local: true by running the
@@ -296,35 +460,20 @@ func (c *Collector) runLocal(ctx context.Context, build func(Platform, string) s
 
 // probeLatency measures the actual SSH round-trip latency using a lightweight command.
 // This is separate from metrics collection time, giving users accurate network latency.
-func (c *Collector) probeLatency(ctx context.Context, client *sshutil.Client) (time.Duration, error) {
+// It blocks until the host answers or client is closed.
+func probeLatency(client *sshutil.Client) (time.Duration, error) {
 	session, err := client.Client.NewSession()
 	if err != nil {
 		return 0, err
 	}
 	defer session.Close()
 
-	// Use a minimal command that completes instantly on the remote
-	type result struct {
-		latency time.Duration
-		err     error
+	start := time.Now()
+	// "echo 1" is fast and reliable across all platforms
+	if _, err := session.Output("echo 1"); err != nil {
+		return 0, err
 	}
-	resultCh := make(chan result, 1)
-
-	go func() {
-		start := time.Now()
-		// "echo 1" is fast and reliable across all platforms
-		_, err := session.Output("echo 1")
-		latency := time.Since(start)
-		resultCh <- result{latency, err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		_ = session.Close()
-		return 0, ctx.Err()
-	case r := <-resultCh:
-		return r.latency, r.err
-	}
+	return time.Since(start), nil
 }
 
 // parseOutput parses the batched command output into HostMetrics and lock status.
@@ -940,7 +1089,31 @@ func parseLinuxNetwork(procNetDev string) ([]NetworkInterface, error) {
 	return interfaces, nil
 }
 
-// parseNvidiaSMI parses GPU metrics from nvidia-smi CSV output.
+// nvidiaSMIFieldCount is the number of CSV columns the monitor command asks
+// nvidia-smi for: name, utilization, memory used, memory total, temperature, power.
+const nvidiaSMIFieldCount = 6
+
+// gpuRow is one parsed nvidia-smi line. A column nvidia-smi reports as missing
+// (empty, N/A, [N/A], [Not Supported]) has its has* flag false.
+type gpuRow struct {
+	name        string
+	util        float64
+	memUsedMiB  int64
+	memTotalMiB int64
+	temp        float64
+	power       float64
+	hasUtil     bool
+	hasMemUsed  bool
+	hasMemTotal bool
+	hasTemp     bool
+	hasPower    bool
+}
+
+// parseNvidiaSMI parses GPU metrics from nvidia-smi CSV output, one line per GPU.
+// Several GPUs combine into one GPUMetrics: mean utilization, summed memory and
+// power, highest temperature. The name is "<n>x <model>" when every GPU is the
+// same model and "<n> GPUs" otherwise. A line that doesn't parse is skipped; an
+// error is returned only when no line parses.
 func parseNvidiaSMI(output string) (*GPUMetrics, error) {
 	output = strings.TrimSpace(output)
 
@@ -948,69 +1121,144 @@ func parseNvidiaSMI(output string) (*GPUMetrics, error) {
 		return nil, nil
 	}
 
+	var rows []gpuRow
+	var firstErr error
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		row, err := parseNvidiaSMIRow(line)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		rows = append(rows, row)
+	}
+
+	if len(rows) == 0 {
+		if isNvidiaSMIUnavailable(output) {
+			return nil, nil
+		}
+		return nil, firstErr
+	}
+	return combineGPURows(rows), nil
+}
+
+// isNvidiaSMIUnavailable reports whether output with no GPU rows is nvidia-smi
+// saying there is nothing to show (no driver, no devices, a failed query)
+// rather than malformed CSV. It is checked only when no row parsed, so an error
+// message about one GPU can't hide the healthy ones.
+func isNvidiaSMIUnavailable(output string) bool {
 	lowerOutput := strings.ToLower(output)
-	if strings.Contains(lowerOutput, "no devices") ||
-		strings.Contains(lowerOutput, "not found") ||
-		strings.Contains(lowerOutput, "failed") ||
-		strings.Contains(lowerOutput, "error") ||
-		strings.Contains(lowerOutput, "command not found") {
-		return nil, nil
-	}
-
-	fields := strings.Split(output, ",")
-	if len(fields) < 6 {
-		return nil, fmt.Errorf("nvidia-smi output has insufficient fields: expected 6, got %d", len(fields))
-	}
-
-	metrics := &GPUMetrics{}
-	metrics.Name = strings.TrimSpace(fields[0])
-
-	utilStr := strings.TrimSpace(fields[1])
-	if utilStr != "" && utilStr != "[N/A]" {
-		util, err := strconv.ParseFloat(utilStr, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU utilization '%s': %w", utilStr, err)
+	for _, phrase := range []string{"no devices", "not found", "failed", "error"} {
+		if strings.Contains(lowerOutput, phrase) {
+			return true
 		}
-		metrics.Percent = util
+	}
+	return false
+}
+
+// parseNvidiaSMIRow parses one nvidia-smi CSV line. The five numeric columns are
+// taken from the right so a comma inside the GPU name stays in the name.
+func parseNvidiaSMIRow(line string) (gpuRow, error) {
+	fields := strings.Split(line, ",")
+	if len(fields) < nvidiaSMIFieldCount {
+		return gpuRow{}, fmt.Errorf("nvidia-smi output has insufficient fields: expected %d, got %d", nvidiaSMIFieldCount, len(fields))
 	}
 
-	memUsedStr := strings.TrimSpace(fields[2])
-	if memUsedStr != "" && memUsedStr != "[N/A]" {
-		memUsed, err := strconv.ParseInt(memUsedStr, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU memory used '%s': %w", memUsedStr, err)
+	nameEnd := len(fields) - (nvidiaSMIFieldCount - 1)
+	row := gpuRow{name: strings.TrimSpace(strings.Join(fields[:nameEnd], ","))}
+	values := fields[nameEnd:]
+
+	var err error
+	if row.util, row.hasUtil, err = parseGPUNumber(values[0], "utilization"); err != nil {
+		return gpuRow{}, err
+	}
+	memUsed, hasMemUsed, err := parseGPUNumber(values[1], "memory used")
+	if err != nil {
+		return gpuRow{}, err
+	}
+	memTotal, hasMemTotal, err := parseGPUNumber(values[2], "memory total")
+	if err != nil {
+		return gpuRow{}, err
+	}
+	row.memUsedMiB, row.hasMemUsed = int64(memUsed), hasMemUsed
+	row.memTotalMiB, row.hasMemTotal = int64(memTotal), hasMemTotal
+	if row.temp, row.hasTemp, err = parseGPUNumber(values[3], "temperature"); err != nil {
+		return gpuRow{}, err
+	}
+	if row.power, row.hasPower, err = parseGPUNumber(values[4], "power"); err != nil {
+		return gpuRow{}, err
+	}
+	return row, nil
+}
+
+// parseGPUNumber parses one nvidia-smi numeric column. Empty
+// values, N/A and bracketed values such as [Not Supported] report ok=false with
+// no error.
+func parseGPUNumber(raw, what string) (value float64, ok bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.EqualFold(raw, "N/A") || (strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")) {
+		return 0, false, nil
+	}
+	value, err = strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to parse GPU %s '%s': %w", what, raw, err)
+	}
+	return value, true, nil
+}
+
+// combineGPURows folds per-GPU rows into one GPUMetrics. Missing values are left
+// out of the mean and the sums rather than counted as zero. A GPU adds to the
+// memory sums only when it reports both used and total, so the ratio stays right.
+func combineGPURows(rows []gpuRow) *GPUMetrics {
+	var (
+		utilSum, powerSum float64
+		utilCount         int
+		maxTemp           float64
+		metrics           GPUMetrics
+	)
+	for _, row := range rows {
+		if row.hasUtil {
+			utilSum += row.util
+			utilCount++
 		}
-		metrics.MemoryUsed = memUsed * 1024 * 1024
-	}
-
-	memTotalStr := strings.TrimSpace(fields[3])
-	if memTotalStr != "" && memTotalStr != "[N/A]" {
-		memTotal, err := strconv.ParseInt(memTotalStr, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU memory total '%s': %w", memTotalStr, err)
+		if row.hasMemUsed && row.hasMemTotal {
+			metrics.MemoryUsed += row.memUsedMiB * 1024 * 1024
+			metrics.MemoryTotal += row.memTotalMiB * 1024 * 1024
 		}
-		metrics.MemoryTotal = memTotal * 1024 * 1024
-	}
-
-	tempStr := strings.TrimSpace(fields[4])
-	if tempStr != "" && tempStr != "[N/A]" {
-		temp, err := strconv.Atoi(tempStr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU temperature '%s': %w", tempStr, err)
+		if row.hasTemp && row.temp > maxTemp {
+			maxTemp = row.temp
 		}
-		metrics.Temperature = temp
-	}
-
-	powerStr := strings.TrimSpace(fields[5])
-	if powerStr != "" && powerStr != "[N/A]" {
-		power, err := strconv.ParseFloat(powerStr, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU power '%s': %w", powerStr, err)
+		if row.hasPower {
+			powerSum += row.power
 		}
-		metrics.PowerWatts = int(power)
 	}
+	if utilCount > 0 {
+		metrics.Percent = utilSum / float64(utilCount)
+	}
+	metrics.Temperature = int(math.Round(maxTemp))
+	metrics.PowerWatts = int(powerSum)
+	metrics.Name = combinedGPUName(rows)
+	return &metrics
+}
 
-	return metrics, nil
+// combinedGPUName names a group of GPUs: the model for one, "<n>x <model>" when
+// all match, "<n> GPUs" when they differ.
+func combinedGPUName(rows []gpuRow) string {
+	first := rows[0].name
+	if len(rows) == 1 {
+		return first
+	}
+	for _, row := range rows[1:] {
+		if row.name != first {
+			return fmt.Sprintf("%d GPUs", len(rows))
+		}
+	}
+	return fmt.Sprintf("%dx %s", len(rows), first)
 }
 
 // Precompiled regexes for Apple Silicon GPU parsing (hot path: every tick per macOS host).
@@ -1093,7 +1341,9 @@ func extractAppleGPUStatInt(stats string, re *regexp.Regexp) int64 {
 	return -1
 }
 
-// parseDarwinCPU parses CPU metrics from macOS top command output.
+// parseDarwinCPU parses CPU metrics from macOS top command output. top prints
+// one block per sample and the last one wins, because the first includes top's
+// own start-up.
 func parseDarwinCPU(topOutput string) (*CPUMetrics, error) {
 	metrics := &CPUMetrics{}
 	scanner := bufio.NewScanner(strings.NewReader(topOutput))

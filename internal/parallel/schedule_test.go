@@ -433,9 +433,10 @@ func TestSchedule_FirstWorkers(t *testing.T) {
 		{"no more than there are tasks", namedTasks("1", "2"), 0, []string{"a", "b"}},
 		{"no more than max_parallel", namedTasks("1", "2", "3", "4"), 2, []string{"a", "b"}},
 		{"max_parallel above the host count", namedTasks("1", "2", "3", "4"), 9, []string{"a", "b", "c"}},
-		{"a pinned task adds its host", []TaskInfo{pinnedTo("c")}, 1, []string{"a", "c"}},
+		{"a pinned task adds its host", []TaskInfo{{Name: "any"}, pinnedTo("c")}, 1, []string{"a", "c"}},
+		{"a host no task may run on is skipped", []TaskInfo{pinnedTo("b"), pinnedTo("b", "c")}, 1, []string{"b"}},
 		{"a pin that's covered adds nothing", []TaskInfo{pinnedTo("c", "a")}, 1, []string{"a"}},
-		{"a pin on no host of the run adds nothing", []TaskInfo{pinnedTo("z")}, 1, []string{"a"}},
+		{"a pin on no host of the run adds nothing", []TaskInfo{pinnedTo("z")}, 1, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
