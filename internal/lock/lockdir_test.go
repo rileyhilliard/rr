@@ -1,10 +1,13 @@
 package lock
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 type acquireFunc func(*host.Connection, config.LockConfig, string, ...AcquireOption) (*Lock, error)
@@ -129,24 +133,152 @@ func TestAcquire_QueuedRoundsAreNotFailures(t *testing.T) {
 	assert.Contains(t, err.Error(), "Lock timeout")
 }
 
-// On a full disk mkdir can still succeed while the info file can't be
-// written. That's the disk's failure, not a lock some other run claimed, and
-// the empty lock directory doesn't stay behind to block the next run.
+// scriptedClient runs commands on this machine through run, which can change
+// a command or the lock directory around it.
+type scriptedClient struct {
+	*host.LocalClient
+	run func(local *host.LocalClient, cmd string) (stdout, stderr []byte, exitCode int, err error)
+}
+
+func (c scriptedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	return c.run(c.LocalClient, cmd)
+}
+
+// scripted returns conn with run in the way of its commands.
+func scripted(conn *host.Connection, run func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error)) *host.Connection {
+	conn.Client = scriptedClient{host.NewLocalClient(), run}
+	return conn
+}
+
+// makesLockDir reports whether cmd is the one that makes the lock directory.
+func makesLockDir(cfg config.LockConfig, cmd string) bool {
+	return strings.HasPrefix(cmd, fmt.Sprintf("mkdir %q", LockDir(cfg)))
+}
+
+// A full disk can let mkdir through and still refuse the info file. That's
+// the disk's failure, not a lock some other run claimed, and the lock
+// directory doesn't stay behind to block the next run. A file size limit of
+// 0 makes the write itself fail, in whichever shell the host logs in with.
 func TestLockInfoCannotBeWritten(t *testing.T) {
-	for name, acquire := range bothAcquires {
-		t.Run(name, func(t *testing.T) {
-			cfg, conn := freeLocalLock(t, 50*time.Millisecond)
-			fakeCommand(t, "cat", `if [ $# -gt 0 ]; then exec "$REAL" "$@"; fi
-echo "cat: write error: No space left on device" >&2
-exit 1`)
+	for _, shell := range []string{"sh", "bash", "dash", "zsh"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		for name, acquire := range bothAcquires {
+			t.Run(shell+"/"+name, func(t *testing.T) {
+				cfg, conn := freeLocalLock(t, 50*time.Millisecond)
+				scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+					return local.Exec(shell + " -c " + util.ShellQuote("trap '' XFSZ; ulimit -f 0; "+cmd))
+				})
 
-			_, err := acquire(conn, cfg, "make test")
+				lck, err := acquire(conn, cfg, "make test")
 
-			require.Error(t, err)
-			assert.NotErrorIs(t, err, ErrLocked)
-			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
-			assert.Contains(t, err.Error(), "No space left on device")
-			assert.NoDirExists(t, LockDir(cfg))
-		})
+				require.Error(t, err)
+				assert.Nil(t, lck)
+				assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
+				assert.Contains(t, err.Error(), "Couldn't write the lock info file")
+				assert.Contains(t, err.Error(), "printf", "the host's own message")
+				assert.NoDirExists(t, LockDir(cfg))
+			})
+		}
 	}
+}
+
+// The info file a run writes is exactly its lock info, whatever quoting the
+// command needs.
+func TestLockInfoKeepsTheCommandAsIs(t *testing.T) {
+	cfg, conn := freeLocalLock(t, time.Second)
+	command := `echo 'it'"'"'s 100%s' "$HOME" \n > "a b"`
+
+	lck, err := TryAcquire(conn, cfg, command)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lck.Release() })
+
+	info := GetLockInfo(conn, cfg)
+	require.NotNil(t, info)
+	assert.Equal(t, command, info.Command)
+}
+
+// Other runs can take and release a busy host's lock between any two of
+// this run's commands, which a slow link makes likely. A lock that was held
+// each time this run tried is a held lock.
+func TestLockReleasedBetweenCommandsIsHeld(t *testing.T) {
+	cfg, conn := freeLocalLock(t, time.Second)
+	scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+		if makesLockDir(cfg, cmd) {
+			require.NoError(t, os.Mkdir(LockDir(cfg), 0o755))
+			defer func() { require.NoError(t, os.Remove(LockDir(cfg))) }()
+		}
+		return local.Exec(cmd)
+	})
+
+	_, err := TryAcquire(conn, cfg, "make test")
+	assert.ErrorIs(t, err, ErrLocked)
+}
+
+// Ctrl+C during any of the tries at the lock directory is the user stopping
+// the run, not a lock failure.
+func TestLockDirRetryStopsOnCancel(t *testing.T) {
+	for _, cancelAt := range []int{1, mkdirAttempts} {
+		for name, acquire := range bothAcquires {
+			t.Run(fmt.Sprintf("%s/try %d", name, cancelAt), func(t *testing.T) {
+				cfg, conn := freeLocalLock(t, time.Minute)
+				require.NoError(t, os.MkdirAll(cfg.Dir, 0o755))
+				require.NoError(t, os.WriteFile(LockDir(cfg), nil, 0o644))
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				tries := 0
+				scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+					if makesLockDir(cfg, cmd) {
+						tries++
+						if tries == cancelAt {
+							cancel()
+						}
+					}
+					return local.Exec(cmd)
+				})
+
+				_, err := acquire(conn, cfg, "make test", WithContext(ctx))
+
+				assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+				assert.ErrorIs(t, err, context.Canceled)
+				assert.Equal(t, cancelAt, tries, "no more tries after the cancel")
+			})
+		}
+	}
+}
+
+// A lock command that never reached the host says nothing about the lock:
+// the connection failed, and that's the code.
+func TestLockCommandThatCannotRunIsAnSSHError(t *testing.T) {
+	dropped := errors.New("connection reset by peer")
+	steps := map[string]func(cfg config.LockConfig, cmd string) bool{
+		"making lock.dir":   func(_ config.LockConfig, cmd string) bool { return strings.HasPrefix(cmd, "mkdir -p ") },
+		"making the lock":   makesLockDir,
+		"writing info.json": func(_ config.LockConfig, cmd string) bool { return strings.Contains(cmd, "set -C") },
+	}
+	for step, matches := range steps {
+		for name, acquire := range bothAcquires {
+			t.Run(step+"/"+name, func(t *testing.T) {
+				cfg, conn := freeLocalLock(t, time.Second)
+				scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+					if matches(cfg, cmd) {
+						return nil, nil, -1, dropped
+					}
+					return local.Exec(cmd)
+				})
+
+				_, err := acquire(conn, cfg, "make test")
+				assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+				assert.ErrorIs(t, err, dropped)
+			})
+		}
+	}
+
+	t.Run("removing the lock", func(t *testing.T) {
+		cfg, conn := freeLocalLock(t, time.Second)
+		scripted(conn, func(*host.LocalClient, string) ([]byte, []byte, int, error) { return nil, nil, -1, dropped })
+		err := ForceRelease(conn, LockDir(cfg))
+		assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+	})
 }

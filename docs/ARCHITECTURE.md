@@ -1119,7 +1119,7 @@ The same `DialAliases` path backs the monitor's connection pool, so failover beh
 
 ### Lock Management
 
-Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
+Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. Both commands report by exit code whether another run holds the lock or the host refused, so no second round trip can see a lock that has since been released. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
 
 ```mermaid
 stateDiagram-v2
@@ -1154,7 +1154,7 @@ stateDiagram-v2
     style Failed fill:#fee2e2,stroke:#ef4444,stroke-width:2px
 ```
 
-A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. Any other failure to take or manage the lock is `ErrLockFailed` (`LOCK_FAILED`), where neither does.
+A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. A lock the host can't create, write or remove is `ErrLockFailed` (`LOCK_FAILED`), where waiting doesn't help. A lock command that never ran because the connection dropped is `ErrSSH`. In a pool, a host with either of the last two drops out like one that can't be reached: the load-balanced workflow tries the others, and a parallel worker hands its subtask back to the queue. With no host left, the run or its subtasks fail with the lock error.
 
 **Lock file structure:**
 

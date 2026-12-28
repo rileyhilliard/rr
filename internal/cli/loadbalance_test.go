@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -192,6 +194,10 @@ func TestBuildAllHostsLockedError_NoForceUnlockMention(t *testing.T) {
 // own in-memory filesystem.
 const mockLockDir = "/mock-locks"
 
+// makeMockLock starts the command that makes a mock host's lock directory.
+// It exits 73 when another run holds the lock and 74 when it can't be made.
+const makeMockLock = `mkdir "` + mockLockDir + `/rr.lock"`
+
 // waitedOnHost is a host the first pass found locked, as roundRobinWait gets
 // it. state is what the wait then finds there: "free", "held", "full disk"
 // (its lock directory can't be made) or "disconnected".
@@ -201,11 +207,11 @@ func waitedOnHost(t *testing.T, name, state string) hostAttempt {
 	switch state {
 	case "free":
 	case "held":
-		require.NoError(t, client.GetFS().MkdirAll(mockLockDir+"/rr.lock"))
+		client.SetCommandResponse("^"+makeMockLock, sshtesting.CommandResponse{ExitCode: 73})
 	case "full disk":
-		client.SetCommandResponse(fmt.Sprintf("mkdir %q", mockLockDir+"/rr.lock"), sshtesting.CommandResponse{
+		client.SetCommandResponse("^"+makeMockLock, sshtesting.CommandResponse{
 			Stderr:   []byte("mkdir: No space left on device"),
-			ExitCode: 1,
+			ExitCode: 74,
 		})
 	case "disconnected":
 		require.NoError(t, client.Close())
@@ -385,19 +391,14 @@ func TestFindAvailableHost_SkipsHostThatCannotBeLocked(t *testing.T) {
 // no other run holds the lock, on the only host or on every host in the pool;
 // LOCK_HELD means one does.
 func TestRun_LockErrorCodes(t *testing.T) {
-	lockDirBlocked := func(t *testing.T, cfg config.LockConfig) {
-		// A file where the lock directory goes, so mkdir fails even for root.
-		require.NoError(t, os.MkdirAll(cfg.Dir, 0o755))
-		require.NoError(t, os.WriteFile(lock.LockDir(cfg), nil, 0o644))
-	}
 	tests := []struct {
 		name     string
 		hosts    string
 		setup    func(t *testing.T, cfg config.LockConfig)
 		wantCode string
 	}{
-		{"one host, lock dir can't be created", "[dev]", lockDirBlocked, "LOCK_FAILED"},
-		{"several hosts, none left", "[box, dev]", lockDirBlocked, "LOCK_FAILED"},
+		{"one host, lock dir can't be created", "[dev]", blockLockDir, "LOCK_FAILED"},
+		{"several hosts, none left", "[box, dev]", blockLockDir, "LOCK_FAILED"},
 		{"one host, held", "[dev]", holdMachineLock, "LOCK_HELD"},
 		{"several hosts, held", "[box, dev]", holdMachineLock, "LOCK_HELD"},
 	}
@@ -420,4 +421,134 @@ func TestRun_LockErrorCodes(t *testing.T) {
 			assert.NoFileExists(t, marker)
 		})
 	}
+}
+
+// hookedClient calls onExec before each command, and onAlive before each
+// check of the connection.
+type hookedClient struct {
+	*sshtesting.MockClient
+	onExec  func(cmd string)
+	onAlive func()
+}
+
+func (c hookedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if c.onExec != nil {
+		c.onExec(cmd)
+	}
+	return c.MockClient.Exec(cmd)
+}
+
+func (c hookedClient) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
+	if c.onAlive != nil {
+		c.onAlive()
+	}
+	return c.MockClient.SendRequest(name, wantReply, payload)
+}
+
+// Ctrl+C is INTERRUPTED at any point of the wait, also while a host's lock
+// is failing, and the message names only the hosts still waited on.
+func TestRoundRobinWait_InterruptedWhileALockFails(t *testing.T) {
+	onMkdir := func(cancel func()) hookedClient {
+		return hookedClient{onExec: func(cmd string) {
+			if strings.HasPrefix(cmd, makeMockLock) {
+				cancel()
+			}
+		}}
+	}
+	tests := []struct {
+		name        string
+		states      []string // of hosts "one", "two"
+		hook        func(cancel func()) hookedClient
+		hookedHost  int
+		wantHosts   string
+		wantSkipped int
+	}{
+		{"between tries at the lock", []string{"full disk", "full disk"}, onMkdir, 0, "on one, two\n", 0},
+		{"as the last host drops out", []string{"full disk", "full disk"}, func(cancel func()) hookedClient {
+			return hookedClient{onAlive: cancel}
+		}, 1, "", 2},
+		{"after a host dropped out", []string{"full disk", "held"}, onMkdir, 1, "on two\n", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			cancelCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			locked := []hostAttempt{waitedOnHost(t, "one", tt.states[0]), waitedOnHost(t, "two", tt.states[1])}
+			hooked := tt.hook(cancel)
+			hooked.MockClient = locked[tt.hookedHost].conn.Client.(*sshtesting.MockClient)
+			locked[tt.hookedHost].conn.Client = hooked
+			lockCfg := config.LockConfig{Enabled: true, WaitTimeout: time.Minute, Stale: time.Minute, Dir: mockLockDir}
+
+			var err error
+			stderr := captureStderr(t, func() {
+				_, err = roundRobinWait(&WorkflowContext{ctx: cancelCtx, cancel: cancel}, locked, lockCfg, "rr test", locked, nil)
+			})
+
+			require.Error(t, err)
+			assert.True(t, errors.IsCode(err, errors.ErrInterrupted), "got %v", err)
+			assert.Contains(t, err.Error(), tt.wantHosts)
+			assert.Len(t, eventsWith(parseEvents(t, stderr), "connect", "warn"), tt.wantSkipped)
+		})
+	}
+}
+
+// blockLockDir puts a file where the lock directory goes, so it can't be
+// made, even by root.
+func blockLockDir(t *testing.T, cfg config.LockConfig) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(cfg.Dir, 0o755))
+	require.NoError(t, os.WriteFile(lock.LockDir(cfg), nil, 0o644))
+}
+
+// Ctrl+C before the wait starts, while the first host's lock is failing,
+// stops the run there: no warning about it and no other host tried.
+func TestFindAvailableHost_InterruptedWhileALockFails(t *testing.T) {
+	withStructuredOutput(t)
+	hosts := map[string]config.Host{
+		"one": {Local: true, Dir: t.TempDir()},
+		"two": {Local: true, Dir: t.TempDir()},
+	}
+	ctx, lockCfg := localHostWorkflow(t, hosts, []string{"one", "two"}, config.LocalFallbackNever)
+	blockLockDir(t, lockCfg)
+	ctx.ctx, ctx.cancel = context.WithCancel(context.Background())
+	ctx.cancel()
+
+	var err error
+	stderr := captureStderr(t, func() { _, err = findAvailableHost(ctx, WorkflowOptions{Command: "rr test"}) })
+
+	assert.True(t, errors.IsCode(err, errors.ErrInterrupted), "got %v", err)
+	assert.Empty(t, stderr)
+}
+
+// With local_fallback: always, a wait that ends because no host can create
+// its lock is an error, as it is before the wait. Running here as "all hosts
+// locked" would hide a problem that comes back on every run.
+func TestFindAvailableHost_LockFailureInWaitDoesNotFallBack(t *testing.T) {
+	withStructuredOutput(t)
+	hosts := map[string]config.Host{"one": {Local: true, Dir: t.TempDir()}}
+	ctx, lockCfg := localHostWorkflow(t, hosts, []string{"one"}, config.LocalFallbackAlways)
+	ctx.Resolved.Project.Lock.WaitTimeout = 20 * time.Second
+	// The pool stands in for remote hosts: a busy local host in the global
+	// config rules a fallback out by itself.
+	ctx.Resolved.Global = &config.GlobalConfig{Version: 1}
+
+	// The lock directory is a link to one this process holds, so that taking
+	// the target away turns a held lock into one that can't be made, with no
+	// moment in between where it's free.
+	target := filepath.Join(t.TempDir(), "held")
+	require.NoError(t, os.MkdirAll(lockCfg.Dir, 0o755))
+	require.NoError(t, os.Mkdir(target, 0o755))
+	info, err := lock.NewLockInfo("rr test (other run)")
+	require.NoError(t, err)
+	data, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(target, "info.json"), data, 0o644))
+	require.NoError(t, os.Symlink(target, lock.LockDir(lockCfg)))
+	onPhaseEvent(t, "connect", "waiting", func() { _ = os.Rename(target, target+"-gone") })
+
+	result, err := findAvailableHost(ctx, WorkflowOptions{Command: "rr test"})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
 }

@@ -21,9 +21,10 @@ const (
 	ErrHostNotFound = "HOST_NOT_FOUND"
 	// ErrDependency means a required tool is missing locally or on the remote.
 	ErrDependency = "DEPENDENCY"
-	// ErrLockFailed means the lock couldn't be taken or managed for a reason
-	// other than another run holding it, such as a lock dir that isn't
-	// writable. Waiting or unlocking doesn't help, unlike with ErrLock.
+	// ErrLockFailed means the host couldn't create, write or remove the lock,
+	// as when lock.dir isn't writable. Waiting doesn't help, unlike with
+	// ErrLock. A lock command that never ran, because the connection dropped,
+	// is ErrSSH.
 	ErrLockFailed = "LOCK_FAILED"
 	// ErrInterrupted means the user stopped rr (Ctrl+C, SIGTERM) before the
 	// command ran, e.g. while it waited for a lock.

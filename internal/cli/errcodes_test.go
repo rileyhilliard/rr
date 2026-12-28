@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -238,6 +239,39 @@ func TestMissingRequirementsError(t *testing.T) {
 			} else {
 				assert.NotContains(t, jsonErr.Suggestion, "--skip-requirements")
 			}
+		})
+	}
+}
+
+// A failed rr unlock says whether the host couldn't be reached or its lock
+// couldn't be removed. The rm on PATH always fails, so nothing is unlocked.
+func TestUnlock_ErrorCodes(t *testing.T) {
+	tests := []struct {
+		name     string
+		opts     UnlockOptions
+		wantCode string
+	}{
+		{"unreachable host", UnlockOptions{Host: "box"}, "SSH_CONNECTION_FAILED"},
+		{"lock can't be removed", UnlockOptions{Host: "dev"}, "LOCK_FAILED"},
+		{"one of each", UnlockOptions{All: true}, "LOCK_FAILED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			projectDir, lockCfg := writeMachineLockConfigs(t, "[box, dev]")
+			t.Chdir(projectDir)
+			holdMachineLock(t, lockCfg)
+			bin, path := t.TempDir(), os.Getenv("PATH")
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\necho 'rm: Permission denied' >&2\nexit 1\n"), 0o755))
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+
+			var err error
+			stdout := captureStdout(t, func() { err = unlockCommand(tt.opts) })
+			require.NoError(t, os.Setenv("PATH", path)) // the holder's own release needs rm
+
+			require.Error(t, err)
+			assert.Equal(t, tt.wantCode, ErrorToJSON(err).Code, stdout)
+			assert.DirExists(t, lock.LockDir(lockCfg))
 		})
 	}
 }

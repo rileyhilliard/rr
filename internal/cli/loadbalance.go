@@ -260,7 +260,8 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 		}
 
 		// Try non-blocking lock acquisition
-		lck, err := lock.TryAcquire(conn, lockCfg, opts.Command, lock.WithWarnFunc(lockStealWarn))
+		lck, err := lock.TryAcquire(conn, lockCfg, opts.Command,
+			lock.WithWarnFunc(lockStealWarn), lock.WithContext(ctx.Context()))
 		if err == nil {
 			// Got the lock
 			lck.StartHeartbeat()
@@ -283,6 +284,15 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 			attempts = append(attempts, attempt)
 			// Keep connection open for potential round-robin
 			continue
+		}
+
+		// The user stopped the run while this host's lock was failing.
+		if rrerrors.IsCode(err, rrerrors.ErrInterrupted) {
+			conn.Close()
+			for _, a := range lockedHosts {
+				a.conn.Close()
+			}
+			return nil, err
 		}
 
 		// Other lock error (permission denied on lock.dir, SSH failure
@@ -327,7 +337,9 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 				return result, nil
 			}
 			// The user stopped the wait: nothing should run, here or anywhere.
-			if rrerrors.IsCode(err, rrerrors.ErrInterrupted) {
+			// A lock no host could create isn't a busy pool: it fails the run,
+			// as it does before the wait.
+			if rrerrors.IsCode(err, rrerrors.ErrInterrupted) || rrerrors.IsCode(err, rrerrors.ErrLockFailed) {
 				return nil, err
 			}
 			// Wait exhausted (or connections lost): fall back, loudly
@@ -471,7 +483,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 	for {
 		if err := waitCtx.Err(); err != nil {
 			stop()
-			return nil, lock.InterruptedError(lockedHostNames(lockedHosts), err)
+			return nil, lock.InterruptedError(lockedHostNames(stillWaitedOn(lockedHosts)), err)
 		}
 		elapsed := time.Since(startTime)
 		if elapsed >= waitTimeout {
@@ -485,7 +497,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 			}
 
 			lck, err := lock.TryAcquire(attempt.conn, lockCfg, command,
-				lock.WithWarnFunc(lockStealWarn), lock.WithTicket(tickets[i]))
+				lock.WithWarnFunc(lockStealWarn), lock.WithTicket(tickets[i]), lock.WithContext(waitCtx))
 			if err == nil {
 				lck.StartHeartbeat()
 				leaveQueues()
@@ -504,6 +516,9 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 				}, nil
 			}
 
+			if waitCtx.Err() != nil {
+				break // the user stopped the run, so this host's error doesn't matter
+			}
 			if !errors.Is(err, lock.ErrLocked) {
 				warnHostSkipped(attempt.hostName, err)
 				tickets[i].Leave()
@@ -520,6 +535,9 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 		if len(stillWaitedOn(lockedHosts)) == 0 {
 			if spinner != nil {
 				spinner.Fail()
+			}
+			if err := waitCtx.Err(); err != nil {
+				return nil, lock.InterruptedError(lockedHostNames(lockedHosts), err)
 			}
 			if err := firstLockErr(lockedHosts); err != nil {
 				return nil, err

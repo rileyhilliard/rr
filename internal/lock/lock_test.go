@@ -367,13 +367,41 @@ func TestParseLockInfo_MissingFields(t *testing.T) {
 // Mock-based tests for SSH-dependent functionality
 // ============================================================================
 
+// mockHost is a mock SSH client that also understands the two commands that
+// take a lock, which are more shell than the mock itself parses.
+type mockHost struct{ *sshtesting.MockClient }
+
+func (m mockHost) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	mkdir, _, takesDir := strings.Cut(cmd, " || { [ -d ")
+	if takesDir {
+		stdout, stderr, exitCode, err = m.MockClient.Exec(mkdir)
+		if err != nil || exitCode == 0 {
+			return stdout, stderr, exitCode, err
+		}
+		if m.GetFS().IsDir(strings.Trim(strings.TrimPrefix(mkdir, "mkdir "), `"`)) {
+			return stdout, stderr, exitLockHeld, nil
+		}
+		return stdout, stderr, exitLockFailed, nil
+	}
+
+	path, script, writesInfo := strings.Cut(strings.TrimPrefix(cmd, `f="`), `"; set -C; `)
+	if writesInfo {
+		if m.GetFS().IsFile(path) {
+			return nil, []byte(path + ": cannot overwrite existing file"), exitLockHeld, nil
+		}
+		start, end := strings.Index(script, "{\""), strings.LastIndex(script, "'")
+		return nil, nil, 0, m.GetFS().WriteFile(path, []byte(script[start:end]))
+	}
+	return m.MockClient.Exec(cmd)
+}
+
 // newMockConnection creates a host.Connection with a mock SSH client.
 func newMockConnection(hostName string) (*host.Connection, *sshtesting.MockClient) {
 	mock := sshtesting.NewMockClient(hostName)
 	conn := &host.Connection{
 		Name:   hostName,
 		Alias:  hostName,
-		Client: mock,
+		Client: mockHost{mock},
 	}
 	return conn, mock
 }
@@ -663,7 +691,7 @@ func TestAcquire_ParentDirFailure(t *testing.T) {
 
 	_, err := Acquire(conn, cfg, "")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Couldn't create lock directory")
+	assert.Contains(t, err.Error(), "Couldn't create the lock directory /nonexistent/path on testhost: mkdir: cannot create directory: Permission denied")
 }
 
 // TestAcquire_MkdirFailsWithoutParent tests that mkdir fails correctly
@@ -677,7 +705,7 @@ func TestAcquire_MkdirFailsWithoutParent(t *testing.T) {
 	conn := &host.Connection{
 		Name:   "testhost",
 		Alias:  "testhost",
-		Client: mock,
+		Client: mockHost{mock},
 	}
 
 	cfg := config.LockConfig{
@@ -718,7 +746,7 @@ func TestAcquire_LockLifecycle(t *testing.T) {
 	conn2 := &host.Connection{
 		Name:   "testhost",
 		Alias:  "testhost",
-		Client: mock,
+		Client: mockHost{mock},
 	}
 	cfg2 := cfg
 	cfg2.Timeout = 100 * time.Millisecond

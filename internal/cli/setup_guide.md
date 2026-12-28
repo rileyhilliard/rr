@@ -106,8 +106,8 @@ stdout has the command's output; stderr has JSON phase events and a final
 an error envelope instead:
 
 - `LOCK_HELD`: the message names the holder. If it's gone, `rr unlock <host>`.
-- `LOCK_FAILED`: the host couldn't create or write the lock, and no other run
-  holds it, so don't wait or unlock. Fix permissions or disk space on the host,
+- `LOCK_FAILED`: the host couldn't create or write the lock. No other run holds
+  it, so don't wait or unlock. Fix permissions or disk space on the host,
   or set `lock.dir`.
 - `INTERRUPTED` (exit 130): rr was stopped while waiting for a lock; nothing ran.
 - Wrong directory: check the host's `dir` in `~/.rr/config.yaml`. A local host
