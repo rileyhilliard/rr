@@ -124,12 +124,15 @@ func (r *nodeTAPReader) readBlockLine(line string) {
 	}
 }
 
-// isPassedTAPFile reports whether line is the passing result node prints for a
-// file in which it ran no test.
-func isPassedTAPFile(line string) bool {
+// passedTAPTest returns the name of the test when line is the result of one that
+// passed at the top level.
+func passedTAPTest(line string) (name string, ok bool) {
 	result := tapResultPattern.FindStringSubmatch(line)
 	if result == nil {
-		return false
+		return "", false
 	}
-	return result[1] == "" && result[2] == "" && nodeTestFilePattern.MatchString(result[3])
+	if nested, failed := result[1] != "", result[2] != ""; nested || failed {
+		return "", false
+	}
+	return tapUnescaper.Replace(result[3]), true
 }

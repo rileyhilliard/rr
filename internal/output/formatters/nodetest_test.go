@@ -90,6 +90,11 @@ func nodeTotals(pass, skipped string) string {
 		"\nℹ todo 0\nℹ duration_ms 41.8\n"
 }
 
+// nodeTAPTotals builds the closing totals of a TAP run without skipped tests.
+func nodeTAPTotals(pass string) string {
+	return strings.ReplaceAll(nodeTotals(pass, "0"), "ℹ", "#")
+}
+
 func TestNodeTest_Outcome(t *testing.T) {
 	const filtered = "node --test --test-name-pattern=typo"
 	paysFailure := output.TestFailure{
@@ -165,7 +170,7 @@ func TestNodeTest_Outcome(t *testing.T) {
 			command: "node --test",
 			log: "TAP version 13\n# Subtest: db\n    # Subtest: connects\n    ok 1 - connects\n    1..1\nnot ok 1 - db\n" +
 				"  ---\n  type: 'suite'\n  location: '/home/dev/shop/test/db.test.js:3:1'\n  failureType: 'hookFailed'\n" +
-				"  error: 'connection still open'\n  ...\n1..1\n" + strings.ReplaceAll(nodeTotals("1", "0"), "ℹ", "#"),
+				"  error: 'connection still open'\n  ...\n1..1\n" + nodeTAPTotals("1"),
 			want: Outcome{
 				Summary: &TestSummary{Passed: 1, Errors: 1},
 				Failures: []output.TestFailure{{
@@ -189,7 +194,7 @@ func TestNodeTest_Outcome(t *testing.T) {
 			name:    "name filter matched nothing, tap",
 			command: filtered,
 			log: "TAP version 13\n# Subtest: test/cart.test.js\nok 1 - test/cart.test.js\n" +
-				strings.ReplaceAll(nodeTotals("1", "0"), "ℹ", "#"),
+				nodeTAPTotals("1"),
 			want: noTests,
 		},
 		{
@@ -208,14 +213,14 @@ func TestNodeTest_Outcome(t *testing.T) {
 			name:    "name filter matched in one of two files, tap",
 			command: filtered,
 			log: "TAP version 13\n# Subtest: adds\nok 1 - adds\n# Subtest: test/cart.test.js\nok 2 - test/cart.test.js\n" +
-				strings.ReplaceAll(nodeTotals("2", "0"), "ℹ", "#"),
+				nodeTAPTotals("2"),
 			want: Outcome{Summary: &TestSummary{Passed: 1}},
 		},
 		{
 			name:    "both reporters list the same files",
 			command: filtered,
 			log: "✔ adds (0.3ms)\n✔ test/cart.test.js (41.1ms)\n" + nodeTotals("2", "0") +
-				"TAP version 13\nok 1 - adds\nok 2 - test/cart.test.js\n" + strings.ReplaceAll(nodeTotals("2", "0"), "ℹ", "#"),
+				"TAP version 13\nok 1 - adds\nok 2 - test/cart.test.js\n" + nodeTAPTotals("2"),
 			want: Outcome{Summary: &TestSummary{Passed: 1}},
 		},
 		{

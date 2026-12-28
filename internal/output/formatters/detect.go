@@ -47,10 +47,13 @@ func hasIntentionalZeroFlag(command string) bool {
 // was skipped ran nothing the user asked for: the filter matched nothing.
 var nameFilterFlags = []string{"-t", "--testnamepattern", "--test-name-pattern", "--test-skip-pattern", "--test-only"}
 
-// passedFileCounter is a formatter for a runner that counts a file as a passing
-// test when a filter left no test to run in it.
-type passedFileCounter interface {
-	PassedFiles() (files int, filtered bool)
+// commandAwareFormatter is a formatter whose counts depend on the command.
+type commandAwareFormatter interface {
+	// ReadCommand is called before the first line.
+	ReadCommand(command string)
+	// Filtered reports whether the run selected tests inside files, also when
+	// only the log shows it.
+	Filtered() bool
 }
 
 // hasNameFilterFlag reports whether command selects tests inside a file.
@@ -85,12 +88,8 @@ func summarize(formatter output.Formatter, command string) (TestSummary, bool) {
 	}
 	passed, failed, skipped, errs := provider.GetTestCounts()
 	filtered := hasNameFilterFlag(command)
-	if counter, ok := formatter.(passedFileCounter); ok {
-		files, filteredInLog := counter.PassedFiles()
-		filtered = filtered || filteredInLog
-		if filtered {
-			passed -= files
-		}
+	if aware, ok := formatter.(commandAwareFormatter); ok {
+		filtered = aware.Filtered()
 	}
 	if passed+failed+errs == 0 && skipped > 0 {
 		// Everything skipped. With a test-name filter (vitest/jest -t) that

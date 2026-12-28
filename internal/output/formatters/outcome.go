@@ -127,6 +127,9 @@ func ParseRunOutcome(command string, log []byte) Outcome {
 		return o
 	}
 
+	if aware, ok := formatter.(commandAwareFormatter); ok {
+		aware.ReadCommand(command)
+	}
 	for _, line := range strings.Split(string(log), "\n") {
 		formatter.ProcessLine(line)
 	}

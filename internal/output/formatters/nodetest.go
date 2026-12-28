@@ -32,13 +32,14 @@ type NodeTestFormatter struct {
 	specTotals map[string]int
 	tapTotals  map[string]int
 
-	// Node reports a file in which it ran no test as one passing test named
-	// after the file. These count such files for each reporter.
-	specPassedFiles int
-	tapPassedFiles  int
-	// filtered is set when a script printed in the log selects tests, as npm
-	// prints "> node --test --test-only".
+	// filtered is set when the command, or a script printed in the log ("> node
+	// --test --test-only"), selects tests inside files. Passing tests that only
+	// stand for a file then don't count.
 	filtered bool
+	files    nodeFiles
+	// specPassed and tapPassed name the passing tests at the top level.
+	specPassed []string
+	tapPassed  []string
 }
 
 // NewNodeTestFormatter creates a node --test output formatter.
@@ -68,7 +69,6 @@ var (
 	// What follows a test's name: its duration and a skip or todo note.
 	nodeNameSuffixPattern = regexp.MustCompile(` \([\d.]+ms\)(?: # .*)?$`)
 	nodeTodoPattern       = regexp.MustCompile(` # TODO\b.*$`)
-	nodeTestFilePattern   = regexp.MustCompile(`\.[cm]?[jt]sx?$`)
 
 	// "test at test/cart.test.js:8:5"
 	nodeLocationPattern = regexp.MustCompile(`^test at (.+)$`)
@@ -89,11 +89,24 @@ func (f *NodeTestFormatter) Signature() *regexp.Regexp {
 	return nodeSignaturePattern
 }
 
+// ReadCommand takes the filters and files the run was given.
+func (f *NodeTestFormatter) ReadCommand(command string) {
+	f.filtered = f.filtered || hasNameFilterFlag(command)
+	f.files.readCommand(command)
+}
+
+// Filtered reports whether the run selected tests inside files.
+func (f *NodeTestFormatter) Filtered() bool {
+	return f.filtered
+}
+
 // ProcessLine reads one line of output and returns it unchanged.
 func (f *NodeTestFormatter) ProcessLine(line string) string {
 	switch {
 	case nodeScriptPattern.MatchString(line):
-		f.filtered = f.filtered || (f.NamedIn(line) && hasNameFilterFlag(line))
+		if f.NamedIn(line) {
+			f.ReadCommand(line[len("> "):])
+		}
 	case f.readTotal(line):
 	case line == "✖ failing tests:":
 		f.finishFailure()
@@ -101,8 +114,8 @@ func (f *NodeTestFormatter) ProcessLine(line string) string {
 	case f.inFailingTests && !nodePassingPattern.MatchString(line):
 		f.readFailingTest(line)
 	case f.tap.readLine(line):
-		if isPassedTAPFile(line) {
-			f.tapPassedFiles++
+		if name, ok := passedTAPTest(line); ok {
+			f.tapPassed = append(f.tapPassed, name)
 		}
 	default:
 		// Anything but a failure means that another run has started.
@@ -169,8 +182,8 @@ func (f *NodeTestFormatter) readTree(line string) {
 	}
 	above := f.suitesAbove(result[1])
 	name := nodeNameSuffixPattern.ReplaceAllString(result[3], "")
-	if result[2] == "✔" && len(above) == 0 && nodeTestFilePattern.MatchString(name) {
-		f.specPassedFiles++
+	if result[2] == "✔" && len(above) == 0 {
+		f.specPassed = append(f.specPassed, name)
 	}
 	if result[2] == "✖" {
 		path := strings.Join(append(append([]string{}, above...), name), " > ")
@@ -251,6 +264,17 @@ func (f *NodeTestFormatter) GetTestFailures() []output.TestFailure {
 	return f.tap.failures
 }
 
+// passed returns how many tests passed. When a filter left no test in a file,
+// node counts the file itself as one.
+func (f *NodeTestFormatter) passed() int {
+	passed := f.total("pass")
+	if f.filtered {
+		// With both reporters in the log, each lists the same files.
+		passed -= max(f.files.count(f.specPassed), f.files.count(f.tapPassed))
+	}
+	return max(0, passed)
+}
+
 // GetTestCounts implements output.TestSummaryProvider. A cancelled test timed
 // out or lost its parent, so it counts as failed. A todo counts as skipped.
 // Node leaves suites out of its totals, so a suite whose own hook or body threw
@@ -260,25 +284,13 @@ func (f *NodeTestFormatter) GetTestCounts() (passed, failed, skipped, errors int
 	if f.finished() {
 		errors = max(0, len(f.GetTestFailures())-failed)
 	}
-	return f.total("pass"), failed, f.total("skipped") + f.total("todo"), errors
+	return f.passed(), failed, f.total("skipped") + f.total("todo"), errors
 }
 
-// PassedFiles returns how many of the passing tests only stand for a file in
-// which node ran no test, and whether the log shows that the run was filtered.
-func (f *NodeTestFormatter) PassedFiles() (files int, filtered bool) {
-	return min(max(f.specPassedFiles, f.tapPassedFiles), f.total("pass")), f.filtered
-}
-
-// RanNothing implements output.NoTestsReporter. When a filter matches nothing,
-// older versions of node report every test as skipped and newer ones report each
-// file as a passing test.
+// RanNothing implements output.NoTestsReporter.
 func (f *NodeTestFormatter) RanNothing() bool {
-	if !f.finished() {
-		return false
-	}
 	passed, failed, _, errors := f.GetTestCounts()
-	files, _ := f.PassedFiles()
-	return failed+errors == 0 && passed == files
+	return f.finished() && passed+failed+errors == 0
 }
 
 // finished reports whether the log has the totals of at least one run.
