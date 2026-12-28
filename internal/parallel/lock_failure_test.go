@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,24 +58,31 @@ func runTasks(t *testing.T, tasks []TaskInfo, hosts map[string]config.Host, reso
 	return result
 }
 
+// firstHostCannotLock makes mkdir -p of lock.dir fail for the first host that
+// gets there, after running the shell in before.
+func firstHostCannotLock(t *testing.T, before string) {
+	t.Helper()
+	realMkdir, err := exec.LookPath("mkdir")
+	require.NoError(t, err)
+	bin, first := t.TempDir(), filepath.Join(t.TempDir(), "first")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "mkdir"), []byte(fmt.Sprintf(`#!/bin/sh
+if [ "$1" = -p ] && %[1]q %[2]q 2>/dev/null; then
+  %[3]s
+  echo "mkdir: No space left on device" >&2
+  exit 1
+fi
+exec %[1]q "$@"
+`, realMkdir, first, before)), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // A host that can't create its lock fails in no time, so it would work
 // through the queue while a good host is still syncing. Its subtask goes back
 // to the queue instead, the host drops out, and the good host runs them all.
 func TestOrchestrator_HostThatCannotLockHandsItsWorkOver(t *testing.T) {
 	hosts, resolved := twoLocalHosts(t)
 
-	// mkdir -p of lock.dir fails for the first host that gets there.
-	realMkdir, err := exec.LookPath("mkdir")
-	require.NoError(t, err)
-	bin, first := t.TempDir(), filepath.Join(t.TempDir(), "first")
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "mkdir"), []byte(fmt.Sprintf(`#!/bin/sh
-if [ "$1" = -p ] && %[1]q %[2]q 2>/dev/null; then
-  echo "mkdir: No space left on device" >&2
-  exit 1
-fi
-exec %[1]q "$@"
-`, realMkdir, first)), 0o755))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	firstHostCannotLock(t, "")
 
 	var mu sync.Mutex
 	var requeued []error
@@ -120,6 +128,121 @@ func TestOrchestrator_NoHostCanLock(t *testing.T) {
 			for _, tr := range result.TaskResults {
 				assert.True(t, rrerrors.IsCode(tr.Error, rrerrors.ErrLockFailed), "%s: got %v", tr.TaskName, tr.Error)
 			}
+		})
+	}
+}
+
+// A connection lost while taking the lock is a cause worth reporting too. No
+// command can start here, because the home directory they start in is gone.
+func TestOrchestrator_NoHostLeftAfterDroppedConnections(t *testing.T) {
+	hosts, resolved := twoLocalHosts(t)
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "missing"))
+
+	result := runTasks(t, subtasks(5), hosts, resolved, Config{})
+
+	assert.Equal(t, 5, result.Failed)
+	for _, tr := range result.TaskResults {
+		assert.True(t, rrerrors.IsCode(tr.Error, rrerrors.ErrSSH), "%s: got %v", tr.TaskName, tr.Error)
+	}
+}
+
+// assertInterrupted checks that the run has a result for every subtask and
+// that the one named says the run stopped before it could start.
+func assertInterrupted(t *testing.T, result *Result, total int, taskName string) {
+	t.Helper()
+	require.Len(t, result.TaskResults, total, "every subtask is accounted for")
+	assert.Equal(t, total, result.Failed)
+	for i := range result.TaskResults {
+		if tr := &result.TaskResults[i]; tr.TaskName == taskName {
+			assert.True(t, rrerrors.IsCode(tr.Error, rrerrors.ErrInterrupted), "got %v", tr.Error)
+			assert.ErrorIs(t, tr.Error, context.Canceled)
+			return
+		}
+	}
+	t.Errorf("no result for %s: %v", taskName, result.TaskResults)
+}
+
+// Ctrl+C while a host's lock is failing stops the subtask there. Nobody is
+// left to take it from the queue, so it's reported, not handed over.
+func TestOrchestrator_CancelWhileLockFails(t *testing.T) {
+	hosts, resolved := twoLocalHosts(t)
+	dir := t.TempDir()
+	started, cancelled := filepath.Join(dir, "started"), filepath.Join(dir, "cancelled")
+	firstHostCannotLock(t, fmt.Sprintf(`touch %q; for i in $(seq 100); do [ -e %q ] && break; sleep 0.1; done`, started, cancelled))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for i := 0; i < 1000; i++ {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		_ = os.WriteFile(cancelled, nil, 0o644)
+	}()
+	var requeued []string
+	cfg := Config{OnRequeue: func(task, _ string, _ error) { requeued = append(requeued, task) }}
+	result, err := NewOrchestrator(subtasks(1), hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
+
+	require.NoError(t, err)
+	assertInterrupted(t, result, 1, "t0")
+	assert.Empty(t, requeued)
+}
+
+// Ctrl+C can also land just after a subtask went back to the queue, before
+// another host took it.
+func TestOrchestrator_CancelAfterRequeue(t *testing.T) {
+	hosts, resolved := twoLocalHosts(t)
+	firstHostCannotLock(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := Config{OnRequeue: func(string, string, error) { cancel() }}
+	result, err := NewOrchestrator(subtasks(1), hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
+
+	require.NoError(t, err)
+	assertInterrupted(t, result, 1, "t0")
+}
+
+// With fail_fast, a failure on one host cancels the run while another host's
+// lock is failing, or while that host's subtask waits for its next host. The
+// subtask keeps its place in the result either way.
+func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
+	for _, when := range []string{"while the lock fails", "after the requeue"} {
+		t.Run(when, func(t *testing.T) {
+			hosts, resolved := twoLocalHosts(t)
+			ran := filepath.Join(t.TempDir(), "ran")
+			lockDir := filepath.Join(resolved.Project.Lock.Dir, "rr.lock")
+			// The good host has run its subtask, failed the run and left,
+			// once the subtask's mark is there and the lock is gone.
+			goodHostLeft := fmt.Sprintf(`for i in $(seq 100); do [ -e %q ] && [ ! -d %q ] && break; sleep 0.1; done`, ran, lockDir)
+
+			cfg := Config{FailFast: true}
+			if when == "while the lock fails" {
+				firstHostCannotLock(t, goodHostLeft)
+			} else {
+				firstHostCannotLock(t, "")
+				cfg.OnRequeue = func(string, string, error) { _ = exec.Command("sh", "-c", goodHostLeft).Run() }
+			}
+			tasks := subtasks(2)
+			for i := range tasks {
+				tasks[i].Command = fmt.Sprintf("echo %s >> '%s'; exit 1", tasks[i].Name, ran)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			result, err := NewOrchestrator(tasks, hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
+			require.NoError(t, err)
+
+			ranTasks, err := os.ReadFile(ran)
+			require.NoError(t, err)
+			waiting := "t0"
+			if strings.TrimSpace(string(ranTasks)) == "t0" {
+				waiting = "t1"
+			}
+			assertInterrupted(t, result, 2, waiting)
 		})
 	}
 }

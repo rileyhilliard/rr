@@ -3,11 +3,12 @@ package parallel
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
-	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/lock"
 )
 
 // Orchestrator coordinates parallel task execution across multiple hosts.
@@ -38,8 +39,8 @@ type Orchestrator struct {
 	// Unavailable host tracking for graceful task re-queuing
 	// When a host's SSH connection fails or its lock can't be created, it's
 	// marked unavailable and any tasks assigned to it are returned to the
-	// queue for other hosts. hostLockErrs has the lock error of those that
-	// couldn't create their lock.
+	// queue for other hosts. hostLockErrs has the error of those that were
+	// reached but couldn't take their lock.
 	unavailableHosts map[string]bool
 	hostLockErrs     map[string]error
 	unavailableMu    sync.Mutex
@@ -52,8 +53,11 @@ type Orchestrator struct {
 	// Output management
 	outputMgr *OutputManager
 
-	// Results collection
+	// Results collection. requeued has the tasks a host started on and handed
+	// back, which need a result even if the run stops before another host
+	// takes them.
 	results   []TaskResult
+	requeued  []TaskInfo
 	resultsMu sync.Mutex
 
 	// Cancellation
@@ -298,9 +302,33 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		o.settleRequeued(err)
+	}
+
 	// Build final result
 	duration := time.Since(startTime)
 	return o.buildResult(duration, hostsUsed), nil
+}
+
+// settleRequeued adds a result for each re-queued task that has none, because
+// the run stopped, for the reason in cause, before another host took it.
+func (o *Orchestrator) settleRequeued(cause error) {
+	o.resultsMu.Lock()
+	defer o.resultsMu.Unlock()
+
+	settled := make(map[string]bool, len(o.results))
+	for i := range o.results {
+		settled[o.results[i].ID()] = true
+	}
+	for _, task := range o.requeued {
+		if settled[task.ID()] {
+			continue
+		}
+		settled[task.ID()] = true // a task can be re-queued by several hosts
+		o.results = append(o.results, notRunResult(task,
+			lock.InterruptedError(strings.Join(o.servingHosts(), ", "), cause)))
+	}
 }
 
 // hostWorkerWithRequeue is a goroutine that grabs tasks from the queue and executes them.
@@ -378,6 +406,10 @@ func (o *Orchestrator) hostWorkerWithRequeue(
 				o.config.OnRequeue(task.Name, hostName, result.Error)
 			}
 
+			o.resultsMu.Lock()
+			o.requeued = append(o.requeued, task)
+			o.resultsMu.Unlock()
+
 			// Send task back to the queue BEFORE marking host unavailable.
 			// This ordering matters: the dispatcher checks allHostsUnavailable()
 			// and drains requeueChan. If we marked unavailable first, the
@@ -390,7 +422,7 @@ func (o *Orchestrator) hostWorkerWithRequeue(
 
 			// Now mark the host unavailable, its lock error first so that
 			// whoever sees it unavailable can say why
-			if errors.IsCode(result.Error, errors.ErrLockFailed) {
+			if worker.cannotLock {
 				o.recordHostLockError(hostName, result.Error)
 			}
 			o.markHostUnavailable(hostName)
@@ -491,8 +523,8 @@ func (o *Orchestrator) recordHostSetup(hostName string, err error) {
 	o.setupErrors[hostName] = err
 }
 
-// recordHostLockError keeps the error of a host that couldn't create its
-// lock, for the tasks that end up with no host to run on.
+// recordHostLockError keeps the error of a host that couldn't take its lock,
+// because it couldn't create it or the connection dropped, for the tasks that end up with no host to run on.
 func (o *Orchestrator) recordHostLockError(hostName string, err error) {
 	o.unavailableMu.Lock()
 	defer o.unavailableMu.Unlock()
@@ -500,7 +532,7 @@ func (o *Orchestrator) recordHostLockError(hostName string, err error) {
 }
 
 // lockErrorFor returns the lock error of the first host the task allows that
-// couldn't create its lock, or nil.
+// couldn't take its lock, or nil.
 func (o *Orchestrator) lockErrorFor(task TaskInfo) error {
 	o.unavailableMu.Lock()
 	defer o.unavailableMu.Unlock()
@@ -651,8 +683,8 @@ func (o *Orchestrator) servingHosts() []string {
 }
 
 // noHostResult is the failure recorded when no live host may run a task: the
-// lock error of a host that couldn't create its lock when there is one,
-// because it says what to fix.
+// lock error of a host that couldn't take its lock when there is one, because
+// it says what to fix.
 func (o *Orchestrator) noHostResult(task TaskInfo) TaskResult {
 	err := o.lockErrorFor(task)
 	switch {
@@ -662,6 +694,11 @@ func (o *Orchestrator) noHostResult(task TaskInfo) TaskResult {
 	default:
 		err = fmt.Errorf("all hosts unavailable")
 	}
+	return notRunResult(task, err)
+}
+
+// notRunResult is the failure recorded for a task that ran on no host.
+func notRunResult(task TaskInfo, err error) TaskResult {
 	now := time.Now()
 	return TaskResult{
 		TaskName:  task.Name,

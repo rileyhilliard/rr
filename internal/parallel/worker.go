@@ -28,7 +28,7 @@ type hostWorker struct {
 	connMu       sync.Mutex
 	hostLock     *lock.Lock
 	syncErr      error // the first task's lock-and-sync outcome (see ensureSync)
-	cannotLock   bool  // syncErr is a lock this host couldn't create, not one another run holds
+	cannotLock   bool  // syncErr is a lock this host couldn't take, not one another run holds
 	resultChan   chan<- TaskResult
 	failed       *bool
 	failedMu     *sync.Mutex
@@ -84,7 +84,11 @@ func (w *hostWorker) executeTaskWithRequeue(ctx context.Context, task TaskInfo) 
 			// Nothing can run here, so another host takes the task, as when
 			// this one can't be reached. Failing it here would take no time,
 			// and this worker would fail the whole queue while others sync.
-			return result, true
+			// Once the run is cancelled no host takes it.
+			if ctx.Err() == nil {
+				return result, true
+			}
+			result.Error = lock.InterruptedError(w.hostName, ctx.Err())
 		}
 		result.ExitCode = 1
 		result.EndTime = time.Now()

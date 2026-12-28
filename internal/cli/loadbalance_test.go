@@ -552,3 +552,36 @@ func TestFindAvailableHost_LockFailureInWaitDoesNotFallBack(t *testing.T) {
 	assert.Nil(t, result)
 	assert.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
 }
+
+// Ctrl+C while a parallel run's only host is failing to create its lock exits
+// 130 with INTERRUPTED. No subtask ran, so it's neither a success nor a list
+// of failures to retry.
+func TestRunParallelTask_InterruptedWhileALockFailsExits130(t *testing.T) {
+	projectDir, _ := writeMachineLockConfigs(t, "[dev]")
+	realMkdir, err := exec.LookPath("mkdir")
+	require.NoError(t, err)
+	bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "mkdir"), []byte(fmt.Sprintf(`#!/bin/sh
+if [ "$1" != -p ]; then exec %q "$@"; fi
+touch %q
+sleep 1
+echo "mkdir: No space left on device" >&2
+exit 1
+`, realMkdir, started)), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	p := startRR(t, projectDir, "pair", "--local", "--no-logs")
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond, "the run tries to take the lock")
+	require.NoError(t, p.cmd.Process.Signal(os.Interrupt))
+
+	err = p.wait(t, 20*time.Second)
+	stderr := p.stderr.String()
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, stderr)
+	assert.Equal(t, 130, exitErr.ExitCode(), stderr)
+	assert.Contains(t, stderr, `"code": "INTERRUPTED"`)
+	assert.NotContains(t, stderr, `"type":"result"`, "no result event: no subtask ran")
+}
