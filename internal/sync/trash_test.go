@@ -19,15 +19,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// shellClient stands in for a host whose login shell is the given one: it runs
+// loginShellClient stands in for a host whose login shell is the given one: it runs
 // commands for real on this machine, in the test's temp dir.
-type shellClient struct {
+type loginShellClient struct {
 	*sshtesting.MockClient
 	shell string
 	home  string
 }
 
-func (c *shellClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+func (c *loginShellClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
 	command := exec.Command(c.shell, "-c", cmd)
 	command.Dir = c.home
 	command.Env = append(os.Environ(), "HOME="+c.home)
@@ -38,7 +38,7 @@ func (c *shellClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err
 	return stdout, nil, 0, err
 }
 
-// shellHostConn connects to a shellClient host whose project directory is
+// shellHostConn connects to a loginShellClient host whose project directory is
 // <temp dir>/rr/<project>, already created.
 func shellHostConn(t *testing.T, shell, project string) *host.Connection {
 	t.Helper()
@@ -47,7 +47,7 @@ func shellHostConn(t *testing.T, shell, project string) *host.Connection {
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	return &host.Connection{
 		Name:   "test-host",
-		Client: &shellClient{MockClient: sshtesting.NewMockClient("test-host"), shell: shell, home: home},
+		Client: &loginShellClient{MockClient: sshtesting.NewMockClient("test-host"), shell: shell, home: home},
 		Host:   config.Host{Dir: dir},
 	}
 }
@@ -122,6 +122,27 @@ func TestTrash_RemovesTheDirectoryAndNothingElse(t *testing.T) {
 				assert.Equal(t, []string{trashName(), "current", "sibling"}, dirNames(t, parent))
 			})
 		}
+	})
+}
+
+func TestTrash_KeepsTheHomeDirectory(t *testing.T) {
+	forEachLoginShell(t, func(t *testing.T, shell string) {
+		users := t.TempDir()
+		home := filepath.Join(users, "me", "nested")
+		require.NoError(t, os.MkdirAll(home, 0o755))
+		require.NoError(t, os.Mkdir(filepath.Join(users, "other"), 0o755))
+		require.NoError(t, os.Symlink(home, filepath.Join(users, "link")))
+		conn := &host.Connection{
+			Name:   "test-host",
+			Client: &loginShellClient{MockClient: sshtesting.NewMockClient("test-host"), shell: shell, home: home},
+		}
+
+		for parent, name := range map[string]string{users: "me", filepath.Join(users, "me"): "nested", users + "/": "link"} {
+			err := moveToTrash(conn, parent, "current", name)
+			require.ErrorContains(t, err, "home directory", "%s/%s", parent, name)
+		}
+		assert.DirExists(t, home)
+		require.NoError(t, moveToTrash(conn, users, "current", "other"))
 	})
 }
 

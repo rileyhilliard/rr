@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -18,8 +19,9 @@ import (
 // already there. A pattern that matches nothing is skipped and the rest are
 // still copied, then the missing patterns are returned as an error, as rsync
 // does on a remote (exit 23). It returns how many destinations got a copy,
-// so the caller can report a pull that copied nothing as skipped.
-func PullInPlace(srcDir string, opts PullOptions, progress io.Writer) (int, error) {
+// so the caller can report a pull that copied nothing as skipped. When ctx is
+// done it stops the copy and returns an ErrInterrupted error, as Pull does.
+func PullInPlace(ctx context.Context, srcDir string, opts PullOptions, progress io.Writer) (int, error) {
 	if len(opts.Patterns) == 0 {
 		return 0, nil
 	}
@@ -61,11 +63,15 @@ func PullInPlace(srcDir string, opts PullOptions, progress io.Writer) (int, erro
 				fmt.Sprintf("Couldn't create destination directory %s", dest),
 				"Check file permissions.")
 		}
-		args := append([]string{"-a"}, opts.Flags...)
+		// --checksum for the same reason as in BuildPullArgs.
+		args := append([]string{"-a", "--checksum"}, opts.Flags...)
 		args = append(args, nestedDestExcludes(sources, dest)...)
 		args = append(args, sources...)
 		args = append(args, filepath.Clean(dest)+string(filepath.Separator))
-		if err := runRsyncPull(rsyncPath, args, "local", progress); err != nil {
+		if err := runRsyncPullContext(ctx, rsyncPath, args, "local", progress); err != nil {
+			if ctx.Err() != nil {
+				return copied, pullInterruptedError(ctx.Err(), src, "Copy them from there, or run the command again.")
+			}
 			return copied, err
 		}
 		copied++

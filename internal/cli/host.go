@@ -13,6 +13,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
@@ -746,13 +747,25 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
 		remoteDir := config.ExpandRemote(hostConfig.Dir)
 		fmt.Printf("  %s Host '%s' is unreachable, skipping remote cleanup\n", ui.SymbolWarning, hostName)
 		fmt.Printf("    Synced files remain at: %s\n", remoteDir)
-		fmt.Printf("    To remove manually: ssh %s 'rm -rf %s'\n", hostConfig.SSH[0], remoteDir)
 		return
 	}
 	defer client.Close()
 
-	// Expand the remote directory path
+	removeSyncedFiles(client, hostName, hostConfig)
+}
+
+// removeSyncedFiles deletes the host's dir over client. It deletes nothing
+// when the dir isn't safe to delete (see rrsync.CheckRemoteDir). Every failure
+// is printed, not returned: a dir rr can't clean up is no reason to keep the
+// host in the config.
+func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig config.Host) {
 	remoteDir := config.ExpandRemote(hostConfig.Dir)
+
+	if err := rrsync.CheckRemoteDir(client, hostName, remoteDir); err != nil {
+		fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
+		fmt.Println(err)
+		return
+	}
 
 	// Build rm command with proper quoting for tilde expansion
 	rmCmd := fmt.Sprintf("rm -rf %s", util.ShellQuotePreserveTilde(remoteDir))

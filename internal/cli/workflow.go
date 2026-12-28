@@ -1009,7 +1009,8 @@ func checkTaskTag(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 // ExecutePullPhase downloads files from remote after command execution.
 // Pull happens regardless of command exit code - often you want test artifacts on failure.
-// Errors are logged but don't fail the overall workflow.
+// Errors are logged but don't fail the overall workflow. The pull stops when
+// the workflow's context is cancelled.
 //
 // A run that ran in place (a local host, --local, a fallback) left its files
 // in the project dir; they're copied from there to the dest, and the phase
@@ -1032,16 +1033,31 @@ func ExecutePullPhase(wf *WorkflowContext, pullItems []config.PullItem, dest str
 		}
 		pull = inPlacePull(wf.WorkDir)
 	}
-	if pullAndReport(wf.Conn, pullOpts, pull, "") && PrettyMode() {
+	if pullAndReport(wf.Context(), wf.Conn, pullOpts, pull, "") && PrettyMode() {
 		wf.PhaseDisplay.RenderSuccess("Files pulled", time.Since(pullStart))
 	}
+}
+
+// pullThenRelease ends a run's use of its host: it pulls pullItems (see
+// ExecutePullPhase), then releases the lock. A waiting run syncs as soon as it
+// gets the lock, and its --delete would remove files still being pulled. With
+// nothing to pull the lock is released at once. It reports whether the user
+// stopped rr during the pull, for the caller to exit 130. Once the pull is
+// over the run is complete, so a signal during the release doesn't count.
+func (w *WorkflowContext) pullThenRelease(pullItems []config.PullItem, dest string) (interrupted bool) {
+	ExecutePullPhase(w, pullItems, dest)
+	interrupted = len(pullItems) > 0 && w.Context().Err() != nil
+	if w.Lock != nil {
+		w.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+	}
+	return interrupted
 }
 
 // inPlacePull returns a pullFunc that copies from srcDir on this machine,
 // for a command that ran in place there.
 func inPlacePull(srcDir string) pullFunc {
-	return func(_ *host.Connection, opts rrsync.PullOptions, progress io.Writer) error {
-		_, err := rrsync.PullInPlace(srcDir, opts, progress)
+	return func(ctx context.Context, _ *host.Connection, opts rrsync.PullOptions, progress io.Writer) error {
+		_, err := rrsync.PullInPlace(ctx, srcDir, opts, progress)
 		return err
 	}
 }
@@ -1069,7 +1085,7 @@ func reportPullSkipped(conn *host.Connection, task string) {
 }
 
 // pullFunc matches rrsync.Pull; tests swap in a fake.
-type pullFunc func(conn *host.Connection, opts rrsync.PullOptions, progress io.Writer) error
+type pullFunc func(ctx context.Context, conn *host.Connection, opts rrsync.PullOptions, progress io.Writer) error
 
 // pullAndReport pulls files over conn and reports it as the pull phase:
 // started, then complete or failed events in structured mode, a spinner and
@@ -1080,7 +1096,7 @@ type pullFunc func(conn *host.Connection, opts rrsync.PullOptions, progress io.W
 // Several hosts pull in one parallel run, so a subtask's events carry the
 // host throughout plus details.task; a single run's events match its other
 // phases, with the host on complete only.
-func pullAndReport(conn *host.Connection, opts rrsync.PullOptions, pull pullFunc, task string) bool {
+func pullAndReport(ctx context.Context, conn *host.Connection, opts rrsync.PullOptions, pull pullFunc, task string) bool {
 	start := time.Now()
 
 	if !PrettyMode() {
@@ -1090,7 +1106,7 @@ func pullAndReport(conn *host.Connection, opts rrsync.PullOptions, pull pullFunc
 			ev.Details = map[string]interface{}{"task": task}
 		}
 		WritePhaseEvent(ev)
-		if err := pull(conn, opts, nil); err != nil {
+		if err := pull(ctx, conn, opts, nil); err != nil {
 			ev.Status, ev.Error = "failed", err.Error()
 			WritePhaseEvent(ev)
 			return false
@@ -1107,7 +1123,7 @@ func pullAndReport(conn *host.Connection, opts rrsync.PullOptions, pull pullFunc
 	}
 	spinner := ui.NewSpinner(label)
 	spinner.Start()
-	if err := pull(conn, opts, nil); err != nil {
+	if err := pull(ctx, conn, opts, nil); err != nil {
 		spinner.Fail()
 		fmt.Printf("%s %s: %s\n", ui.SymbolFail, failure, err.Error())
 		return false

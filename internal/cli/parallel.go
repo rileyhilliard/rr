@@ -641,7 +641,7 @@ func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts 
 		hostCfg, known := hosts[tr.Host]
 		if !known {
 			if tr.Host == host.LocalAlias { // bare local run (no local host)
-				pullAndReport(host.LocalRunConnection("", config.Host{}, ""), opts, inPlacePull(localDir), t.Name)
+				pullAndReport(context.Background(), host.LocalRunConnection("", config.Host{}, ""), opts, inPlacePull(localDir), t.Name)
 			}
 			continue // otherwise "none": the subtask never ran
 		}
@@ -650,10 +650,10 @@ func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts 
 		}
 		conn := &host.Connection{Name: tr.Host, Alias: tr.Alias, Host: hostCfg}
 		if hostCfg.Local {
-			pullAndReport(conn, opts, inPlacePull(hostCfg.Dir), t.Name)
+			pullAndReport(context.Background(), conn, opts, inPlacePull(hostCfg.Dir), t.Name)
 			continue
 		}
-		pullAndReport(conn, opts, pull, t.Name)
+		pullAndReport(context.Background(), conn, opts, pull, t.Name)
 	}
 }
 
