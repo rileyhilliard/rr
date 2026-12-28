@@ -61,7 +61,7 @@ Which `host` these runs report depends on whether the global config has a local 
 - **With a local host** (say `dev`), all four run on it, as `--host dev` would. The connect events (the fallback `warn` included) and the result say `host: "dev"`, a `lock` phase runs on `dev` (and can emit `lock` `waiting`), and the sync phase is skipped with `reason: in_place`. The run also gets `dev`'s `require:` checks, so it can fail with `DEPENDENCY_MISSING`. `details.reason`, `details.local_reason` and `details.fallback` still say why the run is here, so branch on those, not on `host == "local"`. A host can't be named `local`, so `host: "local"` always means the case below.
 - **Without one**, they report `host: "local"`, take no lock, and skip sync with `reason: local`.
 
-In a parallel run, a host that becomes unavailable is dropped for the rest of the run, and the subtask its worker had picked up moves to another host. That emits one connect `warn` event with the `host`, `details.task`, `details.error` (`{code, message, suggestion}`), and `details.reason`: `connection_lost` when the connection died mid-run, `connect_failed` when the host was never reached. A subtask that was running when its connection dropped isn't moved, since it may have partly run. It fails with `Lost the connection before the command finished`. For a single `rr run` or task, that same error shows up as `details.error` on a failed result with `exit_code: -1`, and `log_file` still points at the partial output (tasks with `depends` don't write a run log, so they have no `log_file`).
+In a parallel run, a host that becomes unavailable is dropped for the rest of the run, and the subtask its worker had picked up moves to another host. That emits one connect `warn` event with the `host`, `details.task`, `details.error` (`{code, message, cause, suggestion}`), and `details.reason`: `connection_lost` when the connection died mid-run, `connect_failed` when the host was never reached. A subtask that was running when its connection dropped isn't moved, since it may have partly run. It fails with `Lost the connection before the command finished`. For a single `rr run` or task, that same error shows up as `details.error` on a failed result with `exit_code: -1`, and `log_file` still points at the partial output (tasks with `depends` don't write a run log, so they have no `log_file`).
 
 ### Config warnings
 
@@ -106,7 +106,7 @@ The `details` object on the result event can include:
 | `remote_cwd` | Subdirectory (relative to the project root) the command ran in |
 | `broken_pipe` | `true` when the stdout consumer closed early (e.g. `\| head`) |
 
-Parallel tasks emit a single result event with no `host`. Its details hold `total`, `passed`, `failed`, `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, suggestion}` when rr hit an error running it, and parsed test failures or an `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
+Parallel tasks emit a single result event with no `host`. Its details hold `total`, `passed`, `failed`, `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and parsed test failures or an `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced, since each host syncs once for all its subtasks. Subtask `pull:` runs after every subtask finishes, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code.
 
@@ -134,7 +134,7 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
 }
 ```
 
-`error.cause` holds the underlying error when `message` doesn't say it, such as the line of a YAML syntax error.
+`error.cause` holds the underlying error when `message` doesn't say it, such as the line of a YAML syntax error. It's left out otherwise.
 
 ## Error Codes
 

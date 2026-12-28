@@ -239,9 +239,9 @@ func handleUnknownCommand(err error) int {
 }
 
 // unknownCommandError builds the error for an unknown command, explaining
-// a config problem when that's why a task isn't registered. The error
-// envelope has no room for a cause, so in structured mode a config problem
-// is reported as the config error itself.
+// a config problem when that's why a task isn't registered. In
+// structured mode a config problem is reported as the config error itself, so
+// that its code is the one to branch on.
 func unknownCommandError(err error, pretty bool) error {
 	unknownCmd := extractUnknownCommand(err)
 

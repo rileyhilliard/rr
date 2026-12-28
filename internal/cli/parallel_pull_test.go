@@ -197,7 +197,7 @@ func TestPullSubtaskFiles(t *testing.T) {
 
 // TestPullAndReport_SingleRunShape pins the single-run pull events, which
 // share the renderer with parallel pulls: like the run's other phases, only
-// complete names the host, and there are no details.
+// complete names the host, and only a failure has details.
 func TestPullAndReport_SingleRunShape(t *testing.T) {
 	withStructuredOutput(t)
 	conn := &host.Connection{Name: "box-a"}

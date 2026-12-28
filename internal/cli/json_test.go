@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -225,7 +226,8 @@ func TestErrorToJSON_GenericError(t *testing.T) {
 }
 
 func TestErrorToJSON_Cause(t *testing.T) {
-	inner := errors.WrapWithCode(fmt.Errorf("exit status 2"), errors.ErrSSH, "Couldn't reach dev", "Check the network.")
+	inner := errors.WrapWithCode(fmt.Errorf("connection lost"), errors.ErrSSH, "Couldn't run: echo token", "Check the network.")
+	unreachable := errors.WrapWithCode(fmt.Errorf("timed out"), errors.ErrSSH, "Can't connect to host 'a'", "Check the network.")
 	tests := []struct {
 		name string
 		err  error
@@ -233,7 +235,11 @@ func TestErrorToJSON_Cause(t *testing.T) {
 	}{
 		{"no cause", errors.New(errors.ErrConfig, "bad key", ""), ""},
 		{"plain cause", errors.WrapWithCode(fmt.Errorf("yaml: line 2: did not find ']'"), errors.ErrConfig, "Couldn't read the config file", ""), "yaml: line 2: did not find ']'"},
-		{"structured cause", errors.WrapWithCode(inner, errors.ErrLock, "Couldn't take the lock", ""), "Couldn't reach dev: exit status 2"},
+		{"only the root of a chain", errors.WrapWithCode(inner, errors.ErrLock, "Lock command failed", ""), "connection lost"},
+		{"root of a chain with a plain error in it", errors.WrapWithCode(fmt.Errorf("claim: %w", inner), errors.ErrLock, "Lock command failed", ""), "connection lost"},
+		{"no cause under it", errors.WrapWithCode(errors.New(errors.ErrSSH, "No key", "Add one."), errors.ErrLock, "Lock command failed", ""), "No key"},
+		{"joined", errors.WrapWithCode(stderrors.Join(unreachable, fmt.Errorf("b: refused")), errors.ErrSSH, "Couldn't connect", ""), "Can't connect to host 'a': timed out; b: refused"},
+		{"several lines with colors", errors.WrapWithCode(fmt.Errorf("yaml:\n  line 2: \x1b[31mbad\x1b[0m"), errors.ErrConfig, "Couldn't read it", ""), "yaml: line 2: bad"},
 		{"message already says it", errors.WrapWithCode(fmt.Errorf("unknown flag: --x"), errors.ErrConfig, "unknown flag: --x", ""), ""},
 	}
 	for _, tt := range tests {

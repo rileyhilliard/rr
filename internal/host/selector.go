@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -536,10 +535,11 @@ func (s *Selector) selectUnlocked(preferred string) (*Connection, error) {
 
 	// Add suggestion about local_fallback to the error from trySSHAliases
 	if rrErr, ok := err.(*errors.Error); ok {
-		if hint := rrErr.Suggestion; hint != "" && !strings.HasSuffix(hint, ".") {
-			rrErr.Suggestion += "."
+		// On its own line: the suggestion can end in a command to copy.
+		if rrErr.Suggestion != "" {
+			rrErr.Suggestion += "\n"
 		}
-		rrErr.Suggestion += " You can also set 'local_fallback: true' in .rr.yaml to run locally when remotes are down."
+		rrErr.Suggestion += "You can also set 'local_fallback: true' in .rr.yaml to run locally when remotes are down."
 		return nil, rrErr
 	}
 	return nil, err
