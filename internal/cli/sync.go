@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	gosync "sync"
@@ -47,15 +48,9 @@ func Sync(opts SyncOptions) error {
 		return err
 	}
 
-	// Determine working directory
-	workDir := opts.WorkingDir
-	if workDir == "" {
-		workDir, err = os.Getwd()
-		if err != nil {
-			return errors.WrapWithCode(err, errors.ErrExec,
-				"Can't figure out what directory you're in",
-				"This is unusual - check your directory permissions.")
-		}
+	workDir, err := localWorkDir(resolved, opts.WorkingDir)
+	if err != nil {
+		return err
 	}
 
 	// Create host selector with proper priority order
@@ -152,6 +147,34 @@ func Sync(opts SyncOptions) error {
 	}
 	reportSyncDone(conn, preview, time.Since(syncing.start), time.Since(startTime))
 	return nil
+}
+
+// localWorkDir returns the local directory rr sends to a remote host, shared
+// by rr run and rr sync so they can't disagree. An explicit override wins.
+// Otherwise it's the project root, so running from a subdirectory doesn't
+// replace the remote project with that subdirectory. With no project config
+// it's the current directory. The root is made absolute: an explicit relative
+// --config leaves it relative, and the source marker would then record ".".
+func localWorkDir(resolved *config.ResolvedConfig, override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	if resolved != nil && resolved.ProjectRoot != "" {
+		abs, err := filepath.Abs(resolved.ProjectRoot)
+		if err != nil {
+			return "", errors.WrapWithCode(err, errors.ErrExec,
+				"Can't resolve the project directory "+resolved.ProjectRoot,
+				"Check that it exists and that you can read it.")
+		}
+		return abs, nil
+	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		return "", errors.WrapWithCode(err, errors.ErrExec,
+			"Can't figure out what directory you're in",
+			"This is unusual - check your directory permissions.")
+	}
+	return workDir, nil
 }
 
 // syncCmdPhase is one phase of rr sync: a spinner with --pretty, started and

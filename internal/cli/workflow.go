@@ -195,25 +195,16 @@ func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 	return nil
 }
 
-// setupWorkDir determines the working directory.
-// Uses the project root (where .rr.yaml is located) as the default,
-// allowing rr to work correctly from subdirectories.
+// setupWorkDir determines the working directory (see localWorkDir). When it's
+// the project root, SubdirOffset records where under it the caller is.
 func setupWorkDir(ctx *WorkflowContext, opts WorkflowOptions) error {
-	ctx.WorkDir = opts.WorkingDir
-	if ctx.WorkDir == "" {
-		// Use project root if available, otherwise fall back to cwd
-		if ctx.Resolved != nil && ctx.Resolved.ProjectRoot != "" {
-			ctx.WorkDir = ctx.Resolved.ProjectRoot
-			ctx.SubdirOffset = subdirOffset(ctx.WorkDir)
-		} else {
-			var err error
-			ctx.WorkDir, err = os.Getwd()
-			if err != nil {
-				return errors.WrapWithCode(err, errors.ErrExec,
-					"Can't figure out what directory you're in",
-					"This is unusual - check your directory permissions.")
-			}
-		}
+	workDir, err := localWorkDir(ctx.Resolved, opts.WorkingDir)
+	if err != nil {
+		return err
+	}
+	ctx.WorkDir = workDir
+	if opts.WorkingDir == "" && ctx.Resolved != nil && ctx.Resolved.ProjectRoot != "" {
+		ctx.SubdirOffset = subdirOffset(ctx.WorkDir)
 	}
 	return nil
 }
