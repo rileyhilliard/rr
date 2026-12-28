@@ -313,6 +313,10 @@ func BuildArgs(conn *host.Connection, localDir string, cfg config.SyncConfig) ([
 // wildcards) - sufficient because a wildcard exclude can never poison an
 // ancestor per the rule above.
 //
+// Git also ties a pattern with a slash before its end to the .gitignore's
+// directory, while rsync matches it at any depth. parseGitignoreRule roots
+// those patterns before any of the logic here compares or emits them.
+//
 // Live negations still need their ancestor directories explicitly
 // included, or rsync will never descend far enough to see the file - an
 // exclude on an ancestor directory prevents rsync from looking inside it
@@ -335,7 +339,7 @@ func gitignoreFilterArgs(localDir string) ([]string, error) {
 	}
 	defer f.Close()
 
-	var lines []string
+	var rules []gitignoreRule
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -343,7 +347,7 @@ func gitignoreFilterArgs(localDir string) ([]string, error) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		lines = append(lines, trimmed)
+		rules = append(rules, parseGitignoreRule(trimmed))
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrSync,
@@ -356,18 +360,11 @@ func gitignoreFilterArgs(localDir string) ([]string, error) {
 
 	// Reversed file order: git's last-matching-pattern-wins becomes
 	// rsync's first-matching-rule-wins.
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := lines[i]
+	for i := len(rules) - 1; i >= 0; i-- {
+		pattern := rules[i].pattern
 
-		negated := strings.HasPrefix(line, "!")
-		pattern := line
-		if negated {
-			pattern = line[1:]
-		}
-		pattern = unescapeGitignorePattern(pattern)
-
-		if negated {
-			if anyAncestorPoisoned(pattern, lines) {
+		if rules[i].negated {
+			if anyAncestorPoisoned(pattern, rules) {
 				// Dead negation: an ancestor directory resolves excluded
 				// per git's own rules. Git can never resurrect this path
 				// either, so emit nothing.
@@ -392,6 +389,37 @@ func gitignoreFilterArgs(localDir string) ([]string, error) {
 	return args, nil
 }
 
+// gitignoreRule is one .gitignore line, with its pattern written the way
+// rsync needs it to match the same paths.
+type gitignoreRule struct {
+	pattern string
+	negated bool
+}
+
+// parseGitignoreRule splits the "!" off a .gitignore line and normalizes the
+// pattern, so excludes, negations and ancestor checks all compare the same form.
+func parseGitignoreRule(line string) gitignoreRule {
+	pattern, negated := strings.CutPrefix(line, "!")
+	return gitignoreRule{
+		pattern: anchorGitignorePattern(unescapeGitignorePattern(pattern)),
+		negated: negated,
+	}
+}
+
+// anchorGitignorePattern adds a leading "/" to a pattern that git ties to the
+// .gitignore's directory: one with a slash anywhere but the end. "docs/build/"
+// becomes "/docs/build/", while "build/" and "**/docs/build/" still match at
+// any depth.
+func anchorGitignorePattern(pattern string) string {
+	if strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "**/") {
+		return pattern
+	}
+	if !strings.Contains(strings.TrimSuffix(pattern, "/"), "/") {
+		return pattern
+	}
+	return "/" + pattern
+}
+
 // unescapeGitignorePattern strips gitignore's backslash-escape from a
 // literal leading "!" or "#" so rsync sees the intended literal character.
 func unescapeGitignorePattern(pattern string) string {
@@ -407,9 +435,9 @@ func unescapeGitignorePattern(pattern string) string {
 // beneath it regardless of deeper negations. Ancestors are checked root
 // to leaf so a poisoned parent short-circuits before a clear grandparent
 // could otherwise be mistaken for permission to descend.
-func anyAncestorPoisoned(pattern string, lines []string) bool {
+func anyAncestorPoisoned(pattern string, rules []gitignoreRule) bool {
 	for _, ancestor := range ancestorDirs(pattern) {
-		if dirResolvesExcluded(ancestor, lines) {
+		if dirResolvesExcluded(ancestor, rules) {
 			return true
 		}
 	}
@@ -417,7 +445,7 @@ func anyAncestorPoisoned(pattern string, lines []string) bool {
 }
 
 // dirResolvesExcluded reports whether dirPattern (a directory-unit
-// pattern like "build/" or "frontend/tests/mocks/") is excluded per the
+// pattern like "/build/" or "/frontend/tests/mocks/") is excluded per the
 // LAST bare directory-unit rule anywhere in the file that names that
 // directory. Only bare directory patterns count, never wildcards, since
 // a wildcard exclude of a directory's children (e.g. "build/*") can
@@ -426,30 +454,24 @@ func anyAncestorPoisoned(pattern string, lines []string) bool {
 // Per gitignore's own matching rules, a pattern with no slash (besides a
 // possible trailing one) is UNANCHORED and matches at any depth by its
 // final path segment alone - e.g. "mocks/" matches
-// "frontend/tests/mocks/" the same way it matches a top-level "mocks/".
+// "/frontend/tests/mocks/" the same way it matches a top-level "/mocks/".
 // A pattern containing an interior slash is anchored to that exact path.
 // This mirrors real git: verified with git check-ignore that a bare
 // "mocks/" rule poisons a "!frontend/tests/mocks/data/" negation even
 // though the exclude pattern is never anchored to the full ancestor path.
-func dirResolvesExcluded(dirPattern string, lines []string) bool {
+func dirResolvesExcluded(dirPattern string, rules []gitignoreRule) bool {
 	excluded := false
-	for _, line := range lines {
-		negated := strings.HasPrefix(line, "!")
-		candidate := line
-		if negated {
-			candidate = line[1:]
-		}
-		candidate = unescapeGitignorePattern(candidate)
-		if !dirPatternMatches(candidate, dirPattern) {
+	for _, rule := range rules {
+		if !dirPatternMatches(rule.pattern, dirPattern) {
 			continue
 		}
-		excluded = !negated
+		excluded = !rule.negated
 	}
 	return excluded
 }
 
 // dirPatternMatches reports whether gitignore directory pattern matches
-// ancestor (both normalized as "a/b/" style paths). An exact match always
+// ancestor (both normalized as "/a/b/" style paths). An exact match always
 // counts. An unanchored pattern (no interior slash) additionally matches
 // by ancestor's final path segment, per gitignore's own rule that such a
 // pattern applies at any depth.
@@ -468,8 +490,8 @@ func dirPatternMatches(pattern, ancestor string) bool {
 
 // ancestorDirs returns rsync directory-match patterns (each ending in "/")
 // for every parent directory of pattern, from shallowest to deepest. E.g.
-// "frontend/tests/mocks/data/" yields ["frontend/", "frontend/tests/",
-// "frontend/tests/mocks/"].
+// "/frontend/tests/mocks/data/" yields ["/frontend/", "/frontend/tests/",
+// "/frontend/tests/mocks/"].
 func ancestorDirs(pattern string) []string {
 	// Anchoring ("/" prefix) doesn't change parent segmentation, only where
 	// rsync starts matching from - strip it for splitting, the "/" prefix
