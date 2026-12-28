@@ -1,6 +1,7 @@
 package formatters
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/output"
@@ -32,6 +33,7 @@ var intentionalZeroFlags = []string{
 	"--fixtures",
 	"--markers",
 	"--passwithnotests",
+	"--pass-with-no-tests",
 	"--listtests",
 }
 
@@ -56,7 +58,7 @@ func hasIntentionalZeroFlag(command string) bool {
 
 // nameFilterFlags select tests by name. A run using one where every test was
 // skipped ran nothing the user asked for: the filter matched nothing.
-var nameFilterFlags = []string{"-t", "--testnamepattern"}
+var nameFilterFlags = []string{"-t", "--testnamepattern", "--test-name-pattern"}
 
 // hasNameFilterFlag reports whether command passes a test-name filter, as a
 // whole token ("-t", "--testNamePattern" or "--testNamePattern=x").
@@ -81,6 +83,14 @@ func summarize(formatter output.Formatter, command string) (TestSummary, bool) {
 		return TestSummary{}, false
 	}
 	passed, failed, skipped, errs := provider.GetTestCounts()
+	if passed > 0 && failed+errs == 0 && hasNameFilterFlag(command) {
+		// node --test counts each file as a passing test when the name filter
+		// matched nothing in it.
+		reporter, ok := formatter.(output.NoTestsReporter)
+		if ok && reporter.RanNothing() && !hasIntentionalZeroFlag(command) {
+			return TestSummary{Skipped: skipped, NoTests: true}, true
+		}
+	}
 	if passed+failed+errs == 0 && skipped > 0 {
 		// Everything skipped. With a test-name filter (vitest/jest -t) that
 		// means the filter matched nothing; without one it's a suite that
@@ -108,9 +118,76 @@ type detectorFormatter interface {
 	Detector
 }
 
-// detectFormatter returns the best matching formatter for the command/output.
-// Returns nil if no specific formatter matches well.
+// signedFormatter is a formatter for a runner whose output has lines no other
+// runner prints. It's recognized by where those lines are in the log, not by a
+// confidence score.
+type signedFormatter interface {
+	output.Formatter
+	// NamedIn reports whether the command runs this runner by name.
+	NamedIn(command string) bool
+	// Signature matches the lines only this runner prints.
+	Signature() *regexp.Regexp
+}
+
+// scoredSignaturePattern matches the lines that show a pytest, go test, Jest or
+// Vitest run in a log, their closing summaries above all.
+var scoredSignaturePattern = regexp.MustCompile(`(?m)^(?:` +
+	`\s*Test Files\s{2,}.*\(\d+\)\s*$` +
+	`|\s*(?:PASS|FAIL)\s+\S` +
+	`|(?:Test Suites|Tests):\s.*\d+ total` +
+	`|=== RUN\s|\s*--- (?:PASS|FAIL|SKIP): ` +
+	`|ok\s+\S+\s+(?:[\d.]+s|\(cached\))` +
+	`|=+ test session starts =+$` +
+	`|(?:=+ )?(?:\d+ \w+(?:, \d+ \w+)*|no tests ran) in [\d.]+s)`)
+
+// detectFormatter returns the formatter for the framework that ran, or nil when
+// none is recognized.
+//
+// A log can show two frameworks: tests that run another runner print its output
+// first, and in a chain of commands the last one decides the exit code. Either
+// way the framework whose lines come last in the log is the one to report.
 func detectFormatter(command string, rawOutput []byte) output.Formatter {
+	scored := bestScoredFormatter(command, rawOutput)
+	signed, position := lastSignedFormatter(command, rawOutput)
+	if signed == nil {
+		return scored
+	}
+	if scored == nil || position > lastMatch(scoredSignaturePattern, rawOutput) {
+		return signed
+	}
+	return scored
+}
+
+// lastSignedFormatter returns the signed formatter whose lines come last in the
+// log, and their position. Without any such lines it returns the one the
+// command names, with position -1, or nil.
+func lastSignedFormatter(command string, rawOutput []byte) (last output.Formatter, position int) {
+	position = -1
+	for _, f := range []signedFormatter{
+		NewPlaywrightFormatter(),
+		NewNodeTestFormatter(),
+		NewBunTestFormatter(),
+	} {
+		found := lastMatch(f.Signature(), rawOutput)
+		if found > position || (last == nil && f.NamedIn(command)) {
+			last, position = f, found
+		}
+	}
+	return last, position
+}
+
+// lastMatch returns where the last match of pattern starts, or -1.
+func lastMatch(pattern *regexp.Regexp, text []byte) int {
+	matches := pattern.FindAllIndex(text, -1)
+	if len(matches) == 0 {
+		return -1
+	}
+	return matches[len(matches)-1][0]
+}
+
+// bestScoredFormatter returns the formatter most confident that it recognizes
+// the command or its output, or nil if none is confident enough.
+func bestScoredFormatter(command string, rawOutput []byte) output.Formatter {
 	// Create each formatter once and use it for both detection and processing.
 	// This avoids the overhead of creating formatters twice.
 	formatters := []detectorFormatter{

@@ -1,0 +1,193 @@
+package formatters
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/rileyhilliard/rr/internal/output"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// nodetest-spec.txt and nodetest-tap.txt are real logs of one suite. Of its
+// failures one is nested in two suites, one in a parent test, one timed out
+// (node counts it as cancelled), and one is a file that failed to load. It also
+// has a failing todo test, which is not a failure.
+func TestNodeTest_Reporters(t *testing.T) {
+	summary := &TestSummary{Passed: 3, Failed: 5, Skipped: 4}
+
+	t.Run("spec", func(t *testing.T) {
+		assert.Equal(t, Outcome{
+			Summary: summary,
+			Failures: []output.TestFailure{
+				{TestName: "test/load.test.js", File: "test/load.test.js", Line: 1, Message: "test failed"},
+				{
+					TestName: "cart > totals > applies the discount", File: "test/math.test.js", Line: 9,
+					Message: "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n90 !== 80",
+				},
+				{TestName: "parent > child fails", File: "test/math.test.js", Line: 19, Message: "Error: server said no\n  status: 500"},
+				{TestName: "times out", File: "test/math.test.js", Line: 23, Message: "test timed out after 50ms"},
+			},
+		}, ParseRunOutcome("node --test", readFixture(t, "nodetest-spec.txt")))
+	})
+
+	t.Run("tap", func(t *testing.T) {
+		assert.Equal(t, Outcome{
+			Summary: summary,
+			Failures: []output.TestFailure{
+				{TestName: "test/load.test.js", File: "/home/dev/shop/test/load.test.js", Line: 1, Message: "test failed"},
+				{
+					TestName: "cart > totals > applies the discount", File: "/home/dev/shop/test/math.test.js", Line: 9,
+					Message: "Expected values to be strictly equal:\n\n90 !== 80",
+				},
+				{TestName: "parent > child fails", File: "/home/dev/shop/test/math.test.js", Line: 19, Message: "server said no\n  status: 500"},
+				{TestName: "times out", File: "/home/dev/shop/test/math.test.js", Line: 23, Message: "test timed out after 50ms"},
+			},
+		}, ParseRunOutcome("node --test --test-reporter=tap", readFixture(t, "nodetest-tap.txt")))
+	})
+}
+
+// nodetest-both.txt is a real log with the spec and TAP reporters both writing
+// to stdout, their lines interleaved. Each failure is reported once.
+func TestNodeTest_BothReportersInterleaved(t *testing.T) {
+	o := ParseRunOutcome("npm test", readFixture(t, "nodetest-both.txt"))
+
+	require.NotNil(t, o.Summary)
+	assert.Equal(t, TestSummary{Passed: 2, Failed: 9}, *o.Summary)
+
+	names := make([]string, 0, len(o.Failures))
+	for _, failure := range o.Failures {
+		names = append(names, failure.TestName)
+	}
+	assert.Equal(t, []string{
+		"helper", "deep # hash", "string", "cause", "db > reads", "db", "a > same", "b > same", "own error > sub",
+	}, names)
+}
+
+const nodeSpecRun = `▶ cart
+  ✖ pays (1.5ms)
+✖ cart (2.1ms)
+ℹ tests 1
+ℹ suites 1
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.8
+
+✖ failing tests:
+
+test at test/cart.test.js:4:3
+✖ pays (1.5ms)
+  Error: declined
+      at TestContext.<anonymous> (file:///home/dev/shop/test/cart.test.js:5:9)
+`
+
+// nodeTotals builds a spec reporter's closing totals.
+func nodeTotals(pass, skipped string) string {
+	return "ℹ tests 9\nℹ suites 0\nℹ pass " + pass + "\nℹ fail 0\nℹ cancelled 0\nℹ skipped " + skipped +
+		"\nℹ todo 0\nℹ duration_ms 41.8\n"
+}
+
+func TestNodeTest_Outcome(t *testing.T) {
+	const filtered = "node --test --test-name-pattern=typo"
+	paysFailure := output.TestFailure{
+		TestName: "cart > pays", File: "test/cart.test.js", Line: 5, Message: "Error: declined",
+	}
+	noTests := Outcome{Summary: &TestSummary{NoTests: true}, NoTests: true}
+
+	tests := []struct {
+		name    string
+		command string
+		log     string
+		want    Outcome
+	}{
+		{
+			name:    "es module stack trace",
+			command: "node --test",
+			log:     nodeSpecRun,
+			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
+		},
+		{
+			name:    "killed before the totals",
+			command: "node --test",
+			log:     "✔ adds (0.3ms)\n▶ cart\n  ✖ pays (1.5ms)\n",
+			want:    Outcome{},
+		},
+		{
+			name:    "killed in the middle of the totals",
+			command: "node --test",
+			log:     "✔ adds (0.3ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\n",
+			want:    Outcome{},
+		},
+		{
+			name:    "a parent that failed only through its child isn't listed",
+			command: "node --test",
+			log:     nodeSpecRun + "\ntest at test/cart.test.js:3:1\n✖ cart (2.1ms)\n  '1 subtest failed'\n",
+			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
+		},
+		{
+			// Node 22 and older mark it "✖", newer ones "⚠".
+			name:    "a failed todo test isn't listed",
+			command: "node --test",
+			log:     nodeSpecRun + "\ntest at test/cart.test.js:9:1\n✖ refunds (0.8ms) # TODO\n  Error: not yet\n",
+			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
+		},
+		{
+			name:    "a second run replaces the first",
+			command: "node --test a; node --test b",
+			log:     nodeSpecRun + "✔ adds (0.3ms)\n" + nodeTotals("9", "0"),
+			want:    Outcome{Summary: &TestSummary{Passed: 9}},
+		},
+		{
+			name:    "a second failing run keeps its nested names",
+			command: "node --test a; node --test b",
+			log:     nodeSpecRun + "✔ adds (0.3ms)\n" + strings.ReplaceAll(nodeSpecRun, "1.5ms", "1.7ms"),
+			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
+		},
+		{
+			name:    "no test files",
+			command: "node --test",
+			log:     nodeTotals("0", "0"),
+			want:    noTests,
+		},
+		{
+			name:    "name filter matched nothing: files reported as passing tests",
+			command: filtered,
+			log:     "✔ test/cart.test.js (41.1ms)\n" + nodeTotals("1", "0"),
+			want:    noTests,
+		},
+		{
+			name:    "name filter matched nothing, tap",
+			command: filtered,
+			log: "TAP version 13\n# Subtest: test/cart.test.js\nok 1 - test/cart.test.js\n" +
+				strings.ReplaceAll(nodeTotals("1", "0"), "ℹ", "#"),
+			want: noTests,
+		},
+		{
+			name:    "name filter matched nothing: every test skipped",
+			command: filtered,
+			log:     "﹣ adds (0.3ms) # test name does not match pattern\n" + nodeTotals("0", "9"),
+			want:    Outcome{Summary: &TestSummary{Skipped: 9, NoTests: true}, NoTests: true},
+		},
+		{
+			name:    "name filter matched in one of two files",
+			command: filtered,
+			log:     "✔ test/cart.test.js (41.1ms)\n✔ adds (0.3ms)\n" + nodeTotals("2", "0"),
+			want:    Outcome{Summary: &TestSummary{Passed: 2}},
+		},
+		{
+			name:    "a script without test() counts as the test node says it is",
+			command: "node --test",
+			log:     "✔ test/smoke.js (41.1ms)\n" + nodeTotals("1", "0"),
+			want:    Outcome{Summary: &TestSummary{Passed: 1}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, []byte(tt.log)))
+		})
+	}
+}

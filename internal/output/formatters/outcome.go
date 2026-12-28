@@ -2,7 +2,9 @@ package formatters
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/output"
@@ -35,6 +37,55 @@ var ansiEscapePattern = regexp.MustCompile(`\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-
 // StripANSI removes ANSI escape sequences (colors, cursor moves) from output.
 func StripANSI(b []byte) []byte {
 	return ansiEscapePattern.ReplaceAll(b, nil)
+}
+
+// framePositionPattern matches the position that ends a stack trace line:
+// ":10:18", ":10:18)" or ":10".
+var framePositionPattern = regexp.MustCompile(`:(\d+)(?::\d+)?\)?$`)
+
+// lineInFile returns the line number a stack trace line points to when it
+// points into file, and 0 otherwise. Runners name a test file relative to the
+// project, while stack traces have absolute paths.
+func lineInFile(frame, file string) int {
+	position := framePositionPattern.FindStringSubmatchIndex(frame)
+	if position == nil || file == "" {
+		return 0
+	}
+	before, ok := strings.CutSuffix(frame[:position[0]], file)
+	if !ok || (before != "" && !strings.ContainsAny(before[len(before)-1:], "/( ")) {
+		return 0
+	}
+	line, err := strconv.Atoi(frame[position[2]:position[3]])
+	if err != nil {
+		return 0
+	}
+	return line
+}
+
+// joinMessage joins the lines of a failure message, with no blank lines around
+// it and at most one in a row inside, where a code frame was left out.
+func joinMessage(lines []string) string {
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimRight(line, " \t")
+		if line == "" && (len(kept) == 0 || kept[len(kept)-1] == "") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// describeRun is the one-line summary of a finished test run.
+func describeRun(provider output.TestSummaryProvider, exitCode int) string {
+	passed, failed, skipped, errs := provider.GetTestCounts()
+	if passed+failed+skipped+errs == 0 {
+		if exitCode == 0 {
+			return ""
+		}
+		return fmt.Sprintf("Tests failed with exit code %d", exitCode)
+	}
+	return fmt.Sprintf("%d passed, %d failed, %d skipped, %d errors", passed, failed, skipped, errs)
 }
 
 // ParseRunOutcome detects the test framework from the command and its
