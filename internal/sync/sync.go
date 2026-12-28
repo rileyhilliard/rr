@@ -780,7 +780,8 @@ var checkRemoteDirScript = fmt.Sprintf(`[ "$1" -ef / ] && exit %[1]d; `+
 // validateRemoteDir refuses the directories that rr and rsync read differently,
 // so a check on the host would look at one path and rsync would write to
 // another. The remote shell drops a newline from the path rsync sends, and
-// expands "~name", which rr's own commands quote.
+// expands "~name" and wildcards, which rr's own commands quote. Before 3.2.4
+// rsync leaves variables and command substitutions to that shell too.
 func validateRemoteDir(hostName, remoteDir string) error {
 	if strings.ContainsFunc(remoteDir, unicode.IsControl) {
 		return errors.New(errors.ErrConfig,
@@ -791,6 +792,11 @@ func validateRemoteDir(hostName, remoteDir string) error {
 		return errors.New(errors.ErrConfig,
 			fmt.Sprintf("Host '%s' has a 'dir' rr can't use: '%s' starts with '~' and a name", hostName, remoteDir),
 			"Use ~/ for the login user's home directory, or an absolute path.")
+	}
+	if strings.ContainsAny(remoteDir, "*?$`") {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("Host '%s' has a 'dir' rr can't use: '%s' has a wildcard, variable or command in it", hostName, remoteDir),
+			"Write the path out. rr expands only ~/, ${HOME}, ${USER} and ${PROJECT}.")
 	}
 	return nil
 }

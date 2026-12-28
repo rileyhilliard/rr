@@ -184,7 +184,7 @@ func TestEnsureRemoteDir_CreatesOtherDirs(t *testing.T) {
 		{name: "new dir below home", dir: "~/rr/app", want: "home/me/rr/app"},
 		{name: "existing dir below home", dir: "~/rr", want: "home/me/rr"},
 		{name: "relative dir", dir: "projects/app", want: "home/me/projects/app"},
-		{name: "spaces, quotes and a dollar", dir: `~/rr/it's "my" $app`, want: `home/me/rr/it's "my" $app`},
+		{name: "spaces and quotes", dir: `~/rr/it's "my" app`, want: `home/me/rr/it's "my" app`},
 		{name: "sibling whose name starts with the home's", dir: "ROOT/home/me2", want: "home/me2"},
 		{name: "unrelated to home", dir: "ROOT/work/app", want: "work/app"},
 		{name: "symlink to a dir below home", dir: "ROOT/links/rr", want: "home/me/rr"},
@@ -244,6 +244,7 @@ func TestEnsureRemoteDir_RefusesAmbiguousDirWithoutAskingHost(t *testing.T) {
 	const (
 		controlChar = "control character in its 'dir'"
 		namedHome   = "Use ~/ for the login user's home directory, or an absolute path."
+		expanded    = "has a wildcard, variable or command in it"
 	)
 	tests := []struct {
 		name string
@@ -259,6 +260,10 @@ func TestEnsureRemoteDir_RefusesAmbiguousDirWithoutAskingHost(t *testing.T) {
 		{name: "path below a named home", dir: "~me/rr/app", want: namedHome},
 		{name: "current directory shorthand", dir: "~+", want: namedHome},
 		{name: "home variable with a suffix", dir: "${HOME}work", want: namedHome},
+		{name: "wildcard", dir: "/home/m*", want: expanded},
+		{name: "single-character wildcard", dir: "/home/m?", want: expanded},
+		{name: "shell variable", dir: "$HOME", want: expanded},
+		{name: "command substitution", dir: "`pwd`", want: expanded},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
