@@ -1,7 +1,6 @@
 package doctor
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
@@ -108,16 +107,11 @@ func (c *RequirementsCheck) Fix() error {
 		}
 
 		// Attempt to install
-		var stderr bytes.Buffer
-		result, err := exec.InstallTool(c.Conn.Client, missing[i].Name, nil, &stderr)
+		result, err := exec.InstallTool(c.Conn.Client, missing[i].Name, nil, nil)
 		if err != nil {
 			installErrors = append(installErrors, fmt.Sprintf("%s: %v", missing[i].Name, err))
 		} else if !result.Success {
-			reason := result.Output
-			if msg := strings.TrimSpace(stderr.String()); msg != "" {
-				reason += ": " + msg
-			}
-			installErrors = append(installErrors, fmt.Sprintf("%s: %s", missing[i].Name, reason))
+			installErrors = append(installErrors, fmt.Sprintf("%s: %s", missing[i].Name, result.Output))
 		}
 	}
 
