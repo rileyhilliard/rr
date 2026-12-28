@@ -607,6 +607,80 @@ EOF
         "$RR_BIN" --config "$test_dir/.rr.yaml" parallel-test --local --stream
 }
 
+# Test ps command
+test_ps_command() {
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "Testing Ps Command"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    run_test_contains "ps lists each host's status" '"status":' 0 "$RR_BIN" ps
+    run_test "ps --pretty" 0 "$RR_BIN" ps --pretty
+    run_test "ps with an unknown host (should fail)" 1 "$RR_BIN" ps --host nonexistenthost
+}
+
+# Test sharded tasks
+test_sharded_task() {
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "Testing Sharded Tasks"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    local test_dir
+    test_dir=$(mktemp -d)
+    trap "rm -rf '$test_dir'" RETURN
+
+    cat > "$test_dir/.rr.yaml" << 'EOF'
+version: 1
+tasks:
+  suite:
+    run: echo part {shard} of {shards} {args}
+    shards: 3
+EOF
+
+    run_test_contains "shards: --dry-run shows every shard" "part 3 of 3" 0 \
+        "$RR_BIN" --config "$test_dir/.rr.yaml" suite --dry-run
+    run_test_contains "shards: --shards sets the count" "part 5 of 5" 0 \
+        "$RR_BIN" --config "$test_dir/.rr.yaml" suite --shards 5 --dry-run
+    run_test_contains "shards: --local runs the suite whole" "part 1 of 1" 0 \
+        "$RR_BIN" --config "$test_dir/.rr.yaml" suite --local
+}
+
+# Give rr hook the payload a coding agent sends before a shell command
+hook_with() {
+    local dir="$1" command="$2"
+    printf '{"tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$command" "$dir" |
+        env -u CI -u RR_LOCAL "$RR_BIN" hook
+}
+
+# Test the coding agent hook
+test_hook_command() {
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "Testing Hook Command"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    local test_dir
+    test_dir=$(mktemp -d)
+    trap "rm -rf '$test_dir'" RETURN
+
+    cat > "$test_dir/.rr.yaml" << 'EOF'
+version: 1
+tasks:
+  suite:
+    run: npx vitest run {args}
+    replaces: [vitest run]
+EOF
+    touch "$test_dir/a.test.ts"
+
+    run_test_contains "hook: refuses a replaced command and names the task" "rr suite a.test.ts" 2 \
+        hook_with "$test_dir" "npx vitest run a.test.ts"
+    run_test "hook: lets RR_LOCAL=1 through" 0 \
+        hook_with "$test_dir" "RR_LOCAL=1 npx vitest run a.test.ts"
+    run_test "hook: lets other commands through" 0 \
+        hook_with "$test_dir" "ls -la"
+}
+
 # Test task dependencies
 test_task_dependencies() {
     echo ""
@@ -1117,6 +1191,9 @@ main() {
     test_task_execution
     test_parallel_execution
     test_parallel_flags
+    test_sharded_task
+    test_ps_command
+    test_hook_command
     test_task_dependencies
     test_from_flag
     test_multi_step_tasks
