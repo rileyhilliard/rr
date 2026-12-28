@@ -1277,6 +1277,42 @@ func TestStreamOutput_VeryLongLineDoesNotStall(t *testing.T) {
 	assert.Equal(t, longLen, len(strings.Join(lines[:len(lines)-1], "")), "no bytes of the long line may be lost")
 }
 
+// failOnceReader fails its second read, then goes on with the rest.
+type failOnceReader struct {
+	rest  *strings.Reader
+	reads int
+}
+
+func (r *failOnceReader) Read(p []byte) (int, error) {
+	r.reads++
+	switch r.reads {
+	case 1:
+		return copy(p, "first\n"), nil
+	case 2:
+		return 0, io.ErrUnexpectedEOF
+	}
+	return r.rest.Read(p)
+}
+
+func TestStreamOutput_DrainsAfterReadError(t *testing.T) {
+	r := &failOnceReader{rest: strings.NewReader("what rsync still had to write\n")}
+	var output strings.Builder
+
+	streamOutput(r, &output)
+
+	assert.Equal(t, "first\n", output.String())
+	assert.Zero(t, r.rest.Len(), "the rest was read, so rsync isn't left blocked")
+}
+
+// A full buffer is cut at its first delimiter, not at maxLineChunk, which
+// would split one of the short lines in it.
+func TestScanLinesWithCR_DelimiterBeforeChunk(t *testing.T) {
+	adv, tok, err := scanLinesWithCR([]byte("short\n"+strings.Repeat("a", maxLineChunk)), false)
+	require.NoError(t, err)
+	assert.Equal(t, len("short\n"), adv)
+	assert.Equal(t, "short", string(tok))
+}
+
 func TestScanLinesWithCR_ChunksLongLine(t *testing.T) {
 	data := []byte(strings.Repeat("a", maxLineChunk+10))
 	adv, tok, err := scanLinesWithCR(data, false)
