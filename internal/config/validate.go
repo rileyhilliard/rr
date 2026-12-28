@@ -208,7 +208,22 @@ func ValidateGlobal(cfg *GlobalConfig) error {
 			"Use never, on-unreachable, always, or a boolean (true = always, false = never).")
 	}
 
-	return nil
+	return validatePruneIdleDays(cfg.Defaults.PruneIdleDays)
+}
+
+// maxPruneIdleDays keeps the limit well inside a time.Duration, which wraps
+// around at about 106,000 days. A wrapped limit would make every directory
+// look idle.
+const maxPruneIdleDays = 36500
+
+// validatePruneIdleDays checks defaults.prune_idle_days; nil means unset.
+func validatePruneIdleDays(days *int) error {
+	if days == nil || (*days >= 0 && *days <= maxPruneIdleDays) {
+		return nil
+	}
+	return errors.New(errors.ErrConfig,
+		fmt.Sprintf("defaults.prune_idle_days is %d, but it has to be between 0 and %d", *days, maxPruneIdleDays),
+		"Set it in ~/.rr/config.yaml to a number of days, or to 0 to keep idle directories forever.")
 }
 
 // ValidateResolved checks the combined global and project configuration.

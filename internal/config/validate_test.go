@@ -2,8 +2,11 @@ package config
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1050,4 +1053,60 @@ func TestResolveHosts_LocalHostWithoutProjectUsesCwd(t *testing.T) {
 	got, err := os.Getwd()
 	require.NoError(t, err)
 	assert.Equal(t, got, hosts["dev"].Dir)
+}
+
+func TestValidateGlobal_PruneIdleDays(t *testing.T) {
+	tests := []struct {
+		name    string
+		days    string
+		after   time.Duration
+		wantErr string
+	}{
+		{name: "not set", days: "", after: 14 * 24 * time.Hour},
+		{name: "off", days: "0", after: 0},
+		{name: "a number of days", days: "3", after: 3 * 24 * time.Hour},
+		{name: "negative", days: "-1", wantErr: "defaults.prune_idle_days is -1"},
+		// As a duration this would wrap around, possibly to a few hours.
+		{name: "too many to count in a duration", days: "999999", wantErr: "defaults.prune_idle_days is 999999"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			content := "version: 1\n"
+			if tt.days != "" {
+				content += "defaults:\n  prune_idle_days: " + tt.days + "\n"
+			}
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".rr"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(home, ".rr", "config.yaml"), []byte(content), 0o644))
+			global, err := LoadGlobal()
+			require.NoError(t, err)
+
+			err = ValidateGlobal(global)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.IsCode(err, errors.ErrConfig))
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.after, PruneIdleAfter(&ResolvedConfig{Global: global}))
+		})
+	}
+}
+
+// rr reads other projects' configs while it syncs this one. Load would apply
+// their worktree_isolation and move this run to another remote directory.
+func TestReadSyncConfig_DoesNotApplyTheConfig(t *testing.T) {
+	t.Cleanup(resetProjectCache)
+	path := filepath.Join(t.TempDir(), ConfigFileName)
+	require.NoError(t, os.WriteFile(path, []byte("version: 1\nsync:\n  worktree_isolation: false\n  prune_worktrees: false\n"), 0o644))
+
+	cfg, err := ReadSyncConfig(path)
+	require.NoError(t, err)
+	assert.False(t, cfg.PruneWorktreesEnabled())
+	assert.False(t, worktreeIsolationDisabled.Load())
+
+	_, err = ReadSyncConfig(filepath.Join(t.TempDir(), ConfigFileName))
+	assert.ErrorIs(t, err, fs.ErrNotExist)
 }

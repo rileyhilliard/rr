@@ -501,18 +501,31 @@ Examples:
 	},
 }
 
-// pruneCmd removes stale per-worktree remote directories
+// pruneCmd removes synced directories nothing needs any more from the hosts
 var pruneCmd = &cobra.Command{
 	Use:   "prune",
 	Args:  cobra.NoArgs,
-	Short: "Remove remote sync dirs for deleted worktrees",
-	Long: `Remove remote "<repo>@<worktree>" sync directories whose git worktree no
-longer exists locally.
+	Short: "Remove synced directories nothing needs from the hosts",
+	Long: `Remove synced directories nothing needs any more from the project's hosts.
 
-With worktree isolation (the default) every linked worktree syncs to its own
-remote directory, each carrying its own node_modules/.venv. Syncs prune
-these automatically (sync.prune_worktrees); run this to clean hosts that
-have not been synced to since a worktree was removed, or to preview.
+rr looks at the directories beside the project's own on each host and removes:
+
+  worktree_gone  "<repo>@<worktree>" directories of this project whose git
+                 worktree no longer exists
+  source_gone    directories synced from this machine more than an hour ago
+                 whose local directory no longer exists
+  idle           directories synced from this machine and not synced again for
+                 14 days (defaults.prune_idle_days in ~/.rr/config.yaml, 0 to
+                 keep them)
+
+The last two cover every project on this machine that syncs to the same parent
+directory, except projects with sync.prune_worktrees: false. Directories synced
+from other machines stay, and so does the current project's own.
+
+Every sync does this by itself for the host it uses, unless the project sets
+sync.prune_worktrees: false. Run this for hosts no sync has reached lately, for
+directories an older rr synced, or to preview with --dry-run. The space is
+freed in the background on the host, so it can take a while to show up.
 
 Examples:
   rr prune                 # every project host
@@ -637,7 +650,7 @@ func init() {
 
 	// prune command flags
 	pruneCmd.Flags().StringVar(&pruneHostFlag, "host", "", "target a single host (default: all project hosts)")
-	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "list stale directories without removing them")
+	pruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "list what would be removed, with the reason, and remove nothing")
 
 	// provision command flags
 	provisionCmd.Flags().StringVar(&provisionHostFlag, "host", "", "target specific host (default: all project hosts)")

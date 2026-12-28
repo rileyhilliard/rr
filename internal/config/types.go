@@ -70,9 +70,9 @@ type GlobalDefaults struct {
 	// enabled; set to false to pass paths through untouched.
 	RewritePaths *bool `yaml:"rewrite_paths,omitempty" mapstructure:"rewrite_paths"`
 
-	// PruneIdleDays is how many days a synced directory may sit unused on a
-	// host before a later sync from this machine removes it. Unset means
-	// DefaultPruneIdleDays; 0 keeps them forever.
+	// PruneIdleDays is how many days a synced directory may go without a sync
+	// before a later sync from this machine to the same host removes it. Unset
+	// means DefaultPruneIdleDays; 0 keeps them forever.
 	PruneIdleDays *int `yaml:"prune_idle_days,omitempty" mapstructure:"prune_idle_days"`
 }
 
@@ -210,16 +210,35 @@ type SyncConfig struct {
 	// set false to share the main checkout's remote directory.
 	WorktreeIsolation *bool `yaml:"worktree_isolation,omitempty" mapstructure:"worktree_isolation"`
 
-	// PruneWorktrees removes remote "<repo>@<worktree>" directories after a
-	// sync when the worktree no longer exists locally. Defaults to true; set
-	// false to keep every per-worktree remote copy until `rr prune` is run.
+	// PruneWorktrees lets a sync remove synced directories nothing needs any
+	// more from the host it just used: "<repo>@<worktree>" directories whose
+	// worktree is gone, and directories synced from this machine whose source
+	// is gone or that sat idle (see GlobalDefaults.PruneIdleDays). Defaults to
+	// true. With false, this project's syncs remove nothing, and its own
+	// directories stay until `rr prune` is run and their worktree is gone.
 	PruneWorktrees *bool `yaml:"prune_worktrees,omitempty" mapstructure:"prune_worktrees"`
 }
 
-// PruneWorktreesEnabled reports whether post-sync pruning of stale
-// per-worktree remote directories is on (the default).
+// PruneWorktreesEnabled reports whether syncs may remove remote directories
+// nothing needs any more (the default).
 func (c SyncConfig) PruneWorktreesEnabled() bool {
 	return c.PruneWorktrees == nil || *c.PruneWorktrees
+}
+
+// ReadSyncConfig reads the sync section of another project's config file, with
+// the defaults filled in. Unlike Load it changes nothing in this process: Load
+// applies the file's worktree_isolation, which decides what ${PROJECT} means
+// for the run that's going on. A missing file is an fs.ErrNotExist error.
+func ReadSyncConfig(path string) (SyncConfig, error) {
+	raw, err := readConfigFile(path)
+	if err != nil {
+		return SyncConfig{}, fmt.Errorf("couldn't read %s: %w", path, err)
+	}
+	cfg, err := parseConfig(raw, path)
+	if err != nil {
+		return SyncConfig{}, err
+	}
+	return cfg.Sync, nil
 }
 
 // LockConfig controls the distributed lock behavior to prevent concurrent executions.
