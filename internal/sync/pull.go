@@ -262,20 +262,65 @@ func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, h
 }
 
 // handlePullError wraps rsync exit errors with helpful messages for pull operations.
-// It adds two pull-specific cases and leaves the exit-code table to handleRsyncError.
+// It shares the exit-code table with handleRsyncError, but a pull has no
+// progress output to point at, so the error carries the tail of rsync's own
+// stderr, and the suggestions for exit codes 3, 11 and 23 name the pull's
+// sides: the remote paths are the source and the local disk is the destination.
 func handlePullError(err error, hostName string, stderrOutput string) error {
-	if _, ok := err.(*exec.ExitError); !ok {
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok {
 		return errors.WrapWithCode(err, errors.ErrSync,
 			"rsync pull failed",
 			"Try running rsync manually to diagnose")
 	}
 
-	// A version error wins over a missing-file message, as in handleRsyncError.
-	if !isRsyncVersionError(stderrOutput) && strings.Contains(stderrOutput, "No such file or directory") {
+	if isRsyncVersionError(stderrOutput) {
+		return handleRsyncError(err, hostName, stderrOutput)
+	}
+
+	if strings.Contains(stderrOutput, "No such file or directory") {
 		return errors.New(errors.ErrSync,
 			"Remote file or pattern not found",
 			"Check that the file exists on the remote host.")
 	}
 
-	return handleRsyncError(err, hostName, stderrOutput)
+	exitCode := exitErr.ExitCode()
+	msg, suggestion, known := rsyncExitDescription(exitCode, hostName)
+	tail := lastLines(stderrOutput, pullErrorTailLines)
+
+	switch {
+	case exitCode == 3:
+		suggestion = "Check that the remote paths exist and are readable"
+	case exitCode == 11:
+		suggestion = "Check disk space and file permissions on the local destination"
+	case exitCode == 23:
+		suggestion = "Some files may not exist or may be unreadable on the remote host"
+	case !known && tail != "":
+		suggestion = "See the rsync error above for details"
+	case !known:
+		suggestion = "Run rsync manually to see the error details"
+	}
+
+	cause := err
+	if tail != "" {
+		cause = fmt.Errorf("%w\n  %s", err, strings.ReplaceAll(tail, "\n", "\n  "))
+	}
+	return errors.WrapWithCode(cause, errors.ErrSync, msg, suggestion)
+}
+
+// pullErrorTailLines caps how much of rsync's stderr goes into a pull error.
+const pullErrorTailLines = 5
+
+// lastLines returns the last n non-blank lines of s, trimmed, joined by newlines.
+func lastLines(s string, n int) string {
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }

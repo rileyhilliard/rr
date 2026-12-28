@@ -491,6 +491,83 @@ func TestHandlePullError_Code24AndPullOnlyCases(t *testing.T) {
 	})
 }
 
+func TestHandlePullError_SuggestionsAndStderr(t *testing.T) {
+	longStderr := "line1\nline2\nline3\nline4\nline5\nline6\nrsync: send_files failed to open \"/srv/secret\": Permission denied (13)\n"
+
+	tests := []struct {
+		name           string
+		exitCode       int
+		stderr         string
+		wantSuggestion string
+		wantInError    []string
+		wantNotInError []string
+	}{
+		{
+			name:           "code 3 names the remote path",
+			exitCode:       3,
+			wantSuggestion: "Check that the remote paths exist and are readable",
+		},
+		{
+			name:           "code 11 names local disk",
+			exitCode:       11,
+			wantSuggestion: "Check disk space and file permissions on the local destination",
+		},
+		{
+			name:           "code 23 says files may be missing or unreadable on the remote",
+			exitCode:       23,
+			stderr:         "rsync: send_files failed to open \"/srv/secret\": Permission denied (13)\n",
+			wantSuggestion: "Some files may not exist or may be unreadable on the remote host",
+			wantInError:    []string{"Permission denied (13)"},
+		},
+		{
+			name:           "unknown code with stderr points at the included error",
+			exitCode:       99,
+			stderr:         "rsync: something odd happened\n",
+			wantSuggestion: "See the rsync error above for details",
+			wantInError:    []string{"something odd happened"},
+		},
+		{
+			name:           "unknown code without stderr does not point at missing output",
+			exitCode:       99,
+			wantSuggestion: "Run rsync manually to see the error details",
+		},
+		{
+			name:           "stderr is trimmed to its last lines",
+			exitCode:       23,
+			stderr:         longStderr,
+			wantSuggestion: "Some files may not exist or may be unreadable on the remote host",
+			wantInError:    []string{"line3", "line6", "Permission denied (13)"},
+			wantNotInError: []string{"line1", "line2"},
+		},
+		{
+			name:           "shared codes keep the shared suggestion",
+			exitCode:       12,
+			wantSuggestion: "This may indicate a corrupted transfer, try again",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := exec.Command("sh", "-c", "exit "+strconv.Itoa(tt.exitCode)).Run()
+			require.Error(t, err)
+
+			result := handlePullError(err, "testhost", tt.stderr)
+			var rrErr *rrerrors.Error
+			require.ErrorAs(t, result, &rrErr)
+			assert.Equal(t, tt.wantSuggestion, rrErr.Suggestion)
+			for _, want := range tt.wantInError {
+				assert.Contains(t, result.Error(), want)
+			}
+			for _, notWant := range tt.wantNotInError {
+				assert.NotContains(t, result.Error(), notWant)
+			}
+
+			var exitErr *exec.ExitError
+			assert.ErrorAs(t, result, &exitErr, "the exit status stays in the error chain")
+		})
+	}
+}
+
 func TestPull_FindsRsync(t *testing.T) {
 	// Skip if rsync is not installed on this system
 	if _, err := exec.LookPath("rsync"); err != nil {

@@ -56,18 +56,4 @@
 //	pd.RenderProgress("Connecting")       // Shows spinner
 //	pd.RenderSuccess("Connected", 0.3*s)  // Shows checkmark with timing
 //	pd.Divider()                          // Draws separator line
-//
-// # Progress Bars
-//
-// Progress bars use block characters with color thresholds:
-//
-//	ui.RenderProgressBar(67.5, 20)  // [████████████░░░░░░░░]  68%
-//
-// Colors change based on percentage: green (0-60%), yellow (60-80%), red (80-100%).
-//
-// # Bubble Tea Components
-//
-// For interactive TUI applications, use BubblesSpinner which wraps the
-// Bubble Tea spinner component for use in full-screen applications like
-// the monitor dashboard.
 package ui

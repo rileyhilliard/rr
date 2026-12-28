@@ -1448,6 +1448,37 @@ func TestDoctorSummary_WarningsOnly(t *testing.T) {
 	assert.NotContains(t, out, ui.SymbolFail)
 }
 
+func TestDoctorSummary_FixableHint(t *testing.T) {
+	oldFix := doctorFix
+	doctorFix = false
+	t.Cleanup(func() { doctorFix = oldFix })
+
+	checks := []doctor.Check{&mockCheck{name: "check1", category: "CONFIG"}}
+	results := []doctor.CheckResult{
+		{Status: doctor.StatusFail, Message: "Config missing", Fixable: true},
+	}
+
+	out, err := runDoctorOutput(t, "pretty", checks, results)
+	requireDoctorExit(t, err, 1)
+	assert.Contains(t, out, "Run with --fix to attempt automatic fixes")
+}
+
+func TestDoctorSummary_NoFixableHint_WhenFixEnabled(t *testing.T) {
+	oldFix := doctorFix
+	doctorFix = true
+	t.Cleanup(func() { doctorFix = oldFix })
+
+	checks := []doctor.Check{&mockCheck{name: "check1", category: "CONFIG"}}
+	results := []doctor.CheckResult{
+		{Status: doctor.StatusFail, Message: "Config missing", Fixable: true},
+	}
+
+	out, err := runDoctorOutput(t, "pretty", checks, results)
+	requireDoctorExit(t, err, 1)
+	assert.NotContains(t, out, "Run with")
+	assert.NotContains(t, out, "--fix")
+}
+
 func TestDoctorSummary_FailureUsesFailSymbol(t *testing.T) {
 	checks := []doctor.Check{
 		&mockCheck{name: "check1", category: "CONFIG"},
