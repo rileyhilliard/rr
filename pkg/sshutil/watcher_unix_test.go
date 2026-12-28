@@ -253,9 +253,16 @@ func hostShells(t *testing.T) [][]string {
 	t.Helper()
 	var shells [][]string
 	for _, shell := range [][]string{{"sh"}, {"bash", "--posix"}, {"dash"}, {"zsh", "--emulate", "sh"}, {"busybox", "sh"}} {
-		if path, err := exec.LookPath(shell[0]); err == nil {
-			shells = append(shells, append([]string{path}, shell[1:]...))
+		path, err := exec.LookPath(shell[0])
+		if err != nil {
+			continue
 		}
+		// Ubuntu's busybox has no etime, which makes it a host without a
+		// working ps, and it ignores stubs for the commands it has built in.
+		if shell[0] == "busybox" && exec.Command(path, "ps", "-o", "etime").Run() != nil {
+			continue
+		}
+		shells = append(shells, append([]string{path}, shell[1:]...))
 	}
 	require.NotEmpty(t, shells)
 	return shells

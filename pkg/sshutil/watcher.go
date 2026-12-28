@@ -32,8 +32,8 @@ var watchLog = logger.NewEnvLogger("[ssh]")
 // line each and have no single quote, backslash or exclamation mark.
 var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript), oneLine(watchedTargets))
 
-// watchScript takes watchedTargets as $1. When ps or awk doesn't work, it's
-// left with each shell and the group it leads, if the SSH server made it a
+// watchScript takes watchedTargets as $1. When ps or awk doesn't work (some
+// builds of busybox have no etime), it's left with each shell and the group it leads, if the SSH server made it a
 // leader: OpenSSH does, Dropbear doesn't.
 const watchScript = `
 exec >/dev/null 2>&1;
