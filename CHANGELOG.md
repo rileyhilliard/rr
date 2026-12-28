@@ -52,6 +52,7 @@ Sync:
 - A `.gitignore` pattern such as `docs/build/` also kept `pkg/docs/build/` from being synced. Patterns with a slash are now tied to the `.gitignore`'s directory, as in git. (#302)
 - A very long line of rsync output could stall a sync that held the lock. (#314)
 - Cleanup removed the live worktree directories of a second clone of the same repository.
+- A recreated container never cleaned up the worktree directories it had synced, because most slim images have no machine ID and the hostname changes. rr now keeps an ID in the clone for that case. (#287)
 
 SSH:
 

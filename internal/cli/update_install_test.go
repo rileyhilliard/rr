@@ -29,6 +29,9 @@ const (
 	// holdStdinEnv makes TestUpdateHoldStdin block, so a copy of the test
 	// binary can stand in for a running rr.
 	holdStdinEnv = "RR_TEST_UPDATE_HOLD_STDIN"
+
+	// holdStdinReady is what TestUpdateHoldStdin prints once it runs.
+	holdStdinReady = "ready"
 )
 
 // fakeRelease serves a release's files over HTTP and records the names that
@@ -256,15 +259,21 @@ func TestUpdateReplacesRunningBinary(t *testing.T) {
 	binaryPath := filepath.Join(t.TempDir(), "rr")
 	require.NoError(t, os.WriteFile(binaryPath, program, 0o755)) // #nosec G306 -- test binary must be executable
 
-	running := exec.Command(binaryPath, "-test.run=^TestUpdateHoldStdin$")
+	running := exec.CommandContext(t.Context(), binaryPath, "-test.run=^TestUpdateHoldStdin$")
 	running.Env = append(os.Environ(), holdStdinEnv+"=1")
 	stdin, err := running.StdinPipe()
 	require.NoError(t, err)
+	stdout, err := running.StdoutPipe()
+	require.NoError(t, err)
 	require.NoError(t, running.Start())
 	t.Cleanup(func() {
-		assert.NoError(t, stdin.Close())
-		assert.NoError(t, running.Wait())
+		_ = stdin.Close()
+		_ = running.Wait() // t.Context has ended, so this may report the kill
 	})
+	// macOS can hang a program for good when its file is replaced before it
+	// has loaded, so wait until this one runs.
+	_, err = io.ReadFull(stdout, make([]byte, len(holdStdinReady)))
+	require.NoError(t, err)
 
 	require.NoError(t, forceUpdate(t, verifiedRelease(t, "rr"), binaryPath))
 
@@ -277,6 +286,7 @@ func TestUpdateHoldStdin(t *testing.T) {
 	if os.Getenv(holdStdinEnv) == "" {
 		return
 	}
+	fmt.Print(holdStdinReady)
 	_, err := io.Copy(io.Discard, os.Stdin)
 	require.NoError(t, err)
 }

@@ -566,6 +566,12 @@ defaults:
 
 `prune_worktrees: false` in `.rr.yaml` turns cleanup off after this project's syncs and keeps other projects' syncs away from its directories.
 
+Files that exist only in a removed directory are lost, including `preserve`d ones.
+
+rr tells machines apart by the hardware UUID on macOS and `/etc/machine-id` on Linux. Most slim container images have no `/etc/machine-id`, and their hostname usually changes when the container is recreated. There, rr keeps a random ID in the clone (`.git/rr-clone-id`, shared by its worktrees) and goes by that for `worktree_gone`. It never removes `source_gone` or `idle` directories from such a container. Keep the clone on a persistent volume. Don't build `.git/rr-clone-id` into an image or copy it to another clone: clones with the same ID prune each other's directories.
+
+Without either ID, `worktree_gone` goes by the hostname. That covers directories last synced by an rr version without clone IDs, from an earlier clone of the project, or from a clone where rr can't read or write that file. If the hostname has changed since, rr leaves them, so remove them by hand.
+
 `rr prune` does the same on every host of the project. Use it for hosts you haven't synced to in a while, and once after upgrading from rr 0.30 or older: syncs leave directories from before the upgrade alone, because their markers don't say whether the project allows cleanup.
 
 ```bash

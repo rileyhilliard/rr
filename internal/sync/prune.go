@@ -94,7 +94,7 @@ func Prune(conn *host.Connection, localDir string, opts PruneOptions) ([]PrunedD
 		currentDir:    currentDir,
 		project:       config.ProjectBaseName(),
 		liveWorktrees: liveWorktrees,
-		self:          localMachine(),
+		self:          localMachine(localDir),
 		now:           time.Now(),
 		idleAfter:     opts.IdleAfter,
 		requested:     opts.Requested,
