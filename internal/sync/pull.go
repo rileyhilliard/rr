@@ -101,7 +101,8 @@ func Pull(ctx context.Context, conn *host.Connection, opts PullOptions, progress
 
 		if err := runRsyncPullContext(ctx, rsyncPath, args, conn.Name, progress); err != nil {
 			if ctx.Err() != nil {
-				return pullInterruptedError(ctx.Err(), conn.Name)
+				return pullInterruptedError(ctx.Err(), conn.Name,
+					fmt.Sprintf("Fetch them with: rr pull --host %s <pattern>", conn.Name))
 			}
 			return err
 		}
@@ -110,12 +111,13 @@ func Pull(ctx context.Context, conn *host.Connection, opts PullOptions, progress
 	return nil
 }
 
-// pullInterruptedError reports a pull from hostName stopped by its context.
-// cause is the context's error.
-func pullInterruptedError(cause error, hostName string) error {
+// pullInterruptedError reports a pull from source (a host, or a directory for
+// PullInPlace) stopped by its context. cause is the context's error, and
+// recovery says how to get the files that weren't copied.
+func pullInterruptedError(cause error, source, recovery string) error {
 	return errors.WrapWithCode(cause, errors.ErrInterrupted,
-		fmt.Sprintf("The pull from '%s' was interrupted", hostName),
-		"Some files may be missing or out of date here. Fetch them with: rr pull --host "+hostName+" <pattern>")
+		fmt.Sprintf("The pull from '%s' was interrupted", source),
+		"Some files may be missing or out of date at the destination. "+recovery)
 }
 
 // groupByDest groups pull items by their destination directory.
@@ -200,11 +202,6 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 	args = append(args, localDest)
 
 	return args, nil
-}
-
-// runRsyncPull is runRsyncPullContext for PullInPlace, which has no context.
-func runRsyncPull(rsyncPath string, args []string, hostName string, progress io.Writer) error {
-	return runRsyncPullContext(context.Background(), rsyncPath, args, hostName, progress)
 }
 
 // runRsyncPullContext executes rsync with the given arguments and handles

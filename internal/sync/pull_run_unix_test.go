@@ -67,23 +67,35 @@ func TestPull_FetchesChangeWithSameSizeAndMtime(t *testing.T) {
 	putOnPath(t, "ssh", `while [ "${1#-}" != "$1" ]; do shift 2; done
 shift
 exec sh -c "$*"`)
-	remote, local := t.TempDir(), t.TempDir()
-	mtime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	for dir, content := range map[string]string{remote: "new\n", local: "old\n"} {
-		path := filepath.Join(dir, "report.txt")
-		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
-		require.NoError(t, os.Chtimes(path, mtime, mtime))
+	pulls := map[string]func(srcDir string, opts PullOptions) error{
+		"from a remote": func(srcDir string, opts PullOptions) error {
+			return Pull(context.Background(), pullConn(srcDir), opts, nil)
+		},
+		"in place": func(srcDir string, opts PullOptions) error {
+			_, err := PullInPlace(context.Background(), srcDir, opts, nil)
+			return err
+		},
 	}
+	for name, pull := range pulls {
+		t.Run(name, func(t *testing.T) {
+			src, dest := t.TempDir(), t.TempDir()
+			mtime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+			for dir, content := range map[string]string{src: "new\n", dest: "old\n"} {
+				path := filepath.Join(dir, "report.txt")
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+				require.NoError(t, os.Chtimes(path, mtime, mtime))
+			}
 
-	err := Pull(context.Background(), pullConn(remote), PullOptions{
-		Patterns:    []config.PullItem{{Src: "report.txt"}},
-		DefaultDest: local,
-	}, nil)
+			require.NoError(t, pull(src, PullOptions{
+				Patterns:    []config.PullItem{{Src: "report.txt"}},
+				DefaultDest: dest,
+			}))
 
-	require.NoError(t, err)
-	got, err := os.ReadFile(filepath.Join(local, "report.txt"))
-	require.NoError(t, err)
-	assert.Equal(t, "new\n", string(got))
+			got, err := os.ReadFile(filepath.Join(dest, "report.txt"))
+			require.NoError(t, err)
+			assert.Equal(t, "new\n", string(got))
+		})
+	}
 }
 
 // Cancelling a pull stops an rsync that hangs, including one that ignores the

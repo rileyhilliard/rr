@@ -21,6 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -31,8 +34,7 @@ import (
 type pullTestHost struct {
 	lockDir    string
 	eventsFile string // the run's stderr
-	pidFile    string // the scripted rsync's pid, while it runs
-	signalFile string // the signals it got
+	scriptedRsync
 
 	mu            sync.Mutex
 	locked        bool
@@ -40,31 +42,41 @@ type pullTestHost struct {
 	timesReleased int
 }
 
+// scriptedRsync is where a shell script standing in for rsync leaves its pid,
+// while it runs, and the signals it got.
+type scriptedRsync struct{ pidFile, signalFile string }
+
+// scriptRsync puts a shell script that runs body first on PATH as rsync. The
+// body can use $PID_FILE and $SIGNAL_FILE.
+func scriptRsync(t *testing.T, body string) scriptedRsync {
+	t.Helper()
+	dir := t.TempDir()
+	r := scriptedRsync{pidFile: filepath.Join(dir, "pid"), signalFile: filepath.Join(dir, "signals")}
+	bin := filepath.Join(dir, "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o755))
+	script := fmt.Sprintf("#!/bin/sh\nPID_FILE='%s'\nSIGNAL_FILE='%s'\n%s\n", r.pidFile, r.signalFile, body)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Cleanup(func() {
+		if pid := writtenPid(r.pidFile); pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return r
+}
+
 // startPullTestHost moves the test into a project whose only host is a
-// pullTestHost, with rsync replaced by a shell script that runs rsyncBody.
-// The body can use $PID_FILE and $SIGNAL_FILE.
+// pullTestHost, with rsync scripted to run rsyncBody.
 func startPullTestHost(t *testing.T, rsyncBody string) *pullTestHost {
 	t.Helper()
 	withStructuredOutput(t)
 	scratch := t.TempDir()
 	lockBase := filepath.Join(scratch, "locks")
 	h := &pullTestHost{
-		lockDir:    filepath.Join(lockBase, "rr.lock"),
-		eventsFile: filepath.Join(scratch, "events"),
-		pidFile:    filepath.Join(scratch, "rsync.pid"),
-		signalFile: filepath.Join(scratch, "rsync.signals"),
+		lockDir:       filepath.Join(lockBase, "rr.lock"),
+		eventsFile:    filepath.Join(scratch, "events"),
+		scriptedRsync: scriptRsync(t, rsyncBody),
 	}
-
-	bin := filepath.Join(scratch, "bin")
-	require.NoError(t, os.MkdirAll(bin, 0o755))
-	script := fmt.Sprintf("#!/bin/sh\nPID_FILE='%s'\nSIGNAL_FILE='%s'\n%s\n", h.pidFile, h.signalFile, rsyncBody)
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte(script), 0o755))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Cleanup(func() {
-		if pid := writtenPid(h.pidFile); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
 
 	remoteDir := filepath.Join(scratch, "remote")
 	require.NoError(t, os.MkdirAll(remoteDir, 0o755))
@@ -320,6 +332,37 @@ func TestPull_InterruptStopsPullAndFreesHost(t *testing.T) {
 			assert.False(t, hasResult(all), "an interrupted run has no result")
 		})
 	}
+}
+
+// A run on the local host copies its files with a local rsync, under this
+// machine's lock. SIGTERM reaches only rr, so rr has to stop the copy.
+func TestPull_InterruptStopsLocalHostCopy(t *testing.T) {
+	withStructuredOutput(t)
+	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+	t.Chdir(projectDir)
+	rsync := scriptRsync(t, stalledRsync)
+	signalSelfOnceWritten(t, rsync.pidFile, syscall.SIGTERM)
+
+	start := time.Now()
+	code, stderr, err := runQuietly(t, RunOptions{
+		Command:  "echo hi > report.txt",
+		Pull:     []string{"report.txt"},
+		PullDest: t.TempDir(),
+	})
+
+	require.NoError(t, err, stderr)
+	assert.Equal(t, 130, code, stderr)
+	assert.Less(t, time.Since(start), 15*time.Second, "the copy was stopped, not waited out")
+	assert.Equal(t, []string{"int"}, signalLines(t, rsync.signalFile), "rsync was asked to stop")
+	assert.NoFileExists(t, rsync.pidFile, "rsync is gone")
+	assert.False(t, lock.IsLocked(host.NewLocalHostConnection("dev", config.Host{Local: true}), lockCfg), "the host is free")
+
+	events := parseEvents(t, stderr)
+	failed := eventsWith(events, "pull", "failed")
+	require.Len(t, failed, 1)
+	assert.Contains(t, failed[0].Error, "The pull from '"+projectDir+"' was interrupted")
+	assert.NotContains(t, failed[0].Error, "rr pull", "rr pull can't fetch from a local host")
+	assert.False(t, hasResult(events), "an interrupted run has no result")
 }
 
 // signalSelfOnceWritten sends sig to this process, as the terminal or a

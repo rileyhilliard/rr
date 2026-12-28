@@ -1042,11 +1042,10 @@ func (w *WorkflowContext) pullThenRelease(pullItems []config.PullItem, dest stri
 }
 
 // inPlacePull returns a pullFunc that copies from srcDir on this machine,
-// for a command that ran in place there. A cancelled context doesn't stop
-// the copy: PullInPlace takes none.
+// for a command that ran in place there.
 func inPlacePull(srcDir string) pullFunc {
-	return func(_ context.Context, _ *host.Connection, opts rrsync.PullOptions, progress io.Writer) error {
-		_, err := rrsync.PullInPlace(srcDir, opts, progress)
+	return func(ctx context.Context, _ *host.Connection, opts rrsync.PullOptions, progress io.Writer) error {
+		_, err := rrsync.PullInPlace(ctx, srcDir, opts, progress)
 		return err
 	}
 }
