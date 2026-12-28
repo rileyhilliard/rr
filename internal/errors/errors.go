@@ -11,7 +11,7 @@ const (
 	ErrConfig = "CONFIG"
 	ErrSSH    = "SSH"
 	ErrSync   = "SYNC"
-	ErrLock   = "LOCK"
+	ErrLock   = "LOCK" // another run holds the lock, and the wait for it ran out (see ErrLockFailed)
 	ErrExec   = "EXEC"
 
 	// ErrConfigNotFound means no config file exists where one was expected
@@ -21,6 +21,11 @@ const (
 	ErrHostNotFound = "HOST_NOT_FOUND"
 	// ErrDependency means a required tool is missing locally or on the remote.
 	ErrDependency = "DEPENDENCY"
+	// ErrLockFailed means the host couldn't create, write or remove the lock,
+	// as when lock.dir isn't writable. Waiting doesn't help, unlike with
+	// ErrLock. A lock command that never ran, because the connection dropped,
+	// is ErrSSH.
+	ErrLockFailed = "LOCK_FAILED"
 	// ErrInterrupted means the user stopped rr (Ctrl+C, SIGTERM) while it
 	// waited for a lock or pulled files.
 	ErrInterrupted = "INTERRUPTED"

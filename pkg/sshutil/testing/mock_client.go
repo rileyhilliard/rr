@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -166,18 +167,17 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 	cmd = strings.TrimSuffix(cmd, " 2>&1")
 	cmd = strings.TrimSpace(cmd)
 
+	// Handle the two commands that take rr's lock
+	if match := lockMkdirPattern.FindStringSubmatch(cmd); match != nil {
+		return m.handleLockMkdir(match[1], match[2], match[3])
+	}
+	if match := lockClaimPattern.FindStringSubmatch(cmd); match != nil {
+		return m.handleLockClaim(match[1], match[2], match[3])
+	}
+
 	// Handle mkdir
 	if strings.HasPrefix(cmd, "mkdir ") {
 		return m.handleMkdir(cmd)
-	}
-
-	// Handle an exclusive write (set -C makes the shell refuse an existing file)
-	if rest, ok := strings.CutPrefix(cmd, "set -C; "); ok && strings.HasPrefix(rest, "cat >") {
-		target, _, _ := strings.Cut(strings.TrimPrefix(rest, "cat >"), "<<")
-		if path := extractPath(strings.TrimSpace(target)); m.fs.IsFile(path) {
-			return nil, []byte(path + ": cannot overwrite existing file"), 1, nil
-		}
-		return m.handleCatWrite(rest)
 	}
 
 	// Handle cat with heredoc (write)
@@ -217,6 +217,39 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 
 	// Unknown command - return success by default
 	return nil, nil, 0, nil
+}
+
+// lockMkdirPattern matches the command that creates the lock directory:
+// mkdir "dir" || { [ -d "dir" ] && exit <held>; exit <failed>; }
+var lockMkdirPattern = regexp.MustCompile(`^(mkdir "[^"]+") \|\| \{ \[ -d "[^"]+" \] && exit (\d+); exit (\d+); \}$`)
+
+// lockClaimPattern matches the command that writes the lock's info file,
+// unless there is one: f="file"; set -C; ... exit <held>; ... printf '%s\n' '<json>' > "$f" ...
+var lockClaimPattern = regexp.MustCompile(`(?s)^f="([^"]+)"; set -C; .*? && exit (\d+); .* printf '%s\\n' '(.*)' > "\$f"`)
+
+// handleLockMkdir runs mkdir, and on failure exits with held when the
+// directory is there and failed when it isn't.
+func (m *MockClient) handleLockMkdir(mkdir, held, failed string) (stdout, stderr []byte, exitCode int, err error) {
+	stdout, stderr, exitCode, err = m.handleMkdir(mkdir)
+	if err != nil || exitCode == 0 {
+		return stdout, stderr, exitCode, err
+	}
+	code := failed
+	if m.fs.IsDir(extractPath(strings.TrimPrefix(mkdir, "mkdir "))) {
+		code = held
+	}
+	exitCode, err = strconv.Atoi(code)
+	return stdout, stderr, exitCode, err
+}
+
+// handleLockClaim writes content to path, or exits with held when the file
+// is already there.
+func (m *MockClient) handleLockClaim(path, held, content string) (stdout, stderr []byte, exitCode int, err error) {
+	if m.fs.IsFile(path) {
+		exitCode, err = strconv.Atoi(held)
+		return nil, []byte(path + ": cannot overwrite existing file"), exitCode, err
+	}
+	return nil, nil, 0, m.fs.WriteFile(path, []byte(content))
 }
 
 // handleMkdir processes: mkdir [-p] "path" or mkdir [-p] path
