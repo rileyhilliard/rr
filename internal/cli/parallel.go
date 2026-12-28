@@ -167,7 +167,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 130, nil
 	}
 
-	return renderParallelResult(result, logWriter, opts.TaskName, target.reason, sharded), nil
+	return renderParallelResult(result, resolved.ProjectRoot, logWriter, opts.TaskName, target.reason, sharded), nil
 }
 
 // estimateDurations sets how long each subtask should take, from the project's
@@ -309,7 +309,7 @@ func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) erro
 // localReason is the target's reason when it was local (see execTarget),
 // recorded as details.local_reason; empty for a remote target. repeated is for
 // the runs of --repeat and for shards.
-func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, taskName, localReason string, repeated bool) int {
+func renderParallelResult(result *parallel.Result, projectRoot string, logWriter *logs.LogWriter, taskName, localReason string, repeated bool) int {
 	if logWriter != nil {
 		writeTaskLogs(logWriter, result, taskName)
 	}
@@ -319,7 +319,7 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 		logDir = logWriter.Dir()
 	}
 
-	outcomes := parseTaskOutcomes(result)
+	outcomes := parseTaskOutcomes(result, projectRoot)
 	noTests := tasksWithoutTests(result, outcomes)
 
 	if PrettyMode() {
@@ -392,11 +392,11 @@ const maxFailureMessageLen = 500
 // parseTaskOutcomes parses each subtask's output once (see
 // formatters.ParseRunOutcome). The result is index-aligned with
 // result.TaskResults.
-func parseTaskOutcomes(result *parallel.Result) []formatters.Outcome {
+func parseTaskOutcomes(result *parallel.Result, projectRoot string) []formatters.Outcome {
 	outcomes := make([]formatters.Outcome, len(result.TaskResults))
 	for i := range result.TaskResults {
 		tr := &result.TaskResults[i]
-		outcomes[i] = formatters.ParseRunOutcome(tr.Command, tr.Output)
+		outcomes[i] = formatters.ParseRunOutcome(tr.Command, projectRoot, tr.Output)
 	}
 	return outcomes
 }

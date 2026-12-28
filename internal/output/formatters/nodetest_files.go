@@ -1,7 +1,9 @@
 package formatters
 
 import (
+	"io/fs"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -18,6 +20,8 @@ type nodeFiles struct {
 	given []*regexp.Regexp
 	// literal holds the same arguments as they were written.
 	literal map[string]bool
+	// projectDir is the local copy of the project, or "".
+	projectDir string
 }
 
 const nodeFileExtension = `\.[cm]?[jt]sx?`
@@ -97,16 +101,50 @@ func (n *nodeFiles) include(name string) bool {
 	if n.literal[name] {
 		return true
 	}
-	// "loads config.test.js" is a test's title, "test/my cart.test.js" a file.
-	if first, _, _ := strings.Cut(name, "/"); strings.ContainsAny(first, " \t") {
+	if !n.matches(name) {
 		return false
 	}
+	// "loads cart.test.js" is more likely a test's title than a file.
+	// "test/my cart.test.js" isn't.
+	if first, _, _ := strings.Cut(name, "/"); strings.ContainsAny(first, " \t") {
+		return n.inProject(name)
+	}
+	return true
+}
+
+// matches reports whether node would run a file with this name.
+func (n *nodeFiles) matches(name string) bool {
 	for _, given := range n.given {
 		if given.MatchString(name) {
 			return true
 		}
 	}
 	return nodeDefaultFilePattern.MatchString(name)
+}
+
+// inProject reports whether the project has a file with this name, in any
+// directory: the command may have changed to one.
+func (n *nodeFiles) inProject(name string) bool {
+	if n.projectDir == "" {
+		return false
+	}
+	found := false
+	// A directory that can't be read is passed over.
+	_ = filepath.WalkDir(n.projectDir, func(file string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return nil //nolint:nilerr // see above
+		case entry.IsDir():
+			if entry.Name() == "node_modules" || entry.Name() == ".git" {
+				return fs.SkipDir
+			}
+		case strings.HasSuffix(filepath.ToSlash(file), "/"+name):
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 // count returns how many of the names are files.

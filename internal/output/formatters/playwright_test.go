@@ -63,7 +63,7 @@ func TestPlaywright_Reporters(t *testing.T) {
 			assert.Equal(t, Outcome{
 				Summary:  &TestSummary{Passed: 2, Failed: 3, Skipped: 3},
 				Failures: tt.failures,
-			}, ParseRunOutcome("bunx playwright test", readFixture(t, tt.fixture)))
+			}, ParseRunOutcome("bunx playwright test", "", readFixture(t, tt.fixture)))
 		})
 	}
 }
@@ -215,7 +215,7 @@ func TestPlaywright_Outcome(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, ParseRunOutcome("npx playwright test", []byte(tt.log)))
+			assert.Equal(t, tt.want, ParseRunOutcome("npx playwright test", "", []byte(tt.log)))
 		})
 	}
 }

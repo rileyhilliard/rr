@@ -69,7 +69,7 @@ func attachRunOutcome(wf *WorkflowContext, command, logPath string, exitCode int
 		return formatters.Outcome{}
 	}
 
-	outcome := formatters.ParseRunOutcome(command, data)
+	outcome := formatters.ParseRunOutcome(command, wf.WorkDir, data)
 	for k, v := range outcomeDetails(outcome, exitCode) {
 		wf.AddResultDetail(k, v)
 	}

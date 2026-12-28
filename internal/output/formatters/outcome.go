@@ -113,7 +113,8 @@ func describeRun(provider output.TestSummaryProvider, exitCode int) string {
 // ParseRunOutcome detects the test framework from the command and its
 // output (the run log) and extracts counts, failures, and the no-tests
 // signal in one pass. Returns a zero Outcome when no framework matches.
-func ParseRunOutcome(command string, log []byte) Outcome {
+// projectDir is the local copy of the project, or "" when there is none.
+func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 	var o Outcome
 	// Runners color their output when the remote gives them a TTY; the
 	// patterns match plain text.
@@ -128,7 +129,7 @@ func ParseRunOutcome(command string, log []byte) Outcome {
 	}
 
 	if aware, ok := formatter.(commandAwareFormatter); ok {
-		aware.ReadCommand(command)
+		aware.ReadCommand(command, projectDir)
 	}
 	for _, line := range strings.Split(string(log), "\n") {
 		formatter.ProcessLine(line)

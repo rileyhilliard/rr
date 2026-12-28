@@ -111,7 +111,7 @@ func TestParseRunOutcome(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := ParseRunOutcome(tt.command, []byte(tt.log))
+			o := ParseRunOutcome(tt.command, "", []byte(tt.log))
 			assert.Equal(t, tt.wantSummary, o.Summary)
 			assert.Len(t, o.Failures, tt.wantFailures)
 			assert.Equal(t, tt.wantNoTests, o.NoTests)
@@ -127,7 +127,7 @@ func TestParseRunOutcome_FailureDetail(t *testing.T) {
 	log := strings.Replace(pytestFailureLog, "E       ZeroDivisionError: division by zero",
 		"E       ZeroDivisionError: "+long, 1)
 
-	o := ParseRunOutcome("pytest tests/", []byte(log))
+	o := ParseRunOutcome("pytest tests/", "", []byte(log))
 	require.Len(t, o.Failures, 1)
 	f := o.Failures[0]
 	assert.Equal(t, "test_div", f.TestName)
@@ -159,7 +159,7 @@ FAILED tests/test_example.py::test_fail - AssertionError: assert 1 == 2
 ========================= 1 failed, 1 passed, 1 skipped in 0.03s ==========================
 `)
 
-	failures := ParseRunOutcome(command, output).Failures
+	failures := ParseRunOutcome(command, "", output).Failures
 
 	require.Len(t, failures, 1)
 	assert.Equal(t, "test_fail", failures[0].TestName)
@@ -181,7 +181,7 @@ exit status 1
 FAIL	example	0.005s
 `)
 
-	failures := ParseRunOutcome(command, output).Failures
+	failures := ParseRunOutcome(command, "", output).Failures
 
 	require.Len(t, failures, 1)
 	assert.Equal(t, "TestFail", failures[0].TestName)
@@ -192,7 +192,7 @@ func TestParseRunOutcome_UnknownFormat(t *testing.T) {
 	command := "some-random-command"
 	output := []byte("Some random output that doesn't match any known test format")
 
-	failures := ParseRunOutcome(command, output).Failures
+	failures := ParseRunOutcome(command, "", output).Failures
 
 	assert.Nil(t, failures)
 }
@@ -322,7 +322,7 @@ func TestParseRunOutcome_NoTests(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, []byte(tt.output)).NoTests)
+			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, "", []byte(tt.output)).NoTests)
 		})
 	}
 }
@@ -335,7 +335,7 @@ func TestParseRunOutcome_VitestDefaultReporter(t *testing.T) {
 	log, err := os.ReadFile("testdata/vitest-failures.txt")
 	require.NoError(t, err)
 
-	o := ParseRunOutcome("bun install --frozen-lockfile && bun run test", log)
+	o := ParseRunOutcome("bun install --frozen-lockfile && bun run test", "", log)
 
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Passed: 468, Failed: 1, Errors: 1}, *o.Summary)
@@ -365,7 +365,7 @@ func TestParseRunOutcome_VitestPassing(t *testing.T) {
 		"\x1b[2m Test Files \x1b[22m \x1b[1m\x1b[32m1 passed\x1b[39m\x1b[22m\x1b[90m (1)\x1b[39m\n" +
 		"\x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m2 passed\x1b[39m\x1b[22m\x1b[2m | \x1b[22m\x1b[33m1 skipped\x1b[39m\x1b[90m (3)\x1b[39m\n"
 
-	o := ParseRunOutcome("npm test", []byte(log))
+	o := ParseRunOutcome("npm test", "", []byte(log))
 
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Passed: 2, Skipped: 1}, *o.Summary)
@@ -379,7 +379,7 @@ func TestParseRunOutcome_VitestSummaryInsideFailures(t *testing.T) {
 	log, err := os.ReadFile("testdata/vitest-interleaved.txt")
 	require.NoError(t, err)
 
-	o := ParseRunOutcome("bun run test", log)
+	o := ParseRunOutcome("bun run test", "", log)
 
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Passed: 461, Failed: 6}, *o.Summary)
@@ -398,7 +398,7 @@ func TestParseRunOutcome_VitestFilterMatchedNothing(t *testing.T) {
 		" Test Files  1 skipped (1)\n" +
 		"      Tests  3 skipped (3)\n"
 
-	o := ParseRunOutcome(`bun run test -t "no such test"`, []byte(log))
+	o := ParseRunOutcome(`bun run test -t "no such test"`, "", []byte(log))
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Skipped: 3, NoTests: true}, *o.Summary)
 	assert.True(t, o.NoTests)
@@ -406,14 +406,14 @@ func TestParseRunOutcome_VitestFilterMatchedNothing(t *testing.T) {
 	// No name filter: a suite that skips everything on purpose
 	// (describe.skip, skipIf(!process.env.DB_URL), todo-only) ran what was asked.
 	log = " Test Files  1 skipped (1)\n      Tests  2 skipped | 1 todo (3)\n"
-	o = ParseRunOutcome("bun run test", []byte(log))
+	o = ParseRunOutcome("bun run test", "", []byte(log))
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Skipped: 3}, *o.Summary)
 	assert.False(t, o.NoTests)
 
 	// Some tests ran: skips alongside passes are ordinary.
 	log = " Test Files  1 passed (1)\n      Tests  1 passed | 2 skipped (3)\n"
-	o = ParseRunOutcome("bun run test", []byte(log))
+	o = ParseRunOutcome("bun run test", "", []byte(log))
 	assert.False(t, o.NoTests)
 }
 
@@ -429,7 +429,7 @@ func TestParseRunOutcome_VitestWorkspaceProjectLabel(t *testing.T) {
 		" Test Files  1 failed (1)\n" +
 		"      Tests  1 failed | 2 passed (3)\n"
 
-	o := ParseRunOutcome("bun run test", []byte(log))
+	o := ParseRunOutcome("bun run test", "", []byte(log))
 
 	require.Len(t, o.Failures, 1)
 	assert.Equal(t, "suite > fails", o.Failures[0].TestName)
@@ -450,7 +450,7 @@ func TestParseRunOutcome_VitestRepeatedRun(t *testing.T) {
 	second := " RERUN  tests/a.test.ts x1\n" +
 		" Test Files  1 passed (1)\n      Tests  2 passed | 2 skipped (4)\n"
 
-	o := ParseRunOutcome("bun run test", []byte(first+second))
+	o := ParseRunOutcome("bun run test", "", []byte(first+second))
 
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Passed: 2, Skipped: 2}, *o.Summary)
@@ -467,7 +467,7 @@ func TestParseRunOutcome_VitestFailedSuiteNoTests(t *testing.T) {
 		" Test Files  1 failed (1)\n" +
 		"      Tests  no tests\n"
 
-	o := ParseRunOutcome("bun run test", []byte(log))
+	o := ParseRunOutcome("bun run test", "", []byte(log))
 
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Errors: 1}, *o.Summary)
@@ -500,7 +500,7 @@ func TestParseRunOutcome_VitestSummaryBeforeLocation(t *testing.T) {
 		" \u276f tests/a.test.ts:4:13\n" +
 		"⎯⎯⎯⎯⎯⎯[1/1]⎯\n"
 
-	o := ParseRunOutcome("bun run test", []byte(log))
+	o := ParseRunOutcome("bun run test", "", []byte(log))
 
 	require.Len(t, o.Failures, 1)
 	assert.Equal(t, "AssertionError: expected 1 to be 2", o.Failures[0].Message)
@@ -523,7 +523,7 @@ func TestParseRunOutcome_VitestGroupedErrors(t *testing.T) {
 		" Test Files  1 failed (1)\n" +
 		"      Tests  2 failed (2)\n"
 
-	o := ParseRunOutcome("bun run test", []byte(log))
+	o := ParseRunOutcome("bun run test", "", []byte(log))
 
 	require.Len(t, o.Failures, 2)
 	for i, name := range []string{"s > one", "s > two"} {
@@ -546,7 +546,7 @@ func TestParseRunOutcome_VitestFailedDescribe(t *testing.T) {
 		" Test Files  1 failed (1)\n" +
 		"      Tests  2 passed (2)\n"
 
-	o := ParseRunOutcome("bun run test", []byte(log))
+	o := ParseRunOutcome("bun run test", "", []byte(log))
 
 	require.Len(t, o.Failures, 1)
 	assert.Equal(t, "db suite", o.Failures[0].TestName)
@@ -667,7 +667,7 @@ func TestParseRunOutcome_GoTestFailureLocation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := ParseRunOutcome("go test ./...", []byte(tt.log))
+			o := ParseRunOutcome("go test ./...", "", []byte(tt.log))
 			assert.Equal(t, tt.want, o.Failures)
 		})
 	}
@@ -702,10 +702,10 @@ func TestParseRunOutcome_PTYLineEndings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			want := ParseRunOutcome(tt.command, []byte(tt.log))
+			want := ParseRunOutcome(tt.command, "", []byte(tt.log))
 			require.NotNil(t, want.Summary, "the \\n log must parse for the comparison to mean anything")
 
-			got := ParseRunOutcome(tt.command, []byte(strings.ReplaceAll(tt.log, "\n", "\r\n")))
+			got := ParseRunOutcome(tt.command, "", []byte(strings.ReplaceAll(tt.log, "\n", "\r\n")))
 			assert.Equal(t, want, got)
 		})
 	}
@@ -733,7 +733,7 @@ func TestParseRunOutcome_CutShortBeforeSummary(t *testing.T) {
 
 			lines := strings.SplitAfter(beforeSummary, "\n")
 			for end := range lines {
-				o := ParseRunOutcome(tt.command, []byte(strings.Join(lines[:end+1], "")))
+				o := ParseRunOutcome(tt.command, "", []byte(strings.Join(lines[:end+1], "")))
 				require.Nil(t, o.Summary, "cut after line %d", end+1)
 				require.False(t, o.NoTests, "cut after line %d", end+1)
 			}
@@ -755,12 +755,12 @@ func TestParseRunOutcome_StartMissing(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {
 			log := readFixture(t, tt.fixture)
-			whole := ParseRunOutcome(tt.command, log).Summary
+			whole := ParseRunOutcome(tt.command, "", log).Summary
 			require.NotNil(t, whole)
 
 			lines := strings.SplitAfter(string(log), "\n")
 			for start := range lines {
-				o := ParseRunOutcome(tt.command, []byte(strings.Join(lines[start:], "")))
+				o := ParseRunOutcome(tt.command, "", []byte(strings.Join(lines[start:], "")))
 				require.False(t, o.NoTests, "from line %d", start+1)
 				if o.Summary != nil {
 					require.Equal(t, whole.Passed, o.Summary.Passed, "from line %d", start+1)

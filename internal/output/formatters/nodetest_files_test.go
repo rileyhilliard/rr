@@ -1,9 +1,12 @@
 package formatters
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Each case is a filtered run in which one top-level test passed. Whether it
@@ -11,6 +14,12 @@ import (
 // same way as a test.
 func TestNodeTest_FilesAreNotTests(t *testing.T) {
 	const filter = "node --test --test-name-pattern=x "
+	project := t.TempDir()
+	for _, file := range []string{"user login.test.js", "web/user logout.test.js", "node_modules/a/bad login.test.js"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(project, filepath.Dir(file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(project, file), nil, 0o644))
+	}
+
 	tests := []struct {
 		name    string
 		command string
@@ -27,6 +36,9 @@ func TestNodeTest_FilesAreNotTests(t *testing.T) {
 		{name: "default: any script in test/", command: filter, passed: "pkg/test/unit/cart.js", isFile: true},
 		{name: "default: a space in the file name", command: filter, passed: "test/my cart.test.js", isFile: true},
 		{name: "spec file from a script the log doesn't show", command: "npm test -- --test-name-pattern=x", passed: "src/cart.spec.js", isFile: true},
+
+		{name: "default: a space in the name of a file at the root", command: filter, passed: "user login.test.js", isFile: true},
+		{name: "default: the same after cd", command: "cd web && " + filter, passed: "user logout.test.js", isFile: true},
 
 		// Files, directories and globs in the command.
 		{name: "file without an extension", command: filter + "check", passed: "check", isFile: true},
@@ -45,6 +57,7 @@ func TestNodeTest_FilesAreNotTests(t *testing.T) {
 		// Tests whose titles look like files.
 		{name: "title ends in a file name", command: filter, passed: "loads config.js"},
 		{name: "title ends in a test file name", command: filter, passed: "loads cart.test.js"},
+		{name: "title matches only a dependency's file", command: filter, passed: "bad login.test.js"},
 		{name: "title ends in a path", command: filter, passed: "loads test/config.js"},
 		{name: "title is a fixture's path", command: filter + "test/fixtures.test.js", passed: "fixtures/a.js"},
 		{name: "title is a file name", command: filter, passed: "config.js"},
@@ -60,10 +73,10 @@ func TestNodeTest_FilesAreNotTests(t *testing.T) {
 				want = Outcome{Summary: &TestSummary{NoTests: true}, NoTests: true}
 			}
 			spec := tt.printed + "\n✔ " + tt.passed + " (0.3ms)\n" + nodeTotals("1", "0")
-			assert.Equal(t, want, ParseRunOutcome(tt.command, []byte(spec)), "spec reporter")
+			assert.Equal(t, want, ParseRunOutcome(tt.command, project, []byte(spec)), "spec reporter")
 
 			tap := tt.printed + "\nTAP version 13\n# Subtest: " + tt.passed + "\nok 1 - " + tt.passed + "\n" + nodeTAPTotals("1")
-			assert.Equal(t, want, ParseRunOutcome(tt.command, []byte(tap)), "tap reporter")
+			assert.Equal(t, want, ParseRunOutcome(tt.command, project, []byte(tap)), "tap reporter")
 		})
 	}
 }

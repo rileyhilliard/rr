@@ -278,7 +278,7 @@ func TestExtractTaskFailures_PytestFailures(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -309,7 +309,7 @@ func TestExtractTaskFailures_FallbackToOutputTail(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -337,7 +337,7 @@ func TestExtractTaskFailures_EmptyOutput(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -359,7 +359,7 @@ func TestExtractTaskFailures_StructuredError(t *testing.T) {
 		TaskResults: []parallel.TaskResult{{TaskName: "t1", Host: "m1-linux", ExitCode: -1, Error: cause}},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 	assert.Equal(t, &JSONError{
 		Code:       "SSH_CONNECTION_FAILED",
@@ -379,7 +379,7 @@ func TestExtractTaskFailures_SkipsPassingTasks(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	assert.Empty(t, failures)
 }
 
@@ -399,7 +399,7 @@ func TestExtractTaskFailures_TruncatesLongMessages(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	tests, ok := failures[0]["tests"].([]map[string]string)
@@ -428,7 +428,7 @@ func TestExtractTaskFailures_OutputTailCapped(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 
 	tail, ok := failures[0]["output_tail"].(string)
@@ -460,7 +460,7 @@ func TestRenderParallelResult_MachineMode_IncludesFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "", false)
+		renderParallelResult(result, "", nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -500,7 +500,7 @@ func TestRenderParallelResult_MachineMode_SuccessHasNoFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "", false)
+		renderParallelResult(result, "", nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -527,7 +527,7 @@ func TestRenderParallelResult_MachineMode_NoTests(t *testing.T) {
 	}
 
 	event := resultEvent(t, parseEvents(t, captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "", false)
+		renderParallelResult(result, "", nil, "test", "", false)
 	})))
 
 	assert.Equal(t, true, event.Details["no_tests"])
@@ -598,7 +598,7 @@ func TestExtractTaskFailures_OutputTailIsPlainText(t *testing.T) {
 		}},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result), "")
+	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
 	require.Len(t, failures, 1)
 	assert.Equal(t, "No test files found, exiting with code 1\nfilter: foo", failures[0]["output_tail"])
 }

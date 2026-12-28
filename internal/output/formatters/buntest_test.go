@@ -31,7 +31,7 @@ func TestBunTest_FullRun(t *testing.T) {
 
 	for _, fixture := range []string{"buntest.txt", "buntest-color.txt"} {
 		t.Run(fixture, func(t *testing.T) {
-			assert.Equal(t, want, ParseRunOutcome("bun test", readFixture(t, fixture)))
+			assert.Equal(t, want, ParseRunOutcome("bun test", "", readFixture(t, fixture)))
 		})
 	}
 }
@@ -53,7 +53,7 @@ func TestBunTest_ErrorKinds(t *testing.T) {
 			{TestName: "cause", File: file, Line: 12, Message: "error: outer"},
 			{TestName: "waits", File: "test/late.test.ts", Line: 2, Message: "error: late"},
 		},
-	}, ParseRunOutcome("bun test", readFixture(t, "buntest-errors.txt")))
+	}, ParseRunOutcome("bun test", "", readFixture(t, "buntest-errors.txt")))
 }
 
 const bunFailingRun = `bun test v1.4.2 (744846f84)
@@ -172,7 +172,7 @@ func TestBunTest_Outcome(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, []byte(tt.log)))
+			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, "", []byte(tt.log)))
 		})
 	}
 }

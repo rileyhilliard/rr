@@ -353,6 +353,27 @@ func TestShardedTask_ResultAddsUpTests(t *testing.T) {
 		resultEvent(t, parseEvents(t, events)).Details["summary"])
 }
 
+// node prints a file without a selected test like a passing test. A name with a
+// space could be either, so the project's files decide, in both kinds of run.
+func TestShardedTask_FilteredNodeRunKnowsTheProjectsFiles(t *testing.T) {
+	run, _ := shardedProject(t, "[dev]", `  unit:
+    run: 'cat node.log # node --test {args}'
+    shards: 2
+`)
+	log := "✔ user login.test.js (41.1ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 48.1\n"
+	require.NoError(t, os.WriteFile("node.log", []byte(log), 0o644))
+	require.NoError(t, os.WriteFile("user login.test.js", nil, 0o644))
+
+	for name, args := range map[string][]string{
+		"one run": {"--", "--test-name-pattern=typo"},
+		"shards":  {"--shards", "2", "--", "--test-name-pattern=typo"},
+	} {
+		events, err := run("unit", args...)
+		require.NoError(t, err, events)
+		assert.Equal(t, true, resultEvent(t, parseEvents(t, events)).Details["no_tests"], name)
+	}
+}
+
 // Asking to split a task that has no shards says how to give it some, not only
 // how to pass the flag on.
 func TestUnknownShardsFlag(t *testing.T) {

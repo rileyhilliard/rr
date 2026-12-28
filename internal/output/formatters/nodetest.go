@@ -90,7 +90,12 @@ func (f *NodeTestFormatter) Signature() *regexp.Regexp {
 }
 
 // ReadCommand takes the filters and files the run was given.
-func (f *NodeTestFormatter) ReadCommand(command string) {
+func (f *NodeTestFormatter) ReadCommand(command, projectDir string) {
+	f.files.projectDir = projectDir
+	f.readScript(command)
+}
+
+func (f *NodeTestFormatter) readScript(command string) {
 	f.filtered = f.filtered || hasNameFilterFlag(command)
 	f.files.readCommand(command)
 }
@@ -105,7 +110,7 @@ func (f *NodeTestFormatter) ProcessLine(line string) string {
 	switch {
 	case nodeScriptPattern.MatchString(line):
 		if f.NamedIn(line) {
-			f.ReadCommand(line[len("> "):])
+			f.readScript(line[len("> "):])
 		}
 	case f.readTotal(line):
 	case line == "✖ failing tests:":

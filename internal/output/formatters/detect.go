@@ -50,7 +50,7 @@ var nameFilterFlags = []string{"-t", "--testnamepattern", "--test-name-pattern",
 // commandAwareFormatter is a formatter whose counts depend on the command.
 type commandAwareFormatter interface {
 	// ReadCommand is called before the first line.
-	ReadCommand(command string)
+	ReadCommand(command, projectDir string)
 	// Filtered reports whether the run selected tests inside files, also when
 	// only the log shows it.
 	Filtered() bool

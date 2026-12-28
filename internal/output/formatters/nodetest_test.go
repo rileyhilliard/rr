@@ -28,7 +28,7 @@ func TestNodeTest_Reporters(t *testing.T) {
 				{TestName: "parent > child fails", File: "test/math.test.js", Line: 19, Message: "Error: server said no\n  status: 500"},
 				{TestName: "times out", File: "test/math.test.js", Line: 23, Message: "test timed out after 50ms"},
 			},
-		}, ParseRunOutcome("node --test", readFixture(t, "nodetest-spec.txt")))
+		}, ParseRunOutcome("node --test", "", readFixture(t, "nodetest-spec.txt")))
 	})
 
 	t.Run("tap", func(t *testing.T) {
@@ -43,14 +43,14 @@ func TestNodeTest_Reporters(t *testing.T) {
 				{TestName: "parent > child fails", File: "/home/dev/shop/test/math.test.js", Line: 19, Message: "server said no\n  status: 500"},
 				{TestName: "times out", File: "/home/dev/shop/test/math.test.js", Line: 23, Message: "test timed out after 50ms"},
 			},
-		}, ParseRunOutcome("node --test --test-reporter=tap", readFixture(t, "nodetest-tap.txt")))
+		}, ParseRunOutcome("node --test --test-reporter=tap", "", readFixture(t, "nodetest-tap.txt")))
 	})
 }
 
 // nodetest-both.txt is a real log with the spec and TAP reporters both writing
 // to stdout, their lines interleaved. Each failure is reported once.
 func TestNodeTest_BothReportersInterleaved(t *testing.T) {
-	o := ParseRunOutcome("npm test", readFixture(t, "nodetest-both.txt"))
+	o := ParseRunOutcome("npm test", "", readFixture(t, "nodetest-both.txt"))
 
 	require.NotNil(t, o.Summary)
 	assert.Equal(t, TestSummary{Passed: 2, Failed: 9}, *o.Summary)
@@ -259,7 +259,7 @@ func TestNodeTest_Outcome(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, []byte(tt.log)))
+			assert.Equal(t, tt.want, ParseRunOutcome(tt.command, "", []byte(tt.log)))
 		})
 	}
 }

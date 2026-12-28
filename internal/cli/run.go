@@ -786,5 +786,5 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 
 	warnMissingSubdir(result, subdir)
 
-	return renderParallelResult(result, logWriter, "repeat", target.reason, true), nil
+	return renderParallelResult(result, resolved.ProjectRoot, logWriter, "repeat", target.reason, true), nil
 }
