@@ -306,6 +306,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 | "command not found" | Add `setup_commands` or `shell: "zsh -l -c"` to the host; check `require` |
 | Sync slow | Add large dirs to `sync.exclude` |
 | `LOCK_HELD` / lock timeout | Wait, or `rr unlock <host>` / `rr unlock --all` if the holder is gone |
+| `LOCK_FAILED` | The host can't create or write the lock. No other run holds it, so don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir` |
 | Unknown task flag error | Put task args after `--` |
 
 **See [troubleshooting.md](reference/troubleshooting.md) for detailed diagnostics.**
