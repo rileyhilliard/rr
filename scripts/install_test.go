@@ -333,7 +333,7 @@ func TestInstallScriptNextStep(t *testing.T) {
 	t.Run("directory on PATH", func(t *testing.T) {
 		dir := oldInstall(t)
 		path := os.Getenv("PATH") + string(os.PathListSeparator) + dir
-		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir, path: path})
+		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir + "/", path: path})
 		assertInstallSucceeded(t, got)
 		assert.Contains(t, got.stdout, "Run 'rr --help' to get started")
 		assert.NotContains(t, got.stdout, "export PATH")
