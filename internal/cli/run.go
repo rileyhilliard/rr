@@ -634,7 +634,7 @@ func checkRepeatFlags(f runCmdFlags) error {
 	case f.Tail != 0:
 		flag, reason = "--tail", "Each repeated run has its own log, in the directory the result names."
 	case f.ProbeTimeout != "":
-		flag, reason = "--probe-timeout", fmt.Sprintf("Repeated runs always connect with a %s timeout.", host.DefaultProbeTimeout)
+		flag, reason = "--probe-timeout", "Repeated runs connect with the probe_timeout from the config."
 	default:
 		return nil
 	}

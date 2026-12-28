@@ -39,7 +39,7 @@ rr run --pull "coverage.xml" "pytest --cov --cov-report=xml"
 - `--local` - Force local execution (on the `local: true` host, with its lock and setup, when one is configured)
 - `--cwd <dir>` - Directory to run in, relative to the project root (can't escape it)
 - `--skip-requirements` - Skip requirement checks
-- `--repeat <N>` - Run command N times in parallel across available hosts (flake detection). Not allowed with `--pull`, `--pull-dest`, `--tail` or `--probe-timeout`
+- `--repeat <N>` - Run command N times in parallel across available hosts (flake detection). Above 1, not allowed with `--pull`, `--pull-dest`, `--tail` or `--probe-timeout`
 - `--pull <pattern>` - Pull files back after the command, even if it failed (repeatable)
 - `--pull-dest <dir>` - Local destination for `--pull`
 - `--tail <N>` - Reprint the last N lines of the run log after the result
@@ -88,7 +88,7 @@ rr parses flags before the task does, so `rr test -k login` fails with a hint to
 
 With `--pretty`, a failed test task prints a failure block (failing tests with `file:line` and message) after the status line.
 
-**Single-command and multi-step task flags:** `--host`, `--tag`, `--probe-timeout`, `--local`, `--repeat`, `--tail`, `--tty` (humans only, as for `rr run`; a task with `depends` needs `--skip-deps` with it), plus `--skip-deps` and `--from <task>` when the task has `depends`. `--repeat` isn't allowed with `--tail` or `--probe-timeout`. Tasks don't take `--cwd`, `--pull`, or `--skip-requirements`; they always run from the project root.
+**Single-command and multi-step task flags:** `--host`, `--tag`, `--probe-timeout`, `--local`, `--repeat`, `--tail`, `--tty` (humans only, as for `rr run`; a task with `depends` needs `--skip-deps` with it), plus `--skip-deps` and `--from <task>` when the task has `depends`. `--repeat` above 1 isn't allowed with `--tail` or `--probe-timeout`. Tasks don't take `--cwd`, `--pull`, or `--skip-requirements`; they always run from the project root.
 
 **Parallel task flags:** `--host`, `--tag`, `--local`, `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`.
 

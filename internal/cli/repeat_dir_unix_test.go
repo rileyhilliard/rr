@@ -31,9 +31,9 @@ type repeatFixture struct {
 	flags      runCmdFlags
 }
 
-// repeatTargets are the kinds of place a repeated run can land. The two
-// remotes have different dirs, one of them under ~.
-var repeatTargets = []string{"box-a", "box-b", "dev", "bare local"}
+// repeatTargets are the kinds of place a repeated run can land. The remotes
+// have different kinds of dir: absolute, under ~, and relative to home.
+var repeatTargets = []string{"box-a", "box-b", "box-c", "dev", "bare local"}
 
 // repeatSetup is the setup configured for a fixture. project defaults to
 // sourcing a file by relative path, so every run needs setup to start at the
@@ -63,7 +63,7 @@ func startRepeatFixture(t *testing.T, target string, setup repeatSetup) repeatFi
 	require.NoError(t, err)
 	remoteA := filepath.Join(scratch, "remote-a")
 
-	hosts := fmt.Sprintf("  box-a:\n    ssh: [box-a]\n    dir: %s\n%s  box-b:\n    ssh: [box-b]\n    dir: ~/remote-b\n%s", remoteA, hostSetup, hostSetup)
+	hosts := fmt.Sprintf("  box-a:\n    ssh: [box-a]\n    dir: %s\n%s  box-b:\n    ssh: [box-b]\n    dir: ~/remote-b\n%s  box-c:\n    ssh: [box-c]\n    dir: remote-c\n%s", remoteA, hostSetup, hostSetup, hostSetup)
 	projectHost, flags := target, runCmdFlags{Verb: "run", Repeat: 2}
 	switch target {
 	case "dev":
@@ -91,10 +91,12 @@ defaults:
 		runRoot = remoteA
 	case "box-b":
 		runRoot = filepath.Join(home, "remote-b")
+	case "box-c":
+		runRoot = filepath.Join(home, "remote-c")
 	}
 	if runRoot != projectDir {
 		scriptRsync(t, "exit 0")
-		writeTestSSHConfig(t, "box-a box-b", (&pullTestHost{}).serve(t))
+		writeTestSSHConfig(t, "box-a box-b box-c", (&pullTestHost{}).serve(t))
 	}
 	for _, root := range []string{projectDir, runRoot} {
 		for _, dir := range repeatDirs {
@@ -170,7 +172,7 @@ func TestRunRepeated_Directory(t *testing.T) {
 // It's rr's inference, so the runs go ahead at the root with a warning: in each
 // log, and once for all the runs.
 func TestRunRepeated_SubdirectoryMissingOnRemote(t *testing.T) {
-	f := startRepeatFixture(t, "box-a", repeatSetup{})
+	f := startRepeatFixture(t, "box-a", repeatSetup{project: setupInTools})
 	require.NoError(t, os.Mkdir(filepath.Join(f.projectDir, "unsynced"), 0o755))
 
 	events, err := f.run(t, "unsynced", "")

@@ -2,7 +2,7 @@ package exec
 
 import (
 	"fmt"
-	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -20,8 +20,8 @@ type Subdir struct {
 // Check rejects a subdirectory that isn't under projectDir, the project root
 // on the machine the command runs on.
 func (s Subdir) Check(projectDir string) error {
-	root := path.Clean(projectDir)
-	if s.Path == "" || strings.HasPrefix(s.in(projectDir)+"/", root+"/") {
+	root := fromHome(projectDir)
+	if rel, err := filepath.Rel(root, s.in(root)); err == nil && filepath.IsLocal(rel) {
 		return nil
 	}
 	if s.Explicit {
@@ -41,16 +41,18 @@ func (s Subdir) Check(projectDir string) error {
 // A --cwd that isn't there stops cmd from running. An inferred directory may
 // not exist on the host (excluded from sync), and it's implicit, so it must
 // never turn a working command into a failure: that cd warns on stderr and
-// cmd runs at the project root. Without the warning its output would look like
-// a normal run in the subdirectory.
+// cmd runs at the project root, which setup may have left. Without the warning
+// its output would look like a normal run in the subdirectory.
 func (s Subdir) Enter(projectDir, cmd string) string {
 	if s.Path == "" {
 		return cmd
 	}
-	cd := "cd " + util.ShellQuotePreserveTilde(s.in(projectDir))
+	root := fromHome(projectDir)
+	cd := "cd " + util.ShellQuotePreserveTilde(s.in(root))
 	if !s.Explicit {
 		// Braces keep the fallback confined to this cd.
-		cd = fmt.Sprintf("{ %s 2>/dev/null || echo %s >&2; }", cd, util.ShellQuote(s.MissingWarning()))
+		cd = fmt.Sprintf("{ %s 2>/dev/null || { cd %s && echo %s >&2; }; }",
+			cd, util.ShellQuotePreserveTilde(root), util.ShellQuote(s.MissingWarning()))
 	}
 	return cd + " && " + ShellGroup(cmd)
 }
@@ -61,7 +63,17 @@ func (s Subdir) MissingWarning() string {
 	return fmt.Sprintf("rr: warning: %s/ isn't on the remote (excluded from sync?), so this ran at the project root", s.Path)
 }
 
-// in joins the subdirectory to projectDir.
-func (s Subdir) in(projectDir string) string {
-	return path.Join(projectDir, s.Path)
+// in joins the subdirectory to root. It doesn't clean the result: that would
+// turn ~/../shared into shared.
+func (s Subdir) in(root string) string {
+	return strings.TrimRight(root, "/") + "/" + s.Path
+}
+
+// fromHome anchors a relative project dir to the home directory it's relative
+// to, so a cd to it works from anywhere.
+func fromHome(projectDir string) string {
+	if strings.HasPrefix(projectDir, "/") || projectDir == "~" || strings.HasPrefix(projectDir, "~/") {
+		return projectDir
+	}
+	return "~/" + projectDir
 }
