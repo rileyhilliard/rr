@@ -108,6 +108,18 @@ func TestGetInstallCommandDescription(t *testing.T) {
 			wantSub:  "make", // Returns simplified description
 		},
 		{
+			name:     "kubectl on linux",
+			toolName: "kubectl",
+			osName:   "linux",
+			wantSub:  "kubectl (official download)",
+		},
+		{
+			name:     "aws on linux",
+			toolName: "aws",
+			osName:   "linux",
+			wantSub:  "aws (official download)",
+		},
+		{
 			name:     "unknown tool",
 			toolName: "unknowntool",
 			osName:   "darwin",
@@ -127,15 +139,19 @@ func TestGetInstallCommandDescription(t *testing.T) {
 	}
 }
 
-// runInstallerWithStubs runs an installer command in bash with every external
+// runInstallerWithStubs runs an installer command in shell with every external
 // program replaced by a stub, so nothing is downloaded or installed. It returns
 // the stubbed curl's call log, one call per line, and the script's stderr.
-func runInstallerWithStubs(t *testing.T, installCmd, cpu string) (curlCalls []string, stderr string, err error) {
+// shellArgs go before the command and have to keep the shell from reading
+// startup files, which could put the real programs back on PATH.
+func runInstallerWithStubs(t *testing.T, installCmd, cpu, shell string, shellArgs ...string) (curlCalls []string, stderr string, err error) {
 	t.Helper()
-	bash, lookErr := osexec.LookPath("bash")
+	shellPath, lookErr := osexec.LookPath(shell)
 	if lookErr != nil {
-		t.Skip("bash not available")
+		t.Skip(shell + " not available")
 	}
+	sh, lookErr := osexec.LookPath("sh")
+	require.NoError(t, lookErr)
 
 	stubDir := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "curl.log")
@@ -151,7 +167,9 @@ func runInstallerWithStubs(t *testing.T, installCmd, cpu string) (curlCalls []st
 		require.NoError(t, os.WriteFile(filepath.Join(stubDir, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
 	}
 
-	cmd := osexec.Command(bash, "-c", installCmd)
+	require.NoError(t, os.Symlink(sh, filepath.Join(stubDir, "sh")))
+
+	cmd := osexec.Command(shellPath, append(shellArgs, installCmd)...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=" + stubDir}
 	var errBuf strings.Builder
@@ -186,7 +204,7 @@ func TestInstallers_DownloadTheHostsOwnArchitecture(t *testing.T) {
 			installer, ok := GetToolInstaller(tt.tool)
 			require.True(t, ok)
 
-			calls, stderr, err := runInstallerWithStubs(t, installer.Installers[tt.os], tt.cpu)
+			calls, stderr, err := runInstallerWithStubs(t, installer.Installers[tt.os], tt.cpu, "bash", "-c")
 
 			require.NoError(t, err, stderr)
 			require.Len(t, calls, 1)
@@ -196,11 +214,34 @@ func TestInstallers_DownloadTheHostsOwnArchitecture(t *testing.T) {
 	}
 }
 
+// The login shell runs the installer, and it can be one that doesn't know
+// POSIX syntax.
+func TestInstallers_LinuxRunsInANonPOSIXLoginShell(t *testing.T) {
+	shells := map[string][]string{
+		"tcsh": {"-f", "-c"},
+		"fish": {"--no-config", "-c"},
+	}
+	for shell, args := range shells {
+		for _, tool := range []string{"kubectl", "aws"} {
+			t.Run(shell+" "+tool, func(t *testing.T) {
+				installer, ok := GetToolInstaller(tool)
+				require.True(t, ok)
+
+				calls, stderr, err := runInstallerWithStubs(t, installer.Installers["linux"], "aarch64", shell, args...)
+
+				require.NoError(t, err, stderr)
+				require.Len(t, calls, 1)
+				assert.Regexp(t, `arm64|aarch64`, calls[0])
+			})
+		}
+	}
+}
+
 func TestInstallers_AwsMacPkgFailsOnHTTPError(t *testing.T) {
 	installer, ok := GetToolInstaller("aws")
 	require.True(t, ok)
 
-	calls, stderr, err := runInstallerWithStubs(t, installer.Installers["darwin"], "arm64")
+	calls, stderr, err := runInstallerWithStubs(t, installer.Installers["darwin"], "arm64", "bash", "-c")
 
 	require.NoError(t, err, stderr)
 	require.Len(t, calls, 1)
@@ -222,7 +263,7 @@ func TestInstallers_UnknownCPUStopsBeforeDownloading(t *testing.T) {
 			installer, ok := GetToolInstaller(tt.tool)
 			require.True(t, ok)
 
-			calls, stderr, err := runInstallerWithStubs(t, installer.Installers[tt.os], "riscv64")
+			calls, stderr, err := runInstallerWithStubs(t, installer.Installers[tt.os], "riscv64", "bash", "-c")
 
 			require.Error(t, err)
 			assert.Empty(t, calls)

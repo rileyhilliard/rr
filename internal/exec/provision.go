@@ -24,13 +24,14 @@ type SSHStreamer interface {
 }
 
 // kubectlArchDetect sets $arch to the kubectl download name (amd64 or arm64)
-// for the host's CPU, and stops the installer when the CPU has no kubectl build.
-// It only uses POSIX shell syntax, so any login shell can run it.
-const kubectlArchDetect = `case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo "kubectl has no download for CPU $(uname -m). Install it from https://kubernetes.io/docs/tasks/tools/" >&2; exit 1;; esac`
+// for the host's CPU, and stops the installer on any other CPU. It's POSIX
+// shell syntax, which a fish or tcsh login shell needs an sh -c around.
+const kubectlArchDetect = `case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo "rr cannot install kubectl for CPU $(uname -m). See https://kubernetes.io/docs/tasks/tools/" >&2; exit 1;; esac`
 
 // awsArchDetect sets $arch to the AWS CLI download name (x86_64 or aarch64)
-// for the host's CPU, and stops the installer when the CPU has no AWS CLI build.
-const awsArchDetect = `case "$(uname -m)" in x86_64|amd64) arch=x86_64;; aarch64|arm64) arch=aarch64;; *) echo "The AWS CLI has no Linux download for CPU $(uname -m). See https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" >&2; exit 1;; esac`
+// for the host's CPU, and stops the installer on any other CPU. Like
+// kubectlArchDetect, it needs a POSIX shell.
+const awsArchDetect = `case "$(uname -m)" in x86_64|amd64) arch=x86_64;; aarch64|arm64) arch=aarch64;; *) echo "rr cannot install the AWS CLI for CPU $(uname -m). See https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" >&2; exit 1;; esac`
 
 // toolInstallers contains installation instructions for common dev tools.
 var toolInstallers = map[string]ToolInstaller{
@@ -214,7 +215,7 @@ var toolInstallers = map[string]ToolInstaller{
 		Name: "kubectl",
 		Installers: map[string]string{
 			"darwin": `if command -v brew &>/dev/null; then brew install kubectl; else ` + kubectlArchDetect + ` && curl -fLO "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/darwin/$arch/kubectl" && chmod +x kubectl && sudo mv kubectl /usr/local/bin/; fi`,
-			"linux":  kubectlArchDetect + ` && curl -fLO "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/$arch/kubectl" && chmod +x kubectl && sudo mv kubectl /usr/local/bin/`,
+			"linux":  `sh -c '` + kubectlArchDetect + ` && curl -fLO "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/$arch/kubectl" && chmod +x kubectl && sudo mv kubectl /usr/local/bin/'`,
 		},
 		PathAdditions: []string{},
 	},
@@ -230,7 +231,7 @@ var toolInstallers = map[string]ToolInstaller{
 		Name: "aws",
 		Installers: map[string]string{
 			"darwin": `if command -v brew &>/dev/null; then brew install awscli; else curl -f "https://awscli.amazonaws.com/AWSCLIV2.pkg" -o "AWSCLIV2.pkg" && sudo installer -pkg AWSCLIV2.pkg -target / && rm AWSCLIV2.pkg; fi`,
-			"linux":  awsArchDetect + ` && curl -f "https://awscli.amazonaws.com/awscli-exe-linux-$arch.zip" -o "awscliv2.zip" && unzip -q awscliv2.zip && sudo ./aws/install && rm -rf aws awscliv2.zip`,
+			"linux":  `sh -c '` + awsArchDetect + ` && curl -f "https://awscli.amazonaws.com/awscli-exe-linux-$arch.zip" -o "awscliv2.zip" && unzip -q awscliv2.zip && sudo ./aws/install && rm -rf aws awscliv2.zip'`,
 		},
 		PathAdditions: []string{},
 	},
@@ -498,6 +499,12 @@ func GetInstallCommandDescription(toolName, osName string) string {
 	}
 	if strings.Contains(cmd, "get.docker.com") {
 		return "docker (official installer)"
+	}
+	if strings.Contains(cmd, "dl.k8s.io") {
+		return "kubectl (official download)"
+	}
+	if strings.Contains(cmd, "awscli.amazonaws.com") {
+		return "aws (official download)"
 	}
 	if strings.Contains(cmd, "sdk.cloud.google.com") {
 		return "gcloud (official installer)"
