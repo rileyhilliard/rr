@@ -373,12 +373,6 @@ var toolInstallers = map[string]ToolInstaller{
 	},
 }
 
-// GetToolInstaller returns the installer for a tool, if one exists.
-func GetToolInstaller(toolName string) (ToolInstaller, bool) {
-	installer, ok := toolInstallers[toolName]
-	return installer, ok
-}
-
 // CanInstallTool returns true if we have an installer for the given tool.
 func CanInstallTool(toolName string) bool {
 	_, ok := toolInstallers[toolName]

@@ -218,11 +218,6 @@ func (w *LogWriter) Dir() string {
 	return w.taskDir
 }
 
-// BaseDir returns the base log directory.
-func (w *LogWriter) BaseDir() string {
-	return w.dir
-}
-
 // Close finalizes logging.
 func (w *LogWriter) Close() error {
 	w.closed = true

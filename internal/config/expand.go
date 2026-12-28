@@ -12,42 +12,13 @@ import (
 	"github.com/rileyhilliard/rr/internal/util"
 )
 
-// ExpandTilde replaces ~ or ~/path with the user's home directory.
-// Does not support ~username syntax - just ~ for the current user.
-// Use this for LOCAL paths only. Remote paths should keep ~ for the remote shell.
-func ExpandTilde(path string) string {
-	if path == "" {
-		return path
-	}
-
-	// Handle ~/path
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return path // Return unchanged if we can't get home
-		}
-		return filepath.Join(home, path[2:])
-	}
-
-	// Handle standalone ~
-	if path == "~" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return path
-		}
-		return home
-	}
-
-	return path
-}
-
 // Expand replaces variables in a string with their values.
 // Supported variables:
 //   - ${PROJECT} - git repo name or project directory name
 //   - ${USER}    - current username
 //   - ${HOME}    - user's home directory (LOCAL - use ExpandRemote for remote paths)
 //
-// Note: Does NOT expand ~ - use ExpandTilde for local paths if needed.
+// Note: Does NOT expand ~.
 // For remote paths (like host.Dir), use ExpandRemote instead.
 func Expand(s string) string {
 	if s == "" {
@@ -135,13 +106,6 @@ func ExpandArgs(run string, args []string) (string, bool) {
 		return ""
 	})
 	return result, found
-}
-
-// ExpandHost expands variables in a Host configuration.
-// Uses ExpandRemote for Dir since it's a remote path.
-func ExpandHost(h Host) Host {
-	h.Dir = ExpandRemote(h.Dir)
-	return h
 }
 
 // WorktreeInfo describes the git worktree containing the project.

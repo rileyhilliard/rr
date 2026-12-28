@@ -160,58 +160,6 @@ func NewRemoteDepsChecks(hostName string, conn *host.Connection) []Check {
 	}
 }
 
-// DependencyInfo holds information about a dependency for display.
-type DependencyInfo struct {
-	Name     string
-	Version  string
-	Location string // "local" or host name
-	Status   CheckStatus
-}
-
-// GetDepsInfo extracts dependency info from check results for formatted display.
-func GetDepsInfo(checks []Check, results []CheckResult) []DependencyInfo {
-	var deps []DependencyInfo
-
-	for i, check := range checks {
-		if i >= len(results) {
-			break
-		}
-
-		info := DependencyInfo{
-			Name:   "rsync",
-			Status: results[i].Status,
-		}
-
-		switch c := check.(type) {
-		case *RsyncLocalCheck:
-			info.Location = "local"
-			// Extract version from message
-			if strings.Contains(results[i].Message, "rsync") {
-				info.Version = extractVersion(results[i].Message)
-			}
-		case *RsyncRemoteCheck:
-			info.Location = c.HostName
-			if strings.Contains(results[i].Message, "rsync") {
-				info.Version = extractVersion(results[i].Message)
-			}
-		}
-
-		deps = append(deps, info)
-	}
-
-	return deps
-}
-
-func extractVersion(msg string) string {
-	// "rsync 3.2.7 (local)" -> "3.2.7"
-	re := regexp.MustCompile(`(\d+\.\d+\.?\d*)`)
-	matches := re.FindStringSubmatch(msg)
-	if len(matches) >= 1 {
-		return matches[1]
-	}
-	return "unknown"
-}
-
 // Ensure all check types implement the Check interface (compile-time check)
 var (
 	_ config.Host = config.Host{} // Just to keep config import used

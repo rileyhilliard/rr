@@ -4,7 +4,6 @@
 package logger
 
 import (
-	"fmt"
 	"log"
 	"os"
 )
@@ -46,84 +45,4 @@ func (l *envLogger) Warn(format string, args ...interface{}) {
 
 func (l *envLogger) Error(format string, args ...interface{}) {
 	log.Printf(l.prefix+" ERROR: "+format, args...)
-}
-
-// noopLogger implements Logger but discards all messages.
-// Useful for testing or when logging is not desired.
-type noopLogger struct{}
-
-// Noop returns a logger that discards all messages.
-func Noop() Logger {
-	return &noopLogger{}
-}
-
-func (l *noopLogger) Debug(format string, args ...interface{}) {}
-func (l *noopLogger) Info(format string, args ...interface{})  {}
-func (l *noopLogger) Warn(format string, args ...interface{})  {}
-func (l *noopLogger) Error(format string, args ...interface{}) {}
-
-// LogMessage represents a captured log message.
-type LogMessage struct {
-	Level   string
-	Message string
-}
-
-// BufferLogger captures log messages for testing.
-// Exported for use in test assertions.
-type BufferLogger struct {
-	Messages []LogMessage
-}
-
-// NewBufferLogger creates a logger that captures messages for inspection.
-// Useful for testing that code logs expected messages.
-func NewBufferLogger() *BufferLogger {
-	return &BufferLogger{
-		Messages: make([]LogMessage, 0),
-	}
-}
-
-func (l *BufferLogger) Debug(format string, args ...interface{}) {
-	l.Messages = append(l.Messages, LogMessage{Level: "debug", Message: fmt.Sprintf(format, args...)})
-}
-
-func (l *BufferLogger) Info(format string, args ...interface{}) {
-	l.Messages = append(l.Messages, LogMessage{Level: "info", Message: fmt.Sprintf(format, args...)})
-}
-
-func (l *BufferLogger) Warn(format string, args ...interface{}) {
-	l.Messages = append(l.Messages, LogMessage{Level: "warn", Message: fmt.Sprintf(format, args...)})
-}
-
-func (l *BufferLogger) Error(format string, args ...interface{}) {
-	l.Messages = append(l.Messages, LogMessage{Level: "error", Message: fmt.Sprintf(format, args...)})
-}
-
-// HasLevel returns true if any message was logged at the given level.
-func (l *BufferLogger) HasLevel(level string) bool {
-	for _, m := range l.Messages {
-		if m.Level == level {
-			return true
-		}
-	}
-	return false
-}
-
-// Clear removes all captured messages.
-func (l *BufferLogger) Clear() {
-	l.Messages = l.Messages[:0]
-}
-
-// defaultLogger is the package-level default logger.
-var defaultLogger = NewEnvLogger("")
-
-// Default returns the default logger for the package.
-// This is an environment-based logger with no prefix.
-func Default() Logger {
-	return defaultLogger
-}
-
-// SetDefault sets the default logger for the package.
-// This is useful for testing or to configure logging globally.
-func SetDefault(l Logger) {
-	defaultLogger = l
 }

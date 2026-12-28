@@ -109,16 +109,3 @@ func (r *SummaryRenderer) Render(summary *TestSummary, exitCode int) string {
 
 	return sb.String()
 }
-
-// RenderSuccessSummary generates a simple success message.
-func RenderSuccessSummary(passed int) string {
-	r := NewSummaryRenderer()
-	if passed == 0 {
-		return ""
-	}
-	testWord := "test"
-	if passed != 1 {
-		testWord = "tests"
-	}
-	return r.successStyle.Render(fmt.Sprintf("%s %d %s passed", SymbolSuccess, passed, testWord))
-}

@@ -29,13 +29,6 @@ type acquireOptions struct {
 	ticket   *Ticket
 }
 
-// WithLogger sets the logger for lock operations.
-func WithLogger(l logger.Logger) AcquireOption {
-	return func(o *acquireOptions) {
-		o.logger = l
-	}
-}
-
 // WithWarnFunc sets a callback for user-visible warnings during lock acquisition
 // (e.g. stale lock stolen). It's the only way those warnings surface: the lock
 // package doesn't print, so the caller decides how to show them (a phase event
@@ -125,7 +118,6 @@ type Lock struct {
 // The command parameter is stored in the lock info for monitoring purposes.
 //
 // Options can be passed to configure behavior:
-//   - WithLogger(l): Use a custom logger instead of the default
 //   - WithWarnFunc(fn): Report a stolen stale or dead-holder lock
 //   - WithWaitFunc(fn): Report the holder once, when the wait starts
 //   - WithContext(ctx): Stop waiting when ctx is done

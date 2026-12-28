@@ -582,21 +582,6 @@ func validateAlerts(alerts AlertsConfig) error {
 	return nil
 }
 
-// validateMonitor checks monitor configuration with host validation.
-// Used when we have access to the hosts map (from global config).
-func validateMonitor(monitor MonitorConfig, _ map[string]Host) error {
-	// First run the basic validation
-	if err := validateMonitorConfig(monitor); err != nil {
-		return err
-	}
-
-	// Then validate excluded hosts exist (warning only, don't fail validation)
-	// This allows excluding hosts that might be temporarily removed from config
-	// Note: the empty check is already done in validateMonitorConfig
-
-	return nil
-}
-
 // validateThresholds checks a threshold configuration for a single metric type.
 func validateThresholds(name string, thresh ThresholdValues) error {
 	// Only validate if non-zero (0 means use default)

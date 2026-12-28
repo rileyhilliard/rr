@@ -1430,77 +1430,6 @@ func TestOutputDoctorJSON_PreservesCategoryOrder(t *testing.T) {
 	assert.Equal(t, "CONFIG", decoded.Categories[1].Name)
 }
 
-func TestOutputDoctorText_AllPass(t *testing.T) {
-	checks := []doctor.Check{
-		&mockCheck{name: "config_exists", category: "CONFIG"},
-		&mockCheck{name: "ssh_agent", category: "SSH"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusPass, Message: "Config exists"},
-		{Status: doctor.StatusPass, Message: "SSH agent running"},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should contain header
-	assert.Contains(t, output, "Road Runner Diagnostic Report")
-	// Should contain category headers
-	assert.Contains(t, output, "CONFIG")
-	assert.Contains(t, output, "SSH")
-	// Should contain success message
-	assert.Contains(t, output, "Everything looks good")
-	// Should show check messages
-	assert.Contains(t, output, "Config exists")
-	assert.Contains(t, output, "SSH agent running")
-}
-
-func TestOutputDoctorText_WithIssues(t *testing.T) {
-	checks := []doctor.Check{
-		&mockCheck{name: "config_exists", category: "CONFIG"},
-		&mockCheck{name: "ssh_key", category: "SSH"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusPass, Message: "Config exists"},
-		{Status: doctor.StatusFail, Message: "SSH key not found", Suggestion: "Run ssh-keygen"},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should contain failure count
-	assert.Contains(t, output, "1 failure found")
-	// Should contain the failing check message
-	assert.Contains(t, output, "SSH key not found")
-	// Should contain suggestion
-	assert.Contains(t, output, "Run ssh-keygen")
-}
-
-func TestOutputDoctorText_MultipleIssues(t *testing.T) {
-	checks := []doctor.Check{
-		&mockCheck{name: "check1", category: "CONFIG"},
-		&mockCheck{name: "check2", category: "SSH"},
-		&mockCheck{name: "check3", category: "DEPENDENCIES"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusFail, Message: "Config missing"},
-		{Status: doctor.StatusWarn, Message: "SSH agent not running"},
-		{Status: doctor.StatusFail, Message: "rsync not found"},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should report failures and warnings separately (2 fail + 1 warn)
-	assert.Contains(t, output, ui.SymbolFail+" 2 failures and 1 warning found")
-}
-
 // A warnings-only run exits 0, so the --pretty summary must not use the
 // failure symbol.
 func TestDoctorSummary_WarningsOnly(t *testing.T) {
@@ -1517,10 +1446,6 @@ func TestDoctorSummary_WarningsOnly(t *testing.T) {
 	requireDoctorExit(t, err, 0)
 	assert.Contains(t, out, ui.SymbolWarning+" 2 warnings found")
 	assert.NotContains(t, out, ui.SymbolFail)
-
-	full := captureOutput(func() { _ = outputDoctorText(checks, results) })
-	assert.Contains(t, full, ui.SymbolWarning+" 2 warnings found")
-	assert.NotContains(t, full, ui.SymbolFail)
 }
 
 func TestDoctorSummary_FailureUsesFailSymbol(t *testing.T) {
@@ -1536,104 +1461,6 @@ func TestDoctorSummary_FailureUsesFailSymbol(t *testing.T) {
 	out, err := runDoctorOutput(t, "pretty", checks, results)
 	requireDoctorExit(t, err, 1)
 	assert.Contains(t, out, ui.SymbolFail+" 1 failure and 1 warning found")
-}
-
-func TestOutputDoctorText_SingularIssue(t *testing.T) {
-	checks := []doctor.Check{
-		&mockCheck{name: "check1", category: "CONFIG"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusFail, Message: "Config missing"},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should use singular "failure" not "failures"
-	assert.Contains(t, output, "1 failure found")
-}
-
-func TestOutputDoctorText_FixableHint(t *testing.T) {
-	// Save and restore the global flag
-	oldFix := doctorFix
-	doctorFix = false
-	defer func() { doctorFix = oldFix }()
-
-	checks := []doctor.Check{
-		&mockCheck{name: "check1", category: "CONFIG"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusFail, Message: "Config missing", Fixable: true},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should mention --fix flag
-	assert.Contains(t, output, "--fix")
-}
-
-func TestOutputDoctorText_NoFixableHint_WhenFixEnabled(t *testing.T) {
-	// Save and restore the global flag
-	oldFix := doctorFix
-	doctorFix = true
-	defer func() { doctorFix = oldFix }()
-
-	checks := []doctor.Check{
-		&mockCheck{name: "check1", category: "CONFIG"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusFail, Message: "Config missing", Fixable: true},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should NOT mention --fix since it's already enabled
-	assert.NotContains(t, output, "Run with")
-}
-
-func TestOutputDoctorText_SkipsEmptyCategories(t *testing.T) {
-	checks := []doctor.Check{
-		&mockCheck{name: "config_exists", category: "CONFIG"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusPass, Message: "Config exists"},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should have CONFIG but not other categories
-	assert.Contains(t, output, "CONFIG")
-	// These categories should not appear (no checks for them)
-	assert.NotContains(t, output, "\nHOSTS\n")
-	assert.NotContains(t, output, "\nDEPENDENCIES\n")
-}
-
-func TestOutputDoctorText_ContainsDivider(t *testing.T) {
-	checks := []doctor.Check{
-		&mockCheck{name: "check1", category: "CONFIG"},
-	}
-
-	results := []doctor.CheckResult{
-		{Status: doctor.StatusPass, Message: "Pass"},
-	}
-
-	output := captureOutput(func() {
-		_ = outputDoctorText(checks, results)
-	})
-
-	// Should contain the divider line
-	assert.Contains(t, output, strings.Repeat("\u2501", 60))
 }
 
 func TestRenderHostsCategory_AllConnected(t *testing.T) {

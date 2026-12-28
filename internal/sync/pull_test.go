@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -434,6 +435,60 @@ func TestHandlePullError_MoreExitCodes(t *testing.T) {
 			assert.Contains(t, result.Error(), tt.wantContains)
 		})
 	}
+}
+
+func TestHandlePullError_Code24AndPullOnlyCases(t *testing.T) {
+	versionStderr := "rsync: unrecognized option '--info=progress2'\nusage: rsync [options]"
+
+	tests := []struct {
+		name           string
+		exitCode       int
+		stderr         string
+		wantMessage    string
+		wantSuggestion string
+	}{
+		{
+			name:           "exit code 24 - vanished source files",
+			exitCode:       24,
+			wantMessage:    "Partial transfer due to vanished source files",
+			wantSuggestion: "Files were modified during sync, this is usually harmless",
+		},
+		{
+			name:           "missing remote file",
+			exitCode:       23,
+			stderr:         "rsync: link_stat \"/remote/file.txt\" failed: No such file or directory",
+			wantMessage:    "Remote file or pattern not found",
+			wantSuggestion: "Check that the file exists on the remote host.",
+		},
+		{
+			name:        "version error wins over a missing file message",
+			exitCode:    1,
+			stderr:      versionStderr + "\nNo such file or directory",
+			wantMessage: "rsync version too old",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := exec.Command("sh", "-c", "exit "+strconv.Itoa(tt.exitCode)).Run()
+			require.Error(t, err)
+
+			var rrErr *rrerrors.Error
+			result := handlePullError(err, "testhost", tt.stderr)
+			require.ErrorAs(t, result, &rrErr)
+			assert.Equal(t, tt.wantMessage, rrErr.Message)
+			if tt.wantSuggestion != "" {
+				assert.Equal(t, tt.wantSuggestion, rrErr.Suggestion)
+			}
+		})
+	}
+
+	t.Run("non-exit error", func(t *testing.T) {
+		result := handlePullError(errors.New("boom"), "testhost", "")
+		var rrErr *rrerrors.Error
+		require.ErrorAs(t, result, &rrErr)
+		assert.Equal(t, "rsync pull failed", rrErr.Message)
+	})
 }
 
 func TestPull_FindsRsync(t *testing.T) {

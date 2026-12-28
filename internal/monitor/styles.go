@@ -189,11 +189,6 @@ func MetricColorWithThresholds(percent float64, warning, critical int) lipgloss.
 	}
 }
 
-// MetricStyle returns a style with the appropriate foreground color for the metric.
-func MetricStyle(percent float64) lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(MetricColor(percent))
-}
-
 // MetricStyleWithThresholds returns a style with the appropriate foreground color
 // using custom warning and critical thresholds.
 func MetricStyleWithThresholds(percent float64, warning, critical int) lipgloss.Style {

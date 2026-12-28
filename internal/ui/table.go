@@ -5,30 +5,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// TableStyle provides consistent styling for tables across the CLI.
-type TableStyle struct {
-	Header   lipgloss.Style
-	Cell     lipgloss.Style
-	Selected lipgloss.Style
-	Border   lipgloss.Style
-}
-
-// DefaultTableStyle returns the default table styling.
-func DefaultTableStyle() TableStyle {
-	return TableStyle{
-		Header: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color(string(ColorPrimary))),
-		Cell: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(string(ColorPrimary))),
-		Selected: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(string(ColorPrimary))).
-			Background(lipgloss.Color(string(ColorMuted))),
-		Border: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(string(ColorMuted))),
-	}
-}
-
 // TableColumn defines a table column with name and width.
 type TableColumn struct {
 	Title string
@@ -159,69 +135,6 @@ func RenderStatusTable(rows []StatusTableRow, selected *StatusTableSelection) st
 type StatusTableSelection struct {
 	Host  string
 	Alias string
-}
-
-// DoctorCheckRow represents a row in the doctor diagnostic table.
-type DoctorCheckRow struct {
-	Status     string // "pass", "warn", "fail"
-	Category   string // Check category
-	Message    string // Check result message
-	Suggestion string // Suggestion for fixing (if failed)
-}
-
-// RenderDoctorTable renders doctor check results as a formatted table.
-func RenderDoctorTable(rows []DoctorCheckRow) string {
-	if len(rows) == 0 {
-		return "No checks to display"
-	}
-
-	successStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(string(ColorSuccess)))
-	errorStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(string(ColorError)))
-	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(string(ColorWarning)))
-	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(string(ColorMuted)))
-	headerStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color(string(ColorPrimary)))
-
-	var output string
-
-	// Group by category
-	categories := make(map[string][]DoctorCheckRow)
-	categoryOrder := []string{}
-	for _, row := range rows {
-		if _, exists := categories[row.Category]; !exists {
-			categoryOrder = append(categoryOrder, row.Category)
-		}
-		categories[row.Category] = append(categories[row.Category], row)
-	}
-
-	// Render each category
-	for _, cat := range categoryOrder {
-		output += headerStyle.Render(cat) + "\n"
-
-		for _, row := range categories[cat] {
-			var statusIcon string
-			switch row.Status {
-			case "pass":
-				statusIcon = successStyle.Render(SymbolComplete)
-			case "warn":
-				statusIcon = warnStyle.Render(SymbolComplete)
-			case "fail":
-				statusIcon = errorStyle.Render(SymbolFail)
-			default:
-				statusIcon = mutedStyle.Render(SymbolPending)
-			}
-
-			output += "  " + statusIcon + " " + row.Message + "\n"
-
-			if row.Suggestion != "" && row.Status != "pass" {
-				output += "    " + mutedStyle.Render(row.Suggestion) + "\n"
-			}
-		}
-		output += "\n"
-	}
-
-	return output
 }
 
 // padRight pads a string to the specified width.

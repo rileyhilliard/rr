@@ -96,46 +96,6 @@ func TestWriteJSONSuccess_NilData(t *testing.T) {
 	assert.Nil(t, env.Error)
 }
 
-func TestWriteJSONError_AllFields(t *testing.T) {
-	var buf bytes.Buffer
-
-	details := map[string]string{"host": "example.com"}
-	err := WriteJSONError(&buf, ErrCodeSSHTimeout, "Connection timed out", "Check network connectivity", details)
-	require.NoError(t, err)
-
-	var env JSONEnvelope
-	err = json.Unmarshal(buf.Bytes(), &env)
-	require.NoError(t, err)
-
-	assert.False(t, env.Success)
-	assert.Nil(t, env.Data)
-	require.NotNil(t, env.Error)
-
-	assert.Equal(t, ErrCodeSSHTimeout, env.Error.Code)
-	assert.Equal(t, "Connection timed out", env.Error.Message)
-	assert.Equal(t, "Check network connectivity", env.Error.Suggestion)
-
-	detailsMap, ok := env.Error.Details.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "example.com", detailsMap["host"])
-}
-
-func TestWriteJSONError_NoSuggestion(t *testing.T) {
-	var buf bytes.Buffer
-
-	err := WriteJSONError(&buf, ErrCodeUnknown, "Something went wrong", "", nil)
-	require.NoError(t, err)
-
-	var env JSONEnvelope
-	err = json.Unmarshal(buf.Bytes(), &env)
-	require.NoError(t, err)
-
-	assert.False(t, env.Success)
-	assert.Equal(t, ErrCodeUnknown, env.Error.Code)
-	assert.Empty(t, env.Error.Suggestion)
-	assert.Nil(t, env.Error.Details)
-}
-
 func assertExitOne(t *testing.T, err error) {
 	t.Helper()
 	code, ok := errors.GetExitCode(err)

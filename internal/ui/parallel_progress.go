@@ -262,19 +262,6 @@ func (p *ParallelProgress) TaskRequeued(name string, index int, unavailableHost 
 	p.renderLocked()
 }
 
-// HasRunningTasks returns true if any tasks are still running or syncing.
-func (p *ParallelProgress) HasRunningTasks() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	for _, t := range p.tasks {
-		if t.Status == TaskStatusRunning || t.Status == TaskStatusSyncing {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *ParallelProgress) animate() {
 	ticker := time.NewTicker(80 * time.Millisecond) // Smooth animation
 	defer ticker.Stop()
@@ -357,10 +344,4 @@ func (p *ParallelProgress) renderTaskLine(task taskEntry) string {
 		return fmt.Sprintf("%s %s %s", style.Render(symbol), task.Name, hostStr)
 	}
 	return fmt.Sprintf("%s %s", style.Render(symbol), task.Name)
-}
-
-// Finalize ensures proper cursor positioning after progress display.
-// Call this after Stop() and before printing additional output.
-func (p *ParallelProgress) Finalize() {
-	// Nothing extra needed - cursor is already at correct position
 }

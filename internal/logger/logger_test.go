@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestEnvLogger_Debug(t *testing.T) {
@@ -91,90 +90,6 @@ func TestEnvLogger_Error(t *testing.T) {
 	l.Error("error message")
 
 	assert.Contains(t, buf.String(), "[error-test] ERROR: error message")
-}
-
-func TestNoopLogger(t *testing.T) {
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
-
-	l := Noop()
-	l.Debug("debug")
-	l.Info("info")
-	l.Warn("warn")
-	l.Error("error")
-
-	assert.Empty(t, buf.String(), "noop logger should not produce any output")
-}
-
-func TestBufferLogger(t *testing.T) {
-	l := NewBufferLogger()
-
-	l.Debug("debug %s", "msg")
-	l.Info("info %s", "msg")
-	l.Warn("warn %s", "msg")
-	l.Error("error %s", "msg")
-
-	require.Len(t, l.Messages, 4)
-
-	assert.Equal(t, "debug", l.Messages[0].Level)
-	assert.Equal(t, "debug msg", l.Messages[0].Message)
-
-	assert.Equal(t, "info", l.Messages[1].Level)
-	assert.Equal(t, "info msg", l.Messages[1].Message)
-
-	assert.Equal(t, "warn", l.Messages[2].Level)
-	assert.Equal(t, "warn msg", l.Messages[2].Message)
-
-	assert.Equal(t, "error", l.Messages[3].Level)
-	assert.Equal(t, "error msg", l.Messages[3].Message)
-}
-
-func TestBufferLogger_HasLevel(t *testing.T) {
-	l := NewBufferLogger()
-
-	assert.False(t, l.HasLevel("debug"))
-	assert.False(t, l.HasLevel("error"))
-
-	l.Debug("test")
-	assert.True(t, l.HasLevel("debug"))
-	assert.False(t, l.HasLevel("error"))
-
-	l.Error("test")
-	assert.True(t, l.HasLevel("error"))
-}
-
-func TestBufferLogger_Clear(t *testing.T) {
-	l := NewBufferLogger()
-
-	l.Debug("test1")
-	l.Info("test2")
-	require.Len(t, l.Messages, 2)
-
-	l.Clear()
-	assert.Empty(t, l.Messages)
-}
-
-func TestDefault(t *testing.T) {
-	original := defaultLogger
-	defer func() { defaultLogger = original }()
-
-	// Default should return a logger
-	d := Default()
-	assert.NotNil(t, d)
-
-	// SetDefault should change the default
-	buf := NewBufferLogger()
-	SetDefault(buf)
-
-	assert.Equal(t, buf, Default())
-}
-
-func TestLoggerInterface(t *testing.T) {
-	// Verify all implementations satisfy the interface
-	_ = NewEnvLogger("")
-	_ = Noop()
-	_ = NewBufferLogger()
 }
 
 func TestEnvLogger_FormatStrings(t *testing.T) {

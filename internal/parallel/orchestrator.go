@@ -790,11 +790,6 @@ func (o *Orchestrator) getSlowHostDelay(hostName string) time.Duration {
 	return time.Duration(float64(o.fastestFirstTask) * delayFactor)
 }
 
-// GetOutputManager returns the output manager for external access.
-func (o *Orchestrator) GetOutputManager() *OutputManager {
-	return o.outputMgr
-}
-
 // runLocal executes tasks locally (sequentially) when there are no hosts:
 // bare local execution, with no lock. With a local host in the global
 // config, a local target gets it as its one host instead (see the CLI's

@@ -197,21 +197,3 @@ func TestNewRemoteDepsChecks(t *testing.T) {
 		t.Errorf("expected DEPENDENCIES category, got %s", checks[0].Category())
 	}
 }
-
-func TestExtractVersion(t *testing.T) {
-	tests := []struct {
-		msg      string
-		expected string
-	}{
-		{"rsync 3.2.7 (local)", "3.2.7"},
-		{"rsync 3.1 (remote)", "3.1"},
-		{"rsync found (version unknown)", "unknown"},
-	}
-
-	for _, tc := range tests {
-		got := extractVersion(tc.msg)
-		if got != tc.expected {
-			t.Errorf("extractVersion(%q) = %q, want %q", tc.msg, got, tc.expected)
-		}
-	}
-}

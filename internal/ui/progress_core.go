@@ -12,18 +12,6 @@ const (
 	BarEmpty  = '▱' // Empty square
 )
 
-// ProgressColorFunc is a function that returns a color based on percentage.
-// Different use cases need different color schemes:
-//   - Resource monitoring: higher % = worse (red)
-//   - Progress bars: higher % = better (green)
-type ProgressColorFunc func(percent float64) lipgloss.Color
-
-// ProgressColorThreshold returns colors for resource monitoring (CPU, memory).
-// Higher values indicate problems: 0-60% green, 60-80% yellow, 80%+ red.
-func ProgressColorThreshold(percent float64) lipgloss.Color {
-	return getThresholdColor(percent)
-}
-
 // ProgressColorProgress returns gradient colors for progress bars.
 // Creates a pink -> purple -> cyan gradient effect as progress increases.
 func ProgressColorProgress(percent float64) lipgloss.Color {
@@ -36,34 +24,6 @@ func ProgressColorProgress(percent float64) lipgloss.Color {
 		return ColorNeonPink // Pink in early-mid
 	default:
 		return ColorNeonPink // Start with pink
-	}
-}
-
-// BarConfig configures progress bar rendering.
-type BarConfig struct {
-	Width       int               // Width of the bar in characters
-	Brackets    bool              // Whether to wrap bar in [ ]
-	ColorFunc   ProgressColorFunc // Function to determine bar color
-	ShowPercent bool              // Whether to append percentage
-}
-
-// DefaultBarConfig returns a config for resource monitoring bars.
-func DefaultBarConfig(width int) BarConfig {
-	return BarConfig{
-		Width:       width,
-		Brackets:    false, // Clean, bracketless style
-		ColorFunc:   ProgressColorThreshold,
-		ShowPercent: true,
-	}
-}
-
-// ProgressBarConfig returns a config for progress-style bars.
-func ProgressBarConfig(width int) BarConfig {
-	return BarConfig{
-		Width:       width,
-		Brackets:    false, // Clean, bracketless style
-		ColorFunc:   ProgressColorProgress,
-		ShowPercent: false,
 	}
 }
 
@@ -122,25 +82,4 @@ func CalculateBarCountsNormalized(percent float64, width int) (filled, empty int
 	}
 	empty = width - filled
 	return
-}
-
-// RenderBar renders a progress bar with the given configuration.
-// Percent should be 0-100.
-func RenderBar(percent float64, config BarConfig) string {
-	if config.Width <= 0 {
-		return ""
-	}
-
-	percent = ClampPercent(percent)
-	filled, empty := CalculateBarCounts(percent, config.Width)
-	bar := BuildBarString(filled, empty, config.Brackets)
-
-	// Apply color if a color function is provided
-	if config.ColorFunc != nil {
-		color := config.ColorFunc(percent)
-		style := lipgloss.NewStyle().Foreground(color)
-		bar = style.Render(bar)
-	}
-
-	return bar
 }

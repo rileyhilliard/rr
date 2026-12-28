@@ -758,19 +758,6 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 	fmt.Println("No changes made (dry run).")
 }
 
-// GetParallelFlagValues returns a function that can be used to get parallel flag values.
-func GetParallelFlagValues(stream, verbose, quiet, failFast bool, maxParallel int, noLogs, dryRun bool) ParallelTaskOptions {
-	return ParallelTaskOptions{
-		Stream:      stream,
-		Verbose:     verbose,
-		Quiet:       quiet,
-		FailFast:    failFast,
-		MaxParallel: maxParallel,
-		NoLogs:      noLogs,
-		DryRun:      dryRun,
-	}
-}
-
 // GetGlobalLogsConfig returns the logs config from global config for CLI commands.
 func GetGlobalLogsConfig() config.LogsConfig {
 	global, err := config.LoadGlobal()
@@ -778,59 +765,6 @@ func GetGlobalLogsConfig() config.LogsConfig {
 		return config.LogsConfig{Dir: "~/.rr/logs", KeepRuns: 10}
 	}
 	return global.Logs
-}
-
-// PrintParallelHelp prints help text specific to parallel task execution.
-func PrintParallelHelp() {
-	fmt.Println(`Parallel Task Flags:
-  --stream        Show real-time interleaved output with task prefixes
-  --verbose       Show full output per task on completion
-  --quiet         Show summary only
-  --fail-fast     Stop execution on first task failure
-  --max-parallel  Limit concurrent task execution (default: unlimited)
-  --no-logs       Don't save output to log files
-  --dry-run       Show execution plan without running
-
-Parallel tasks run multiple subtasks concurrently across available hosts.
-Each subtask is assigned to a host using work-stealing for optimal load balancing.
-
-Example:
-  rr test-all               Run all tests in parallel
-  rr test-all --stream      See output in real-time
-  rr test-all --fail-fast   Stop on first failure
-  rr test-all --dry-run     See what would run
-
-Log files are saved to ~/.rr/logs/<task>-<timestamp>/ by default.
-Use 'rr logs' to view recent logs or 'rr logs clean' to remove old ones.`)
-	fmt.Println()
-}
-
-// FormatParallelTaskHelp returns a formatted description for parallel task help.
-func FormatParallelTaskHelp(task *config.TaskConfig, cfg *config.Config) string {
-	if !config.IsParallelTask(task) {
-		return ""
-	}
-
-	help := fmt.Sprintf("Runs %d tasks in parallel:\n", len(task.Parallel))
-	for i, name := range task.Parallel {
-		help += fmt.Sprintf("  %d. %s", i+1, name)
-		if subtask, ok := cfg.Tasks[name]; ok && subtask.Description != "" {
-			help += " - " + subtask.Description
-		}
-		help += "\n"
-	}
-
-	if task.Setup != "" {
-		help += fmt.Sprintf("\nSetup (once per host): %s\n", task.Setup)
-	}
-	if task.FailFast {
-		help += "\nStops on first failure (fail_fast: true)\n"
-	}
-	if task.MaxParallel > 0 {
-		help += fmt.Sprintf("\nMax concurrent: %d\n", task.MaxParallel)
-	}
-
-	return help
 }
 
 // ExpandLogsDir expands ~ in a logs directory path.

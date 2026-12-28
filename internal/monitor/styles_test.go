@@ -68,12 +68,6 @@ func TestMetricColorWithThresholds(t *testing.T) {
 	}
 }
 
-func TestMetricStyle(t *testing.T) {
-	style := MetricStyle(50.0)
-	assert.NotNil(t, style)
-	// Style should have foreground set
-}
-
 func TestMetricStyleWithThresholds(t *testing.T) {
 	style := MetricStyleWithThresholds(50.0, 40, 80)
 	assert.NotNil(t, style)

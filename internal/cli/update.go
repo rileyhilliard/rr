@@ -263,34 +263,6 @@ func checkAndDisplayUpdate() {
 	fmt.Println("Update with: rr update")
 }
 
-// RefreshUpdateCache forces a refresh of the update cache in the background
-// This can be called during other operations to keep the cache fresh
-func RefreshUpdateCache() {
-	// Check if update checks are disabled
-	if os.Getenv("RR_NO_UPDATE_CHECK") == "1" {
-		return
-	}
-
-	// Check if cache is still valid
-	cache, err := readUpdateCache()
-	if err == nil && isCacheValid(cache) {
-		return
-	}
-
-	// Refresh in background
-	go func() {
-		latest, err := fetchLatestVersion()
-		if err != nil {
-			return
-		}
-		newCache := &updateCache{
-			LatestVersion: latest,
-			CheckedAt:     time.Now(),
-		}
-		_ = writeUpdateCache(newCache)
-	}()
-}
-
 // UpdateOptions holds options for the update command.
 type UpdateOptions struct {
 	Force bool // Force update even if already on latest

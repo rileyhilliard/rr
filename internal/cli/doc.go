@@ -43,9 +43,6 @@
 // scripts don't break, and using it emits a warning (RR_DEBUG=1 is the
 // debug switch).
 //
-// The CommonFlags type and AddCommonFlags function provide a standard way
-// to add host selection flags (--host, --tag, --probe-timeout) to commands.
-//
 // # Task Registration
 //
 // Named tasks from the config file are registered as first-class commands

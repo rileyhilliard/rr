@@ -192,12 +192,3 @@ func TestSetVersionInfo(t *testing.T) {
 	assert.Equal(t, "def5678", commit)
 	assert.Equal(t, "2025-06-15T10:00:00Z", date)
 }
-
-func TestGetVersion(t *testing.T) {
-	// Save original value
-	originalVersion := version
-	defer func() { version = originalVersion }()
-
-	version = "3.0.0"
-	assert.Equal(t, "3.0.0", GetVersion())
-}

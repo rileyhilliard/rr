@@ -473,11 +473,6 @@ func isCompletionRequest(cmd *cobra.Command) bool {
 	return name == cobra.ShellCompRequestCmd || name == cobra.ShellCompNoDescRequestCmd
 }
 
-// GetRootCmd returns the root command for testing and subcommand registration.
-func GetRootCmd() *cobra.Command {
-	return rootCmd
-}
-
 // Config returns the config file path flag value.
 func Config() string {
 	return cfgFile
@@ -491,9 +486,4 @@ func Verbose() bool {
 // Quiet returns the quiet flag value.
 func Quiet() bool {
 	return quiet
-}
-
-// NoColor returns the no-color flag value.
-func NoColor() bool {
-	return noColor
 }

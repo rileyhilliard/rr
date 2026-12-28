@@ -54,11 +54,6 @@ func FindLocalKeys() []KeyInfo {
 	return keys
 }
 
-// HasAnyKey returns true if at least one SSH key exists.
-func HasAnyKey() bool {
-	return len(FindLocalKeys()) > 0
-}
-
 // GetPreferredKey returns the best available key (prefers ed25519).
 func GetPreferredKey() *KeyInfo {
 	keys := FindLocalKeys()

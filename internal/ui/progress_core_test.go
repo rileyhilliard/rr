@@ -99,27 +99,6 @@ func TestBuildBarString(t *testing.T) {
 	}
 }
 
-func TestProgressColorThreshold(t *testing.T) {
-	tests := []struct {
-		percent  float64
-		expected string
-	}{
-		{0, string(ColorSuccess)},    // Green for low
-		{30, string(ColorSuccess)},   // Green
-		{59.9, string(ColorSuccess)}, // Green at boundary
-		{60, string(ColorWarning)},   // Yellow at 60
-		{70, string(ColorWarning)},   // Yellow
-		{79.9, string(ColorWarning)}, // Yellow at boundary
-		{80, string(ColorError)},     // Red at 80
-		{100, string(ColorError)},    // Red
-	}
-
-	for _, tt := range tests {
-		result := ProgressColorThreshold(tt.percent)
-		assert.Equal(t, tt.expected, string(result), "percent %v", tt.percent)
-	}
-}
-
 func TestProgressColorProgress(t *testing.T) {
 	tests := []struct {
 		percent  float64
@@ -144,47 +123,4 @@ func TestProgressColorProgress(t *testing.T) {
 func TestBarConstants(t *testing.T) {
 	assert.Equal(t, '▰', BarFilled, "filled block constant")
 	assert.Equal(t, '▱', BarEmpty, "empty block constant")
-}
-
-func TestDefaultBarConfig(t *testing.T) {
-	config := DefaultBarConfig(20)
-	assert.Equal(t, 20, config.Width)
-	assert.False(t, config.Brackets) // Gen Z style: no brackets
-	assert.True(t, config.ShowPercent)
-	assert.NotNil(t, config.ColorFunc)
-}
-
-func TestProgressBarConfig(t *testing.T) {
-	config := ProgressBarConfig(30)
-	assert.Equal(t, 30, config.Width)
-	assert.False(t, config.Brackets) // Gen Z style: no brackets
-	assert.False(t, config.ShowPercent)
-	assert.NotNil(t, config.ColorFunc)
-}
-
-func TestRenderBar(t *testing.T) {
-	tests := []struct {
-		name    string
-		percent float64
-		width   int
-		wantLen int // Expected character length of bar (without ANSI codes)
-	}{
-		{"zero width returns empty", 50, 0, 0},
-		{"normal bar", 50, 10, 12}, // 10 chars + 2 brackets
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := BarConfig{
-				Width:    tt.width,
-				Brackets: true,
-			}
-			result := RenderBar(tt.percent, config)
-			if tt.width <= 0 {
-				assert.Empty(t, result)
-			} else {
-				assert.NotEmpty(t, result)
-			}
-		})
-	}
 }

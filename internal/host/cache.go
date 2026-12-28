@@ -70,18 +70,6 @@ func (c *ConnectionCache) Clear(hostName string) {
 	}
 }
 
-// CloseAll closes all cached connections and clears the cache.
-// This should be called during application shutdown.
-func (c *ConnectionCache) CloseAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for name, conn := range c.conns {
-		conn.Close()
-		delete(c.conns, name)
-	}
-}
-
 // Size returns the number of cached connections.
 func (c *ConnectionCache) Size() int {
 	c.mu.Lock()
@@ -118,7 +106,7 @@ func (c *ConnectionCache) isAlive(conn *Connection) bool {
 }
 
 // Global connection cache for use across the application.
-// This is initialized lazily and should be closed with CloseAll() on exit.
+// This is initialized lazily.
 var globalCache *ConnectionCache
 var globalCacheOnce sync.Once
 
