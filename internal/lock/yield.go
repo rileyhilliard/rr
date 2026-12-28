@@ -49,7 +49,7 @@ func (l *Lock) Yield(ctx context.Context, cfg config.LockConfig, opts ...Acquire
 			"Can't yield the lock on "+l.conn.Name+": this run already released it",
 			"This is unexpected - please report this bug!")
 	}
-	options := &acquireOptions{logger: defaultLogger}
+	options := &acquireOptions{}
 	for _, opt := range opts {
 		opt(options)
 	}

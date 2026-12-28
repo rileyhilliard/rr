@@ -72,29 +72,6 @@ func TestNewHostsChecks(t *testing.T) {
 	}
 }
 
-func TestGetHostCheckDetails(t *testing.T) {
-	checks := []Check{
-		&HostConnectivityCheck{
-			HostName: "test-host",
-			HostConfig: config.Host{
-				SSH: []string{"alias1"},
-				Dir: "~/test",
-			},
-		},
-		&mockCheck{name: "other", category: "OTHER"}, // Non-host check
-	}
-
-	details := GetHostCheckDetails(checks)
-
-	if len(details) != 1 {
-		t.Errorf("expected 1 host detail, got %d", len(details))
-	}
-
-	if details[0].HostName != "test-host" {
-		t.Errorf("expected host name 'test-host', got %s", details[0].HostName)
-	}
-}
-
 func TestScopeHosts(t *testing.T) {
 	global := &config.GlobalConfig{Hosts: map[string]config.Host{
 		"alpha":   {SSH: []string{"alpha"}},

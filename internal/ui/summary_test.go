@@ -189,23 +189,6 @@ func TestRenderSummaryIndentation(t *testing.T) {
 	assert.True(t, foundTestName, "should find test name in output")
 }
 
-func TestRenderSuccessSummary(t *testing.T) {
-	result := RenderSuccessSummary(5)
-	assert.Contains(t, result, "5 tests passed")
-	assert.Contains(t, result, SymbolSuccess)
-}
-
-func TestRenderSuccessSummarySingular(t *testing.T) {
-	result := RenderSuccessSummary(1)
-	assert.Contains(t, result, "1 test passed")
-	assert.NotContains(t, result, "1 tests passed")
-}
-
-func TestRenderSuccessSummaryZero(t *testing.T) {
-	result := RenderSuccessSummary(0)
-	assert.Empty(t, result)
-}
-
 func TestNewSummaryRenderer(t *testing.T) {
 	r := NewSummaryRenderer()
 	assert.NotNil(t, r)

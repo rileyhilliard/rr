@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -432,6 +433,144 @@ func TestHandlePullError_MoreExitCodes(t *testing.T) {
 			result := handlePullError(err, "testhost", "")
 			assert.Error(t, result)
 			assert.Contains(t, result.Error(), tt.wantContains)
+		})
+	}
+}
+
+func TestHandlePullError_Code24AndPullOnlyCases(t *testing.T) {
+	versionStderr := "rsync: unrecognized option '--info=progress2'\nusage: rsync [options]"
+
+	tests := []struct {
+		name           string
+		exitCode       int
+		stderr         string
+		wantMessage    string
+		wantSuggestion string
+	}{
+		{
+			name:           "exit code 24 - vanished source files",
+			exitCode:       24,
+			wantMessage:    "Partial transfer due to vanished source files",
+			wantSuggestion: "Files were modified during sync, this is usually harmless",
+		},
+		{
+			name:           "missing remote file",
+			exitCode:       23,
+			stderr:         "rsync: link_stat \"/remote/file.txt\" failed: No such file or directory",
+			wantMessage:    "Remote file or pattern not found",
+			wantSuggestion: "Check that the file exists on the remote host.",
+		},
+		{
+			name:        "version error wins over a missing file message",
+			exitCode:    1,
+			stderr:      versionStderr + "\nNo such file or directory",
+			wantMessage: "rsync version too old",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := exec.Command("sh", "-c", "exit "+strconv.Itoa(tt.exitCode)).Run()
+			require.Error(t, err)
+
+			var rrErr *rrerrors.Error
+			result := handlePullError(err, "testhost", tt.stderr)
+			require.ErrorAs(t, result, &rrErr)
+			assert.Equal(t, tt.wantMessage, rrErr.Message)
+			if tt.wantSuggestion != "" {
+				assert.Equal(t, tt.wantSuggestion, rrErr.Suggestion)
+			}
+		})
+	}
+
+	t.Run("non-exit error", func(t *testing.T) {
+		result := handlePullError(errors.New("boom"), "testhost", "")
+		var rrErr *rrerrors.Error
+		require.ErrorAs(t, result, &rrErr)
+		assert.Equal(t, "rsync pull failed", rrErr.Message)
+	})
+}
+
+func TestHandlePullError_SuggestionsAndStderr(t *testing.T) {
+	longStderr := "line1\nline2\nline3\nline4\nline5\nline6\nrsync: send_files failed to open \"/srv/secret\": Permission denied (13)\n"
+
+	tests := []struct {
+		name           string
+		exitCode       int
+		stderr         string
+		wantSuggestion string
+		wantInError    []string
+		wantNotInError []string
+	}{
+		{
+			name:           "code 3 names the remote path",
+			exitCode:       3,
+			wantSuggestion: "Check that the remote paths exist and are readable",
+		},
+		{
+			name:           "code 11 names local disk",
+			exitCode:       11,
+			wantSuggestion: "Check disk space and file permissions on the local destination",
+		},
+		{
+			name:           "code 23 names both sides",
+			exitCode:       23,
+			stderr:         "rsync: send_files failed to open \"/srv/secret\": Permission denied (13)\n",
+			wantSuggestion: "Some files may be missing or unreadable on the remote host, or the local destination may not be writable",
+			wantInError:    []string{"Permission denied (13)"},
+		},
+		{
+			name:           "unknown code with stderr points at the included error",
+			exitCode:       99,
+			stderr:         "rsync: something odd happened\n",
+			wantSuggestion: "rsync's own error says what went wrong",
+			wantInError:    []string{"something odd happened"},
+		},
+		{
+			name:           "unknown code without stderr does not point at missing output",
+			exitCode:       99,
+			wantSuggestion: "Run rsync manually to see the error details",
+		},
+		{
+			name:           "a missing remote file is named",
+			exitCode:       23,
+			stderr:         "rsync: link_stat \"/remote/file.txt\" failed: No such file or directory (2)\n",
+			wantSuggestion: "Check that the file exists on the remote host.",
+			wantInError:    []string{"Remote file or pattern not found", "/remote/file.txt"},
+		},
+		{
+			name:           "stderr is trimmed to its last lines",
+			exitCode:       23,
+			stderr:         longStderr,
+			wantSuggestion: "Some files may be missing or unreadable on the remote host, or the local destination may not be writable",
+			wantInError:    []string{"line3", "line6", "Permission denied (13)"},
+			wantNotInError: []string{"line1", "line2"},
+		},
+		{
+			name:           "shared codes keep the shared suggestion",
+			exitCode:       12,
+			wantSuggestion: "This may indicate a corrupted transfer, try again",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := exec.Command("sh", "-c", "exit "+strconv.Itoa(tt.exitCode)).Run()
+			require.Error(t, err)
+
+			result := handlePullError(err, "testhost", tt.stderr)
+			var rrErr *rrerrors.Error
+			require.ErrorAs(t, result, &rrErr)
+			assert.Equal(t, tt.wantSuggestion, rrErr.Suggestion)
+			for _, want := range tt.wantInError {
+				assert.Contains(t, result.Error(), want)
+			}
+			for _, notWant := range tt.wantNotInError {
+				assert.NotContains(t, result.Error(), notWant)
+			}
+
+			var exitErr *exec.ExitError
+			assert.ErrorAs(t, result, &exitErr, "the exit status stays in the error chain")
 		})
 	}
 }

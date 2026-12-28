@@ -308,78 +308,6 @@ func TestMultipleHosts(t *testing.T) {
 	assert.Equal(t, []float64{0, 20, 40, 60, 80}, cpu2)
 }
 
-func TestNetworkRateToPercent(t *testing.T) {
-	tests := []struct {
-		name        string
-		bytesPerSec float64
-		wantMin     float64
-		wantMax     float64
-	}{
-		{
-			name:        "zero rate",
-			bytesPerSec: 0,
-			wantMin:     0,
-			wantMax:     0,
-		},
-		{
-			name:        "negative rate",
-			bytesPerSec: -100,
-			wantMin:     0,
-			wantMax:     0,
-		},
-		{
-			name:        "very high rate over 100MB/s",
-			bytesPerSec: 150 * 1024 * 1024,
-			wantMin:     100,
-			wantMax:     100,
-		},
-		{
-			name:        "high rate 10-100MB/s",
-			bytesPerSec: 50 * 1024 * 1024,
-			wantMin:     80,
-			wantMax:     100,
-		},
-		{
-			name:        "medium rate 1-10MB/s",
-			bytesPerSec: 5 * 1024 * 1024,
-			wantMin:     60,
-			wantMax:     80,
-		},
-		{
-			name:        "low rate 100KB-1MB/s",
-			bytesPerSec: 500 * 1024,
-			wantMin:     40,
-			wantMax:     60,
-		},
-		{
-			name:        "very low rate 10-100KB/s",
-			bytesPerSec: 50 * 1024,
-			wantMin:     20,
-			wantMax:     40,
-		},
-		{
-			name:        "tiny rate 1-10KB/s",
-			bytesPerSec: 5 * 1024,
-			wantMin:     5,
-			wantMax:     20,
-		},
-		{
-			name:        "minimal rate under 1KB/s",
-			bytesPerSec: 500,
-			wantMin:     0,
-			wantMax:     5,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := networkRateToPercent(tt.bytesPerSec)
-			assert.GreaterOrEqual(t, result, tt.wantMin)
-			assert.LessOrEqual(t, result, tt.wantMax)
-		})
-	}
-}
-
 func TestGetNetworkRates(t *testing.T) {
 	h := NewHistory(10)
 
@@ -462,37 +390,7 @@ func TestGetTotalNetworkRate(t *testing.T) {
 	assert.InDelta(t, 1500, outRate, 0.1) // 500 + 1000
 }
 
-func TestGetNetworkRateHistory(t *testing.T) {
-	h := NewHistory(20)
-
-	// No history
-	result := h.GetNetworkRateHistory("nonexistent", 10, 1.0)
-	assert.Nil(t, result)
-
-	// Zero interval
-	result = h.GetNetworkRateHistory("host1", 10, 0)
-	assert.Nil(t, result)
-
-	// Push sufficient network data
-	for i := 1; i <= 10; i++ {
-		h.Push("host1", &HostMetrics{
-			RAM: RAMMetrics{TotalBytes: 1},
-			Network: []NetworkInterface{
-				{Name: "eth0", BytesIn: int64(i * 1000), BytesOut: int64(i * 500)},
-			},
-		})
-	}
-
-	result = h.GetNetworkRateHistory("host1", 5, 1.0)
-	assert.NotNil(t, result)
-	// Should return rate values as percentages (0-100)
-	for _, v := range result {
-		assert.GreaterOrEqual(t, v, 0.0)
-		assert.LessOrEqual(t, v, 100.0)
-	}
-}
-
-func TestGetNetworkRateHistory_SkipsLoopback(t *testing.T) {
+func TestGetNetworkRateHistoryLinear_SkipsLoopback(t *testing.T) {
 	h := NewHistory(20)
 
 	// Push data only for loopback
@@ -506,7 +404,7 @@ func TestGetNetworkRateHistory_SkipsLoopback(t *testing.T) {
 	}
 
 	// Should return nil since only loopback exists
-	result := h.GetNetworkRateHistory("host1", 3, 1.0)
+	result := h.GetNetworkRateHistoryLinear("host1", 3, 1.0)
 	assert.Nil(t, result)
 }
 

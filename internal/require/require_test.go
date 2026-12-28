@@ -101,21 +101,6 @@ func TestCache(t *testing.T) {
 		assert.False(t, ok1, "host1 should be cleared")
 		assert.True(t, ok2, "host2 should still exist")
 	})
-
-	t.Run("clear all", func(t *testing.T) {
-		cache := NewCache()
-
-		cache.Set("host1", "go", CheckResult{Name: "go", Satisfied: true})
-		cache.Set("host2", "node", CheckResult{Name: "node", Satisfied: true})
-
-		cache.ClearAll()
-
-		_, ok1 := cache.Get("host1", "go")
-		_, ok2 := cache.Get("host2", "node")
-
-		assert.False(t, ok1)
-		assert.False(t, ok2)
-	})
 }
 
 func TestFilterMissing(t *testing.T) {

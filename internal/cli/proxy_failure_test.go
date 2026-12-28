@@ -85,7 +85,9 @@ func TestConnectionError_AllHostsUnreachableKeepsEachFailure(t *testing.T) {
 	assert.Equal(t, ErrCodeSSHConnectionFail, result.Code)
 	assert.Equal(t, "Couldn't connect to any host (tried: a, b)", result.Message)
 	for _, alias := range []string{"a-jump", "b-jump"} {
-		assert.Contains(t, err.Error(), "probe "+alias+" failed: hostname not found via jump host 'bastion'")
+		failure := "probe " + alias + " failed: hostname not found via jump host 'bastion'"
+		assert.Contains(t, err.Error(), failure)
+		assert.Contains(t, result.Cause, failure)
 	}
 }
 

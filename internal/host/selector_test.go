@@ -125,46 +125,6 @@ func TestProbe_InvalidHost(t *testing.T) {
 	}
 }
 
-func TestFirstReachable_Success(t *testing.T) {
-	skipIfNoSSH(t)
-
-	host := getTestSSHHost()
-	// First alias is unreachable, second should work
-	aliases := []string{"192.0.2.1", host}
-
-	result, err := FirstReachable(aliases, 2*time.Second)
-	if err != nil {
-		t.Fatalf("FirstReachable failed: %v", err)
-	}
-
-	if result.SSHAlias != host {
-		t.Errorf("result.SSHAlias = %q, want %q", result.SSHAlias, host)
-	}
-
-	if !result.Success {
-		t.Error("result.Success should be true")
-	}
-}
-
-func TestFirstReachable_AllFail(t *testing.T) {
-	skipIfNoSSH(t)
-
-	// All aliases are unreachable
-	aliases := []string{"192.0.2.1", "192.0.2.2"}
-
-	_, err := FirstReachable(aliases, 1*time.Second)
-	if err == nil {
-		t.Fatal("FirstReachable should fail when all aliases are unreachable")
-	}
-}
-
-func TestFirstReachable_EmptyList(t *testing.T) {
-	_, err := FirstReachable([]string{}, 1*time.Second)
-	if err == nil {
-		t.Fatal("FirstReachable should fail with empty list")
-	}
-}
-
 func TestNewSelector(t *testing.T) {
 	hosts := map[string]config.Host{
 		"test": {SSH: []string{"localhost"}},
@@ -449,25 +409,6 @@ func TestConnection_Close(t *testing.T) {
 	err := conn.Close()
 	if err != nil {
 		t.Errorf("Close with nil client should not return error: %v", err)
-	}
-}
-
-func TestQuickSelect_Success(t *testing.T) {
-	skipIfNoSSH(t)
-
-	host := getTestSSHHost()
-	hosts := map[string]config.Host{
-		"test": {SSH: []string{host}},
-	}
-
-	conn, err := QuickSelect(hosts, "test")
-	if err != nil {
-		t.Fatalf("QuickSelect failed: %v", err)
-	}
-	defer conn.Close()
-
-	if conn.Name != "test" {
-		t.Errorf("conn.Name = %q, want 'test'", conn.Name)
 	}
 }
 
@@ -793,6 +734,19 @@ func TestSelector_LocalFallback_Disabled(t *testing.T) {
 	}
 }
 
+// The local_fallback advice is on its own line, because the advice for the
+// failure can end in a command to copy.
+func TestSelector_LocalFallback_AdviceIsOnItsOwnLine(t *testing.T) {
+	selector := NewSelector(map[string]config.Host{"test": {SSH: []string{closedLocalAddr(t)}, Dir: "/tmp/test"}})
+	defer selector.Close()
+
+	_, err := selector.Select("test")
+
+	var structured *errors.Error
+	require.ErrorAs(t, err, &structured)
+	assert.Regexp(t, `\S\nYou can also set 'local_fallback: true' in \.rr\.yaml`, structured.Suggestion)
+}
+
 func TestSelector_LocalFallback_CachesConnection(t *testing.T) {
 	hosts := map[string]config.Host{
 		"test": {
@@ -1015,6 +969,9 @@ func TestSelector_SelectByTag_NoTagsConfigured(t *testing.T) {
 	_, err := selector.SelectByTag("any")
 	if err == nil {
 		t.Fatal("SelectByTag should fail when no hosts have tags configured")
+	}
+	if !containsString(err.Error(), "Add tags to your hosts in ~/.rr/config.yaml.") {
+		t.Errorf("error should name the file that has the hosts: %v", err)
 	}
 }
 

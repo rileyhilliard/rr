@@ -98,46 +98,6 @@ func TestWriteJSONSuccess_NilData(t *testing.T) {
 	assert.Nil(t, env.Error)
 }
 
-func TestWriteJSONError_AllFields(t *testing.T) {
-	var buf bytes.Buffer
-
-	details := map[string]string{"host": "example.com"}
-	err := WriteJSONError(&buf, ErrCodeSSHTimeout, "Connection timed out", "Check network connectivity", details)
-	require.NoError(t, err)
-
-	var env JSONEnvelope
-	err = json.Unmarshal(buf.Bytes(), &env)
-	require.NoError(t, err)
-
-	assert.False(t, env.Success)
-	assert.Nil(t, env.Data)
-	require.NotNil(t, env.Error)
-
-	assert.Equal(t, ErrCodeSSHTimeout, env.Error.Code)
-	assert.Equal(t, "Connection timed out", env.Error.Message)
-	assert.Equal(t, "Check network connectivity", env.Error.Suggestion)
-
-	detailsMap, ok := env.Error.Details.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "example.com", detailsMap["host"])
-}
-
-func TestWriteJSONError_NoSuggestion(t *testing.T) {
-	var buf bytes.Buffer
-
-	err := WriteJSONError(&buf, ErrCodeUnknown, "Something went wrong", "", nil)
-	require.NoError(t, err)
-
-	var env JSONEnvelope
-	err = json.Unmarshal(buf.Bytes(), &env)
-	require.NoError(t, err)
-
-	assert.False(t, env.Success)
-	assert.Equal(t, ErrCodeUnknown, env.Error.Code)
-	assert.Empty(t, env.Error.Suggestion)
-	assert.Nil(t, env.Error.Details)
-}
-
 func assertExitOne(t *testing.T, err error) {
 	t.Helper()
 	code, ok := errors.GetExitCode(err)
@@ -224,6 +184,30 @@ func TestErrorToJSON_GenericError(t *testing.T) {
 	assert.Equal(t, ErrCodeUnknown, result.Code)
 	assert.Equal(t, "generic error message", result.Message)
 	assert.Empty(t, result.Suggestion)
+}
+
+func TestErrorToJSON_Cause(t *testing.T) {
+	inner := errors.WrapWithCode(fmt.Errorf("connection lost"), errors.ErrSSH, "Couldn't run: echo token", "Check the network.")
+	unreachable := errors.WrapWithCode(fmt.Errorf("timed out"), errors.ErrSSH, "Can't connect to host 'a'", "Check the network.")
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"no cause", errors.New(errors.ErrConfig, "bad key", ""), ""},
+		{"plain cause", errors.WrapWithCode(fmt.Errorf("yaml: line 2: did not find ']'"), errors.ErrConfig, "Couldn't read the config file", ""), "yaml: line 2: did not find ']'"},
+		{"only the root of a chain", errors.WrapWithCode(inner, errors.ErrLock, "Lock command failed", ""), "connection lost"},
+		{"root of a chain with a plain error in it", errors.WrapWithCode(fmt.Errorf("claim: %w", inner), errors.ErrLock, "Lock command failed", ""), "connection lost"},
+		{"no cause under it", errors.WrapWithCode(errors.New(errors.ErrSSH, "No key", "Add one."), errors.ErrLock, "Lock command failed", ""), "No key"},
+		{"joined", errors.WrapWithCode(stderrors.Join(unreachable, fmt.Errorf("b: refused")), errors.ErrSSH, "Couldn't connect", ""), "Can't connect to host 'a': timed out; b: refused"},
+		{"several lines with colors", errors.WrapWithCode(fmt.Errorf("yaml:\n  line 2: \x1b[31mbad\x1b[0m"), errors.ErrConfig, "Couldn't read it", ""), "yaml: line 2: bad"},
+		{"message already says it", errors.WrapWithCode(fmt.Errorf("unknown flag: --x"), errors.ErrConfig, "unknown flag: --x", ""), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ErrorToJSON(tt.err).Cause)
+		})
+	}
 }
 
 func TestMapErrorCode_Table(t *testing.T) {
@@ -689,27 +673,6 @@ func TestWritePhaseEvent_SuppressPhasesBehavior(t *testing.T) {
 			if tt.wantContains != "" {
 				assert.Contains(t, output, tt.wantContains)
 			}
-		})
-	}
-}
-
-// The cause is what tells an agent which line or file is wrong.
-func TestErrorToJSON_Cause(t *testing.T) {
-	plain := stderrors.New("yaml: line 3: did not find ','")
-	inner := errors.WrapWithCode(plain, errors.ErrConfig, "Couldn't parse it", "Fix it")
-	tests := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"none", errors.New(errors.ErrConfig, "bad", ""), ""},
-		{"a plain error", errors.WrapWithCode(plain, errors.ErrConfig, "Couldn't read it", ""), "yaml: line 3: did not find ','"},
-		{"a structured error", errors.WrapWithCode(inner, errors.ErrConfig, "Couldn't read it", ""), "Couldn't parse it: yaml: line 3: did not find ','"},
-		{"one the message has", errors.WrapWithCode(plain, errors.ErrConfig, "Couldn't read it: "+plain.Error(), ""), ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, ErrorToJSON(tt.err).Cause)
 		})
 	}
 }

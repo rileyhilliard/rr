@@ -56,7 +56,7 @@ func TestGetToolInstaller(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			installer, ok := GetToolInstaller(tt.toolName)
+			installer, ok := toolInstallers[tt.toolName]
 			assert.Equal(t, tt.wantOk, ok)
 			if ok {
 				assert.Equal(t, tt.toolName, installer.Name)
@@ -201,7 +201,7 @@ func TestInstallers_DownloadTheHostsOwnArchitecture(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			installer, ok := GetToolInstaller(tt.tool)
+			installer, ok := toolInstallers[tt.tool]
 			require.True(t, ok)
 
 			calls, stderr, err := runInstallerWithStubs(t, installer.Installers[tt.os], tt.cpu, "bash", "-c")
@@ -224,7 +224,7 @@ func TestInstallers_LinuxRunsInANonPOSIXLoginShell(t *testing.T) {
 	for shell, args := range shells {
 		for _, tool := range []string{"kubectl", "aws"} {
 			t.Run(shell+" "+tool, func(t *testing.T) {
-				installer, ok := GetToolInstaller(tool)
+				installer, ok := toolInstallers[tool]
 				require.True(t, ok)
 
 				calls, stderr, err := runInstallerWithStubs(t, installer.Installers["linux"], "aarch64", shell, args...)
@@ -238,7 +238,7 @@ func TestInstallers_LinuxRunsInANonPOSIXLoginShell(t *testing.T) {
 }
 
 func TestInstallers_AwsMacPkgFailsOnHTTPError(t *testing.T) {
-	installer, ok := GetToolInstaller("aws")
+	installer, ok := toolInstallers["aws"]
 	require.True(t, ok)
 
 	calls, stderr, err := runInstallerWithStubs(t, installer.Installers["darwin"], "arm64", "bash", "-c")
@@ -260,7 +260,7 @@ func TestInstallers_UnknownCPUStopsBeforeDownloading(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.tool+" "+tt.os, func(t *testing.T) {
-			installer, ok := GetToolInstaller(tt.tool)
+			installer, ok := toolInstallers[tt.tool]
 			require.True(t, ok)
 
 			calls, stderr, err := runInstallerWithStubs(t, installer.Installers[tt.os], "riscv64", "bash", "-c")

@@ -460,7 +460,7 @@ func TestRenderParallelResult_MachineMode_IncludesFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "")
+		renderParallelResult(result, nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -500,7 +500,7 @@ func TestRenderParallelResult_MachineMode_SuccessHasNoFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "")
+		renderParallelResult(result, nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -527,7 +527,7 @@ func TestRenderParallelResult_MachineMode_NoTests(t *testing.T) {
 	}
 
 	event := resultEvent(t, parseEvents(t, captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "")
+		renderParallelResult(result, nil, "test", "", false)
 	})))
 
 	assert.Equal(t, true, event.Details["no_tests"])

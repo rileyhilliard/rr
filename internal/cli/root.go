@@ -239,9 +239,9 @@ func handleUnknownCommand(err error) int {
 }
 
 // unknownCommandError builds the error for an unknown command, explaining
-// a config problem when that's why a task isn't registered. The error
-// envelope has no room for a cause, so in structured mode a config problem
-// is reported as the config error itself.
+// a config problem when that's why a task isn't registered. In
+// structured mode a config problem is reported as the config error itself, so
+// that its code is the one to branch on.
 func unknownCommandError(err error, pretty bool) error {
 	unknownCmd := extractUnknownCommand(err)
 
@@ -473,11 +473,6 @@ func isCompletionRequest(cmd *cobra.Command) bool {
 	return name == cobra.ShellCompRequestCmd || name == cobra.ShellCompNoDescRequestCmd
 }
 
-// GetRootCmd returns the root command for testing and subcommand registration.
-func GetRootCmd() *cobra.Command {
-	return rootCmd
-}
-
 // Config returns the config file path flag value.
 func Config() string {
 	return cfgFile
@@ -491,9 +486,4 @@ func Verbose() bool {
 // Quiet returns the quiet flag value.
 func Quiet() bool {
 	return quiet
-}
-
-// NoColor returns the no-color flag value.
-func NoColor() bool {
-	return noColor
 }

@@ -312,21 +312,6 @@ func inCheckout(dir, home string) bool {
 	}
 }
 
-// LoadOrDefault loads config from the found path, or returns defaults if not found.
-// This is useful for commands like 'rr init' that should work without existing config.
-func LoadOrDefault() (*Config, error) {
-	path, err := Find("")
-	if err != nil {
-		return nil, err
-	}
-
-	if path == "" {
-		return DefaultConfig(), nil
-	}
-
-	return Load(path)
-}
-
 // ConfigSource indicates where configuration was loaded from.
 type ConfigSource int
 

@@ -289,26 +289,6 @@ func ShellGroup(s string) string {
 	return "{ " + s + "\n}"
 }
 
-// ExecuteLocalTask is a convenience function for local task execution.
-// Uses the current working directory and standard output.
-func ExecuteLocalTask(task *config.TaskConfig, env map[string]string) (*TaskResult, error) {
-	workDir, err := os.Getwd()
-	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrExec,
-			"Couldn't figure out the current directory",
-			"Check that the directory still exists and you have access.")
-	}
-
-	// Create a local connection
-	conn := &host.Connection{
-		Name:    "local",
-		Alias:   "local",
-		IsLocal: true,
-	}
-
-	return ExecuteTask(context.Background(), conn, task, nil, env, workDir, os.Stdout, os.Stderr, nil)
-}
-
 // DefaultShell is used when no shell is configured.
 // Falls back to /bin/bash if $SHELL is unset.
 const DefaultShell = "${SHELL:-/bin/bash}"

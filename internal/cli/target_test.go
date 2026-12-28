@@ -396,6 +396,23 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		assert.Contains(t, stdout, "2 passed")
 	})
 
+	// The runs of a repeated command aren't tasks, so there's no task to retry.
+	t.Run("failed repeats give no retry advice", func(t *testing.T) {
+		withPrettyOutput(t)
+		withGlobalHosts(t)
+		inProject(t, "version: 1\ntasks:\n  t:\n    run: \"false\"\n")
+		for name, run := range map[string]func() (int, error){
+			"rr run":    func() (int, error) { return runRepeated("false", 2, "", "", true, "") },
+			"rr <task>": func() (int, error) { return runTaskRepeated("t", nil, 2, "", "", true) },
+		} {
+			var runErr error
+			stdout, _ := runCaptured(t, func() { _, runErr = run() })
+			require.NoError(t, runErr, name)
+			assert.Contains(t, stdout, "2 failed", name)
+			assert.NotContains(t, stdout, "Retry Failed Tasks", name)
+		}
+	})
+
 	t.Run("parallel task --local", func(t *testing.T) {
 		withStructuredOutput(t)
 		withGlobalHosts(t)

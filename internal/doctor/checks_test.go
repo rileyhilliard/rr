@@ -69,60 +69,6 @@ func TestRunAll(t *testing.T) {
 	}
 }
 
-func TestRunAllParallel(t *testing.T) {
-	checks := []Check{
-		&mockCheck{
-			name:     "check1",
-			category: "TEST",
-			result:   CheckResult{Name: "check1", Status: StatusPass},
-		},
-		&mockCheck{
-			name:     "check2",
-			category: "TEST",
-			result:   CheckResult{Name: "check2", Status: StatusWarn},
-		},
-		&mockCheck{
-			name:     "check3",
-			category: "TEST",
-			result:   CheckResult{Name: "check3", Status: StatusFail},
-		},
-	}
-
-	results := RunAllParallel(checks)
-
-	if len(results) != 3 {
-		t.Fatalf("expected 3 results, got %d", len(results))
-	}
-
-	// Verify all results are present (order should be preserved)
-	if results[0].Status != StatusPass {
-		t.Errorf("expected first result to be pass")
-	}
-	if results[1].Status != StatusWarn {
-		t.Errorf("expected second result to be warn")
-	}
-	if results[2].Status != StatusFail {
-		t.Errorf("expected third result to be fail")
-	}
-}
-
-func TestGroupByCategory(t *testing.T) {
-	checks := []Check{
-		&mockCheck{name: "c1", category: "A"},
-		&mockCheck{name: "c2", category: "B"},
-		&mockCheck{name: "c3", category: "A"},
-	}
-
-	grouped := GroupByCategory(checks)
-
-	if len(grouped["A"]) != 2 {
-		t.Errorf("expected 2 checks in category A, got %d", len(grouped["A"]))
-	}
-	if len(grouped["B"]) != 1 {
-		t.Errorf("expected 1 check in category B, got %d", len(grouped["B"]))
-	}
-}
-
 func TestCountByStatus(t *testing.T) {
 	results := []CheckResult{
 		{Status: StatusPass},

@@ -10,6 +10,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/output/formatters"
 )
 
 // Machine mode flag - kept for backward compatibility (now a no-op since structured is default)
@@ -75,7 +76,7 @@ type JSONEnvelope struct {
 type JSONError struct {
 	Code       string      `json:"code"`
 	Message    string      `json:"message"`
-	Cause      string      `json:"cause,omitempty"` // what the system or tool underneath said
+	Cause      string      `json:"cause,omitempty"` // the underlying error, when it adds to Message
 	Suggestion string      `json:"suggestion,omitempty"`
 	Details    interface{} `json:"details,omitempty"`
 }
@@ -104,20 +105,6 @@ func WriteJSONSuccess(w io.Writer, data interface{}) error {
 	env := JSONEnvelope{
 		Success: true,
 		Data:    data,
-	}
-	return writeJSONEnvelope(w, env)
-}
-
-// WriteJSONError writes an error response to the writer.
-func WriteJSONError(w io.Writer, code, message, suggestion string, details interface{}) error {
-	env := JSONEnvelope{
-		Success: false,
-		Error: &JSONError{
-			Code:       code,
-			Message:    message,
-			Suggestion: suggestion,
-			Details:    details,
-		},
 	}
 	return writeJSONEnvelope(w, env)
 }
@@ -174,26 +161,6 @@ func ErrorToJSON(err error) *JSONError {
 	}
 }
 
-// causeText is what's underneath err, for a reader who has its message. Empty
-// when that says nothing more.
-func causeText(err *errors.Error) string {
-	if err.Cause == nil {
-		return ""
-	}
-	text := err.Cause.Error()
-	var inner *errors.Error
-	if stderrors.As(err.Cause, &inner) { // its Error() is laid out for a terminal
-		text = inner.Message
-		if deeper := causeText(inner); deeper != "" {
-			text += ": " + deeper
-		}
-	}
-	if strings.Contains(err.Message, text) {
-		return ""
-	}
-	return text
-}
-
 // internalToPublicCode maps each internal error code to its machine-readable
 // public code. Errors are classified where they're created, so this is a pure
 // lookup: message text never affects the result.
@@ -216,6 +183,51 @@ func mapErrorCode(internalCode string) string {
 		return code
 	}
 	return ErrCodeUnknown
+}
+
+// causeText returns what's at the bottom of err, on one line. It's empty when
+// err's message already says it. The messages in between are left out: they
+// can hold a whole command that rr ran, and err's own message is the summary.
+func causeText(err *errors.Error) string {
+	if err.Cause == nil {
+		return ""
+	}
+	text := string(formatters.StripANSI([]byte(rootText(err.Cause))))
+	text = strings.Join(strings.Fields(text), " ")
+	if strings.Contains(err.Message, text) {
+		return ""
+	}
+	return text
+}
+
+// rootText returns the text of the error at the bottom of err. Errors joined
+// together (one per host or alias) each keep their message, to say which one
+// failed how.
+func rootText(err error) string {
+	switch e := err.(type) { //nolint:errorlint // walks the chain itself
+	case *host.ProbeError:
+		return e.Error()
+	case interface{ Unwrap() []error }:
+		var texts []string
+		for _, one := range e.Unwrap() {
+			text := rootText(one)
+			if s, ok := one.(*errors.Error); ok && s.Cause != nil { //nolint:errorlint // see above
+				text = s.Message + ": " + text
+			}
+			texts = append(texts, text)
+		}
+		return strings.Join(texts, "; ")
+	case *errors.Error:
+		if e.Cause == nil {
+			return e.Message
+		}
+		return rootText(e.Cause)
+	}
+	var structured *errors.Error
+	if stderrors.As(err, &structured) {
+		return rootText(structured)
+	}
+	return err.Error()
 }
 
 // probeErrorToJSON converts a probe error to JSON with specific SSH error codes.

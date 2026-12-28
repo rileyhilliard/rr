@@ -1133,52 +1133,41 @@ func TestValidateLock(t *testing.T) {
 }
 
 func TestValidateMonitor(t *testing.T) {
-	validHost := map[string]Host{
-		"mini": {SSH: []string{"mini"}, Dir: "~/test"},
-	}
-
 	tests := []struct {
 		name    string
 		monitor MonitorConfig
-		hosts   map[string]Host
 		wantErr bool
 		errMsg  string
 	}{
 		{
 			name:    "valid defaults",
 			monitor: MonitorConfig{Interval: "2s"},
-			hosts:   validHost,
 			wantErr: false,
 		},
 		{
 			name:    "empty interval (uses default)",
 			monitor: MonitorConfig{Interval: ""},
-			hosts:   validHost,
 			wantErr: false,
 		},
 		{
 			name:    "invalid interval format",
 			monitor: MonitorConfig{Interval: "abc"},
-			hosts:   validHost,
 			wantErr: true,
 			errMsg:  "doesn't look like a valid duration",
 		},
 		{
 			name:    "valid interval with minutes",
 			monitor: MonitorConfig{Interval: "1m30s"},
-			hosts:   validHost,
 			wantErr: false,
 		},
 		{
 			name:    "valid timeout",
 			monitor: MonitorConfig{Interval: "2s", Timeout: "15s"},
-			hosts:   validHost,
 			wantErr: false,
 		},
 		{
 			name:    "invalid timeout format",
 			monitor: MonitorConfig{Interval: "2s", Timeout: "8 seconds"},
-			hosts:   validHost,
 			wantErr: true,
 			errMsg:  "monitor.timeout",
 		},
@@ -1188,7 +1177,6 @@ func TestValidateMonitor(t *testing.T) {
 				Interval: "2s",
 				Exclude:  []string{""},
 			},
-			hosts:   validHost,
 			wantErr: true,
 			errMsg:  "empty entry",
 		},
@@ -1198,7 +1186,6 @@ func TestValidateMonitor(t *testing.T) {
 				Interval: "2s",
 				Exclude:  []string{"nonexistent"},
 			},
-			hosts:   validHost,
 			wantErr: false, // non-existent host is allowed (just a warning)
 		},
 		{
@@ -1209,7 +1196,6 @@ func TestValidateMonitor(t *testing.T) {
 					CPU: ThresholdValues{Warning: 150, Critical: 90},
 				},
 			},
-			hosts:   validHost,
 			wantErr: true,
 			errMsg:  "needs to be 0-100",
 		},
@@ -1221,7 +1207,6 @@ func TestValidateMonitor(t *testing.T) {
 					CPU: ThresholdValues{Warning: 95, Critical: 90},
 				},
 			},
-			hosts:   validHost,
 			wantErr: true,
 			errMsg:  "is higher than critical",
 		},
@@ -1229,7 +1214,7 @@ func TestValidateMonitor(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateMonitor(tt.monitor, tt.hosts)
+			err := validateMonitorConfig(tt.monitor)
 			if tt.wantErr {
 				assert.Error(t, err)
 				if tt.errMsg != "" {
@@ -1331,21 +1316,6 @@ func TestValidateThresholds(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestLoadOrDefault(t *testing.T) {
-	// Change to a directory without config
-	dir := t.TempDir()
-	oldWd, _ := os.Getwd()
-	err := os.Chdir(dir)
-	require.NoError(t, err)
-	defer os.Chdir(oldWd)
-
-	cfg, err := LoadOrDefault()
-	require.NoError(t, err)
-	assert.NotNil(t, cfg)
-	assert.Equal(t, CurrentConfigVersion, cfg.Version)
-	assert.Empty(t, cfg.Host)
 }
 
 func TestDependencyItemUnmarshal(t *testing.T) {

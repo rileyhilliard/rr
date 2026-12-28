@@ -1294,7 +1294,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 		return errorExitCode(err), err
 	}
 
-	return renderParallelResult(result, logWriter, taskName+"-repeat", target.reason), nil
+	return renderParallelResult(result, logWriter, taskName+"-repeat", target.reason, true), nil
 }
 
 // repeatedCommand is the command each run of 'rr <task> --repeat' executes,

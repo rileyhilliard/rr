@@ -57,11 +57,3 @@ func (c *Cache) Clear(host string) {
 
 	delete(c.results, host)
 }
-
-// ClearAll removes all cached results.
-func (c *Cache) ClearAll() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.results = make(map[string]map[string]CheckResult)
-}

@@ -61,8 +61,3 @@ func SetVersionInfo(v, c, d string) {
 	commit = c
 	date = d
 }
-
-// GetVersion returns the current version string.
-func GetVersion() string {
-	return version
-}

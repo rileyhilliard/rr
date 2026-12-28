@@ -421,62 +421,6 @@ func printDoctorSummary(results []doctor.CheckResult) {
 	fmt.Println()
 }
 
-// outputDoctorText outputs results in human-readable format (non-progressive, used by tests).
-//
-//nolint:unparam // error return reserved for future use
-func outputDoctorText(checks []doctor.Check, results []doctor.CheckResult) error {
-	successStyle := lipgloss.NewStyle().Foreground(ui.ColorSuccess)
-	errorStyle := lipgloss.NewStyle().Foreground(ui.ColorError)
-	warnStyle := lipgloss.NewStyle().Foreground(ui.ColorWarning)
-	mutedStyle := lipgloss.NewStyle().Foreground(ui.ColorMuted)
-	headerStyle := lipgloss.NewStyle().Bold(true)
-
-	fmt.Println()
-	fmt.Println(headerStyle.Render("Road Runner Diagnostic Report"))
-	fmt.Println()
-
-	// Group checks by category
-	categoryOrder := []string{"CONFIG", "SSH", "HOSTS", "DEPENDENCIES", "PATH", "REMOTE", "REQUIREMENTS"}
-	grouped := make(map[string][]int) // category -> indices
-
-	for i, check := range checks {
-		cat := check.Category()
-		grouped[cat] = append(grouped[cat], i)
-	}
-
-	// Render each category
-	for _, category := range categoryOrder {
-		indices, ok := grouped[category]
-		if !ok || len(indices) == 0 {
-			continue
-		}
-
-		fmt.Println(headerStyle.Render(category))
-
-		// Special handling for HOSTS category to show nested alias results
-		switch category {
-		case "HOSTS":
-			renderHostsCategory(checks, results, indices)
-		case "DEPENDENCIES":
-			renderDepsCategory(checks, results, indices)
-		default:
-			for _, idx := range indices {
-				result := results[idx]
-				renderCheckResult(result, successStyle, errorStyle, warnStyle, mutedStyle)
-			}
-		}
-
-		fmt.Println()
-	}
-
-	// Render summary divider
-	fmt.Println(strings.Repeat("\u2501", 60))
-	fmt.Println()
-
-	printDoctorSummary(results)
-	return nil
-}
-
 // renderCheckResult renders a single check result.
 func renderCheckResult(result doctor.CheckResult, successStyle, errorStyle, warnStyle, mutedStyle lipgloss.Style) {
 	var symbol string

@@ -687,7 +687,6 @@ func handleRsyncError(err error, hostName string, stderrOutput string) error {
 	// rsync exit codes have specific meanings
 	// See: https://download.samba.org/pub/rsync/rsync.1
 	exitCode := exitErr.ExitCode()
-	var msg, suggestion string
 
 	// Check for rsync version incompatibility first (before generic exit code handling)
 	if isRsyncVersionError(stderrOutput) {
@@ -696,6 +695,14 @@ func handleRsyncError(err error, hostName string, stderrOutput string) error {
 			rsyncVersionSuggestion())
 	}
 
+	msg, suggestion, _ := rsyncExitDescription(exitCode, hostName)
+	return errors.WrapWithCode(err, errors.ErrSync, msg, suggestion)
+}
+
+// rsyncExitDescription maps an rsync exit code to a message and a suggestion.
+// known is false for a code with no entry of its own, which gets a generic message.
+func rsyncExitDescription(exitCode int, hostName string) (msg, suggestion string, known bool) {
+	known = true
 	switch exitCode {
 	case 1:
 		msg = "rsync syntax or usage error"
@@ -728,11 +735,12 @@ func handleRsyncError(err error, hostName string, stderrOutput string) error {
 		msg = fmt.Sprintf("SSH connection to '%s' failed", hostName)
 		suggestion = "Check that the host is reachable: ssh " + hostName
 	default:
+		known = false
 		msg = fmt.Sprintf("rsync exited with code %d", exitCode)
 		suggestion = "Check the output above for specific error details"
 	}
 
-	return errors.WrapWithCode(err, errors.ErrSync, msg, suggestion)
+	return msg, suggestion, known
 }
 
 // InvalidationNotifyFunc is called when a stale directory is about to be

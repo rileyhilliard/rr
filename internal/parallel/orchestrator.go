@@ -321,8 +321,3 @@ func (o *Orchestrator) project() *config.Config {
 	}
 	return o.resolved.Project
 }
-
-// GetOutputManager returns the output manager for external access.
-func (o *Orchestrator) GetOutputManager() *OutputManager {
-	return o.outputMgr
-}

@@ -21,6 +21,9 @@ type SummaryConfig struct {
 	LogDir string
 	// MaxOutputLines limits the number of output lines shown per failed task.
 	MaxOutputLines int
+	// Repeated means the results are runs of one command (--repeat), so there
+	// are no tasks to retry by name.
+	Repeated bool
 }
 
 // DefaultSummaryConfig returns default summary configuration.
@@ -34,11 +37,12 @@ func DefaultSummaryConfig() SummaryConfig {
 
 // RenderSummary prints a formatted summary of parallel execution results.
 // See RenderSummaryTo for outcomes.
-func RenderSummary(result *Result, outcomes []formatters.Outcome, logDir string) {
+func RenderSummary(result *Result, outcomes []formatters.Outcome, logDir string, repeated bool) {
 	RenderSummaryTo(os.Stdout, result, outcomes, SummaryConfig{
 		ShowLogs:       logDir != "",
 		LogDir:         logDir,
 		MaxOutputLines: 10,
+		Repeated:       repeated,
 	})
 }
 
@@ -175,7 +179,7 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 	fmt.Fprintln(w)
 
 	// Actionable suggestions for failures
-	if result.Failed > 0 {
+	if result.Failed > 0 && !cfg.Repeated {
 		fmt.Fprintln(w, headerStyle.Render("Retry Failed Tasks:"))
 		fmt.Fprintln(w)
 
@@ -191,22 +195,6 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 	}
 
 	fmt.Fprintln(w, divider)
-}
-
-// FormatBriefSummary returns a one-line summary string.
-func FormatBriefSummary(result *Result) string {
-	if result == nil {
-		return "No results"
-	}
-
-	total := len(result.TaskResults)
-	if result.Failed == 0 {
-		return fmt.Sprintf("%d/%d tasks passed (%s)",
-			result.Passed, total, formatDuration(result.Duration))
-	}
-
-	return fmt.Sprintf("%d passed, %d failed of %d tasks (%s)",
-		result.Passed, result.Failed, total, formatDuration(result.Duration))
 }
 
 // sanitizeTaskName converts a task name to a safe filename.

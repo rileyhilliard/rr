@@ -81,19 +81,9 @@ func SuccessStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(ColorSuccess)
 }
 
-// ErrorStyle returns a style for error messages.
-func ErrorStyle() lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(ColorError)
-}
-
 // WarningStyle returns a style for warning messages.
 func WarningStyle() lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(ColorWarning)
-}
-
-// InfoStyle returns a style for informational messages.
-func InfoStyle() lipgloss.Style {
-	return lipgloss.NewStyle().Foreground(ColorInfo)
 }
 
 // MutedStyle returns a style for muted/secondary text.

@@ -4,6 +4,9 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	rrerrors "github.com/rileyhilliard/rr/internal/errors"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestCategorizeProbeError_Timeout(t *testing.T) {
@@ -121,6 +124,28 @@ func TestProbeError_Unwrap(t *testing.T) {
 	unwrapped := probeErr.Unwrap()
 	if unwrapped != cause {
 		t.Errorf("Unwrap() = %v, want %v", unwrapped, cause)
+	}
+}
+
+// The detail is one line: never a structured error's layout and advice, which
+// can be a list of commands.
+func TestProbeError_DetailOfAStructuredCause(t *testing.T) {
+	encrypted := rrerrors.New(rrerrors.ErrSSH, "Found SSH key(s) but they're encrypted: id_a", "Add your key(s) to the agent:\n  ssh-add id_a")
+	tests := []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"plain", errors.New("boom"), "boom"},
+		{"structured", encrypted, "Found SSH key(s) but they're encrypted: id_a"},
+		{"structured with a cause", rrerrors.WrapWithCode(errors.New("boom"), rrerrors.ErrSSH, "Couldn't connect", "Try ssh."), "boom"},
+		{"structured in a structured one", rrerrors.WrapWithCode(encrypted, rrerrors.ErrSSH, "Couldn't connect", "Try ssh."), "Found SSH key(s) but they're encrypted: id_a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &ProbeError{SSHAlias: "dev", Reason: ProbeFailUnknown, Cause: tt.cause}
+			assert.Equal(t, "probe dev failed: unknown error ("+tt.want+")", err.Error())
+		})
 	}
 }
 

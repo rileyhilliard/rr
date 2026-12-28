@@ -1124,7 +1124,13 @@ func pullAndReport(ctx context.Context, conn *host.Connection, opts rrsync.PullO
 		}
 		WritePhaseEvent(ev)
 		if err := pull(ctx, conn, opts, nil); err != nil {
-			ev.Status, ev.Error = "failed", err.Error()
+			// No error envelope follows, so the event has it all.
+			jsonErr := ErrorToJSON(err)
+			ev.Status, ev.Error = "failed", jsonErr.Message
+			ev.Details = map[string]interface{}{"error": jsonErr}
+			if task != "" {
+				ev.Details["task"] = task
+			}
 			WritePhaseEvent(ev)
 			return false
 		}

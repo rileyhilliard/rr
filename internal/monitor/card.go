@@ -152,26 +152,6 @@ func (m Model) renderCommandLine(host string, width int) string {
 	return cmdStyle.Render("  > " + cmd)
 }
 
-// truncateErrorMsg extracts the most useful part of an error message and truncates to fit.
-func truncateErrorMsg(errMsg string, maxLen int) string {
-	// Extract the most relevant part of the error
-	// Common patterns: "Can't reach 'host' at addr: details" or "dial tcp: timeout"
-	msg := errMsg
-
-	// Look for common patterns and extract useful info
-	if idx := strings.Index(msg, ": "); idx > 0 && idx < len(msg)-2 {
-		// Get the part after the first colon, which usually has more detail
-		msg = msg[idx+2:]
-	}
-
-	// Truncate if too long
-	if len(msg) > maxLen && maxLen > 3 {
-		msg = msg[:maxLen-3] + "..."
-	}
-
-	return msg
-}
-
 // cachedCardBody returns the cached rendered body (graphs/metric sections) for
 // a host, invoking render on a cache miss. The body depends only on the host's
 // metrics, history, and the terminal dimensions (width sets the card width;
@@ -788,13 +768,6 @@ func (m Model) renderCardProcessLine(proc ProcessInfo, cores, rank, maxWidth int
 	}
 
 	return label + padding + rightContent
-}
-
-// RenderLoadAvg renders the system load average with time period labels.
-func RenderLoadAvg(loadAvg [3]float64) string {
-	label := LabelStyle.Render("Load")
-	values := ValueStyle.Render(fmt.Sprintf("%.2f (1m) · %.2f (5m) · %.2f (15m)", loadAvg[0], loadAvg[1], loadAvg[2]))
-	return fmt.Sprintf("%s %s", label, values)
 }
 
 // renderCompactCard renders a compact card for terminals 80-120 columns wide.

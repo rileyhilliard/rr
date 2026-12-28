@@ -3,7 +3,6 @@ package host
 import (
 	stderrors "errors"
 	"fmt"
-	"net"
 	"strings"
 	"time"
 
@@ -76,13 +75,19 @@ func (e *ProbeError) Error() string {
 	}
 	// The cause is usually the dial's formatted error, with its message and
 	// advice; its own cause (what the network or the proxy said) is the part
-	// worth showing on one line.
-	detail := e.Cause
+	// worth showing on one line. Without one, it's the message.
+	cause := e.Cause
+	detail := cause.Error()
 	var rrErr *errors.Error
-	if stderrors.As(e.Cause, &rrErr) && rrErr.Cause != nil {
-		detail = rrErr.Cause
+	for stderrors.As(cause, &rrErr) {
+		if rrErr.Cause == nil {
+			detail = rrErr.Message
+			break
+		}
+		cause = rrErr.Cause
+		detail = cause.Error()
 	}
-	return fmt.Sprintf("probe %s failed: %s (%v)", e.SSHAlias, e.Summary(), detail)
+	return fmt.Sprintf("probe %s failed: %s (%s)", e.SSHAlias, e.Summary(), detail)
 }
 
 func (e *ProbeError) Unwrap() error {
@@ -117,20 +122,6 @@ func ProbeAndConnect(sshAlias string, timeout time.Duration) (*sshutil.Client, t
 	return client, latency, nil
 }
 
-// ProbeTCP performs only a TCP connection test without SSH handshake.
-// Useful for quick reachability checks before attempting full SSH connection.
-func ProbeTCP(address string, timeout time.Duration) (time.Duration, error) {
-	start := time.Now()
-
-	conn, err := net.DialTimeout("tcp", address, timeout)
-	if err != nil {
-		return 0, categorizeProbeError(address, err)
-	}
-	defer conn.Close()
-
-	return time.Since(start), nil
-}
-
 // ProbeResult contains the result of probing a single SSH alias.
 type ProbeResult struct {
 	SSHAlias string
@@ -156,34 +147,6 @@ func ProbeAll(sshAliases []string, timeout time.Duration) []ProbeResult {
 	}
 
 	return results
-}
-
-// FirstReachable probes SSH aliases in order and returns the first successful one.
-// This is useful for fallback chains where you want the first working host.
-func FirstReachable(sshAliases []string, timeout time.Duration) (*ProbeResult, error) {
-	if len(sshAliases) == 0 {
-		return nil, errors.New(errors.ErrSSH,
-			"No SSH hosts configured",
-			"Add at least one SSH alias to the host configuration")
-	}
-
-	var lastErr error
-	for _, alias := range sshAliases {
-		latency, err := Probe(alias, timeout)
-		if err == nil {
-			return &ProbeResult{
-				SSHAlias: alias,
-				Latency:  latency,
-				Success:  true,
-			}, nil
-		}
-		lastErr = err
-	}
-
-	// All probes failed
-	return nil, errors.WrapWithCode(lastErr, errors.ErrSSH,
-		fmt.Sprintf("All SSH hosts unreachable (tried %d)", len(sshAliases)),
-		"Check your network connection and SSH configuration")
 }
 
 // categorizeProbeError converts a generic error into a ProbeError with
