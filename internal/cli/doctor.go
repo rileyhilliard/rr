@@ -696,6 +696,12 @@ func getSSHErrorSuggestion(err error, alias string) string {
 	case host.ProbeFailUnreachable:
 		return fmt.Sprintf("Check network connectivity: ping %s", hostPart)
 	case host.ProbeFailAuth:
+		// No key was refused, so key advice would mislead: the dial's own
+		// advice is to look for the agent's prompt.
+		var rrErr *rrerrors.Error
+		if errors.Is(err, sshutil.ErrAuthUnfinished) && errors.As(err, &rrErr) {
+			return rrErr.Suggestion
+		}
 		return "Check SSH key configuration: ssh-add -l\nOr add key: ssh-add ~/.ssh/id_ed25519"
 	case host.ProbeFailHostKey:
 		// Check if we have a detailed HostKeyMismatchError with specific suggestion

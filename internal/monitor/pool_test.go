@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -54,19 +55,9 @@ func TestPoolClose(t *testing.T) {
 	assert.Empty(t, pool.connections)
 }
 
-func TestPoolCloseOne(t *testing.T) {
-	hosts := map[string]config.Host{}
-	pool := NewPool(hosts, 10*time.Second)
-	assert.NotNil(t, pool)
-
-	// CloseOne on non-existent alias should not panic
-	pool.CloseOne("nonexistent")
-	assert.Empty(t, pool.connections)
-}
-
-// Note: Tests that require actual SSH connections are integration tests
-// and would need real hosts or mocking. The following tests verify
-// the pool behavior without actual connections.
+// Note: Tests that need a connection are in remote_round_test.go, which runs an
+// in-process SSH server. The following tests verify the pool behavior without
+// actual connections.
 
 func TestPoolConcurrency(t *testing.T) {
 	hosts := map[string]config.Host{}
@@ -77,7 +68,7 @@ func TestPoolConcurrency(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		go func() {
 			pool.GetConnectedVia("test")
-			pool.CloseOne("test")
+			pool.CloseClient("test", &sshutil.Client{})
 			done <- true
 		}()
 	}

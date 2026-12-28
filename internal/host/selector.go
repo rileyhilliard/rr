@@ -1,7 +1,9 @@
 package host
 
 import (
+	stderrors "errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -325,6 +327,12 @@ func (s *Selector) trySSHAliases(hostName string, host config.Host) (*Connection
 		OnEvent: s.eventHandler,
 	})
 	if err != nil {
+		// The dial can't give this advice itself: some callers use a fixed
+		// timeout, while this one is the user's probe_timeout.
+		var structured *errors.Error
+		if stderrors.Is(err, os.ErrDeadlineExceeded) && stderrors.As(err, &structured) {
+			structured.Suggestion += "\nIf the host is only slow, raise probe_timeout under defaults in ~/.rr/config.yaml."
+		}
 		return nil, err
 	}
 

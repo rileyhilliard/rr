@@ -8,6 +8,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -160,6 +161,33 @@ func TestHostConnectivityCheck_InjectedProbe(t *testing.T) {
 	result := check.Run()
 	assert.Equal(t, StatusWarn, result.Status)
 	assert.Len(t, check.Results, 2)
+}
+
+func TestHostConnectivityCheck_AuthenticationAdvice(t *testing.T) {
+	tests := []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"refused", stderrors.New("ssh: unable to authenticate"), "Check SSH key configuration: ssh-add -l"},
+		{"unfinished", sshutil.ErrAuthUnfinished, "look for the agent's prompt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			check := &HostConnectivityCheck{
+				HostName:   "alpha",
+				HostConfig: config.Host{SSH: []string{"alpha-lan"}},
+				Probe: func(aliases []string, _ time.Duration) []host.ProbeResult {
+					return []host.ProbeResult{{SSHAlias: aliases[0], Error: &host.ProbeError{
+						SSHAlias: aliases[0], Reason: host.ProbeFailAuth,
+						Cause: errors.WrapWithCode(tt.cause, errors.ErrSSH, "Dial failed", "look for the agent's prompt"),
+					}}}
+				},
+			}
+
+			assert.Equal(t, tt.want, check.Run().Suggestion)
+		})
+	}
 }
 
 // hostCheckWith builds a host check whose probe reports every alias as
