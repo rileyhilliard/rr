@@ -4,10 +4,13 @@
 
 version: 1
 
-# Hosts this project can use for load balancing (from ~/.rr/config.yaml)
+# Hosts this project can use for load balancing (from ~/.rr/config.yaml). rr
+# takes the first free one in this order. mbp is the dev machine itself and
+# runs in the checkout.
 hosts:
+  - prod
   - m4-mini
-  - m1-linux
+  - mbp
   - m1-mini
 
 # Run locally when all remote hosts fail or are unreachable
@@ -59,6 +62,7 @@ tasks:
   test-race:
     description: Run tests with race detector
     run: go test -race {args:-./...}
+    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   test-integration:
     description: Run integration tests (requires SSH)
@@ -67,10 +71,12 @@ tasks:
   coverage:
     description: Generate test coverage report (unit tests only)
     run: go test -race -coverprofile=coverage.out -covermode=atomic ./... && go tool cover -func=coverage.out
+    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   coverage-merged:
     description: Generate merged coverage report (unit + integration, mirrors CI)
     run: make coverage-merged
+    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   lint:
     description: Run golangci-lint
@@ -90,11 +96,13 @@ tasks:
 
   verify:
     description: Full verification (lint + test)
-    run: make verify
+    # Not `make verify`: it starts rr again on a machine that has it.
+    run: make verify-local
 
   ci:
     description: Run full CI suite locally
     run: make ci
+    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   clean:
     description: Remove build artifacts
