@@ -385,6 +385,10 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
+	if wf.Context().Err() != nil {
+		return 130, nil
+	}
+
 	exitCode := result.ExitCode()
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode = config.TimeoutExitCode

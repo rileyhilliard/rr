@@ -206,7 +206,8 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 
 // runRsyncPullContext executes rsync with the given arguments and handles
 // output. When ctx is done it interrupts rsync, then kills it after
-// pullStopGrace.
+// pullStopGrace. With progress set, it also waits for everything rsync started
+// to close its output.
 func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, hostName string, progress io.Writer) error {
 	cmd := exec.CommandContext(ctx, rsyncPath, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }

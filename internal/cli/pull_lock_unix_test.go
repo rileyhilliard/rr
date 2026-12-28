@@ -35,6 +35,7 @@ type pullTestHost struct {
 	lockDir    string
 	eventsFile string // the run's stderr
 	scriptedRsync
+	onFree func() // called when the lock is removed, before rr hears of it
 
 	mu            sync.Mutex
 	locked        bool
@@ -82,6 +83,7 @@ func startPullTestHost(t *testing.T, rsyncBody string) *pullTestHost {
 	require.NoError(t, os.MkdirAll(remoteDir, 0o755))
 	writeGlobalConfig(t, fmt.Sprintf("version: 1\nhosts:\n  box:\n    ssh: [rr-pull-test]\n    dir: %s\n", remoteDir))
 	writeTestSSHConfig(t, "rr-pull-test", h.serve(t))
+	hang := fmt.Sprintf("echo $$ > %s; exec sleep 20", h.pidFile)
 	inProject(t, `version: 1
 hosts: [box]
 lock:
@@ -92,6 +94,8 @@ tasks:
   report: {run: exit 3, pull: [report.txt]}
   plain-deps: {depends: [prep], run: exit 3}
   report-deps: {depends: [prep], run: exit 3, pull: [report.txt]}
+  hang: {run: "`+hang+`"}
+  hang-deps: {depends: [prep], run: "`+hang+`"}
 `)
 	return h
 }
@@ -191,6 +195,9 @@ func (h *pullTestHost) noteLock() {
 		events, _ := os.ReadFile(h.eventsFile)
 		h.eventsAtFree = string(events)
 		h.timesReleased++
+		if h.onFree != nil {
+			h.onFree()
+		}
 	}
 }
 
@@ -331,6 +338,53 @@ func TestPull_InterruptStopsPullAndFreesHost(t *testing.T) {
 			assert.Contains(t, failed[0].Error, "interrupted")
 			assert.False(t, hasResult(all), "an interrupted run has no result")
 		})
+	}
+}
+
+// Ctrl+C during the command exits 130 with no result, with or without
+// dependencies.
+func TestRunTask_InterruptedCommandExits130(t *testing.T) {
+	for _, task := range []string{"hang", "hang-deps"} {
+		t.Run(task, func(t *testing.T) {
+			h := startPullTestHost(t, "exit 0")
+			signalSelfOnceWritten(t, h.pidFile, os.Interrupt)
+
+			var code int
+			var err error
+			all, _ := h.run(t, func() { code, err = RunTask(TaskOptions{TaskName: task, SkipSync: true}) })
+
+			require.NoError(t, err)
+			assert.Equal(t, 130, code)
+			assert.False(t, hasResult(all), "an interrupted run has no result")
+		})
+	}
+}
+
+// Once the command and the pull are done, only the lock is left to release, so
+// a signal that arrives then doesn't take the result away.
+func TestPull_SignalDuringReleaseKeepsResult(t *testing.T) {
+	for _, path := range pullPaths() {
+		for name, run := range map[string]func() (int, error){"no pull": path.run, "pull": path.withPull} {
+			t.Run(path.name+", "+name, func(t *testing.T) {
+				h := startPullTestHost(t, "exit 0")
+				caught := make(chan os.Signal, 1)
+				signal.Notify(caught, os.Interrupt)
+				t.Cleanup(func() { signal.Stop(caught) })
+				h.onFree = func() {
+					_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+					<-caught
+					time.Sleep(50 * time.Millisecond) // for rr's own handler to cancel the run
+				}
+
+				var code int
+				var err error
+				all, _ := h.run(t, func() { code, err = run() })
+
+				require.NoError(t, err)
+				assert.Equal(t, 3, code)
+				assert.True(t, hasResult(all))
+			})
+		}
 	}
 }
 

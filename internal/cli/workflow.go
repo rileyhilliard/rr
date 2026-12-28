@@ -1032,13 +1032,15 @@ func ExecutePullPhase(wf *WorkflowContext, pullItems []config.PullItem, dest str
 // ExecutePullPhase), then releases the lock. A waiting run syncs as soon as it
 // gets the lock, and its --delete would remove files still being pulled. With
 // nothing to pull the lock is released at once. It reports whether the user
-// stopped rr meanwhile, for the caller to exit 130.
+// stopped rr during the pull, for the caller to exit 130. Once the pull is
+// over the run is complete, so a signal during the release doesn't count.
 func (w *WorkflowContext) pullThenRelease(pullItems []config.PullItem, dest string) (interrupted bool) {
 	ExecutePullPhase(w, pullItems, dest)
+	interrupted = len(pullItems) > 0 && w.Context().Err() != nil
 	if w.Lock != nil {
 		w.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
 	}
-	return w.Context().Err() != nil
+	return interrupted
 }
 
 // inPlacePull returns a pullFunc that copies from srcDir on this machine,
