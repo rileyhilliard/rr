@@ -294,7 +294,7 @@ rr provision --host mini  # One host
 rr provision --yes        # Skip confirmation prompts
 ```
 
-Without a terminal it installs without asking, so run `--check` first to see what's missing. Installer output goes to stderr. The exit code is 1 when a host can't be reached or an install fails; the result has the reason in the host's or the requirement's `error`.
+Without a terminal it installs without asking, so run `--check` first to see what's missing. Installer output goes to stderr. The exit code is 1 when a host can't be checked (with `--check` too) or an install fails, and 0 when `--check` only finds missing tools; the result has the reason in the host's or the requirement's `error`.
 
 ### `rr logs`
 

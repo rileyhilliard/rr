@@ -46,12 +46,14 @@ func TestSetup_ConnectionFailures(t *testing.T) {
 		reason     host.ProbeFailReason
 		cause      error
 		wantCode   string
+		via        string
 		wantAdvice string // empty: the ssh-copy-id command
 	}{
-		{"key refused", host.ProbeFailAuth, fmt.Errorf("ssh: unable to authenticate"), ErrCodeSSHAuthFailed, ""},
-		{"authentication unfinished", host.ProbeFailAuth, fmt.Errorf("%w: box answered", sshutil.ErrAuthUnfinished), ErrCodeSSHAuthFailed, "the dial's advice"},
-		{"new host", host.ProbeFailHostKey, fmt.Errorf("knownhosts: key is unknown"), ErrCodeSSHHostKey, "the dial's advice"},
-		{"unreachable", host.ProbeFailUnreachable, fmt.Errorf("no route to host"), ErrCodeSSHConnectionFail, "the dial's advice"},
+		{"key refused", host.ProbeFailAuth, fmt.Errorf("ssh: unable to authenticate"), ErrCodeSSHAuthFailed, "", ""},
+		{"jump host refused the key", host.ProbeFailAuth, fmt.Errorf("permission denied (publickey)"), ErrCodeSSHAuthFailed, "jump host 'bastion'", "the dial's advice"},
+		{"authentication unfinished", host.ProbeFailAuth, fmt.Errorf("%w: box answered", sshutil.ErrAuthUnfinished), ErrCodeSSHAuthFailed, "", "the dial's advice"},
+		{"new host", host.ProbeFailHostKey, fmt.Errorf("knownhosts: key is unknown"), ErrCodeSSHHostKey, "", "the dial's advice"},
+		{"unreachable", host.ProbeFailUnreachable, fmt.Errorf("no route to host"), ErrCodeSSHConnectionFail, "", "the dial's advice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,10 +62,10 @@ func TestSetup_ConnectionFailures(t *testing.T) {
 			var err error
 			runCaptured(t, func() {
 				err = Setup(SetupOptions{
-					Host:           "box",
+					Host:           "me@box:2222",
 					NonInteractive: true,
 					Probe: func(alias string, _ time.Duration) (time.Duration, error) {
-						return 0, &host.ProbeError{SSHAlias: alias, Reason: tt.reason,
+						return 0, &host.ProbeError{SSHAlias: alias, Reason: tt.reason, Via: tt.via,
 							Cause: errors.WrapWithCode(tt.cause, errors.ErrSSH, "Dial failed", "the dial's advice")}
 					},
 				})
@@ -74,7 +76,7 @@ func TestSetup_ConnectionFailures(t *testing.T) {
 			assert.Equal(t, tt.wantCode, result.Code)
 			assert.Contains(t, result.Cause, tt.cause.Error())
 			if tt.wantAdvice == "" {
-				assert.Contains(t, result.Suggestion, "ssh-copy-id -i "+publicKey+" box")
+				assert.Contains(t, result.Suggestion, "ssh-copy-id -i "+publicKey+" -p 2222 me@box")
 			} else {
 				assert.Equal(t, tt.wantAdvice, result.Suggestion)
 			}
@@ -107,37 +109,53 @@ func TestCopyKeyAndTest(t *testing.T) {
 		t.Skip("requires sh")
 	}
 	tests := []struct {
-		name    string
-		copyID  string
-		ssh     string
-		wantErr string
+		name     string
+		copyID   string
+		ssh      string
+		wantErr  string
+		wantCode string
 	}{
-		{"works", "exit 0", "echo 'WARNING: connection is not using a post-quantum key exchange' >&2", ""},
-		{"copy refused", "echo 'Permission denied' >&2; exit 1", "exit 0", "Permission denied on box"},
-		{"key still refused", "exit 0", "echo 'Permission denied (publickey)' >&2; exit 255", "Copied the key, but box still doesn't accept it"},
-		{"connection lost", "exit 0", "echo 'Connection reset' >&2; exit 255", "SSH connection to box failed"},
+		{"works", "exit 0", "echo 'WARNING: connection is not using a post-quantum key exchange' >&2", "", ""},
+		{"copy refused", "echo 'Permission denied' >&2; exit 1", "exit 0", "Permission denied on me@box:2222", ErrCodeSSHConnectionFail},
+		{"key still refused", "exit 0", "echo 'Permission denied (publickey)' >&2; exit 255", "Copied the key, but me@box:2222 still doesn't accept it", ErrCodeSSHAuthFailed},
+		{"connection lost", "exit 0", "echo 'Connection reset' >&2; exit 255", "SSH connection to me@box:2222 failed", ErrCodeSSHConnectionFail},
 	}
+	// ssh and ssh-copy-id don't read a port in the host.
+	const needsPort = `case "$*" in *"-p 2222 me@box"*) ;; *) echo "bad arguments: $*" >&2; exit 9;; esac`
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			publicKey := withKeyPair(t)
 			bin := t.TempDir()
 			for name, script := range map[string]string{"ssh-copy-id": tt.copyID, "ssh": tt.ssh} {
-				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755)) // #nosec G306 -- stand-in must be executable
+				require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+needsPort+"\n"+script+"\n"), 0o755)) // #nosec G306 -- stand-in must be executable
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			var err error
 			runCaptured(t, func() {
-				err = copyKeyAndTest("box", &setup.KeyInfo{Path: strings.TrimSuffix(publicKey, ".pub"), PublicPath: publicKey})
+				err = copyKeyAndTest("me@box:2222", &setup.KeyInfo{Path: strings.TrimSuffix(publicKey, ".pub"), PublicPath: publicKey})
 			})
 
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
 			}
-			var structured *errors.Error
-			require.ErrorAs(t, err, &structured)
-			assert.Equal(t, tt.wantErr, structured.Message)
+			result := ErrorToJSON(err)
+			require.NotNil(t, result)
+			assert.Equal(t, tt.wantErr, result.Message)
+			assert.Equal(t, tt.wantCode, result.Code)
 		})
 	}
+}
+
+// go test has no terminal, so the command fails instead of prompting.
+func TestSetupCommand_WithoutTerminal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	var err error
+	runCaptured(t, func() { err = setupCommand("box") })
+
+	result := ErrorToJSON(err)
+	require.NotNil(t, result)
+	assert.Equal(t, "No SSH keys on this machine", result.Message)
 }

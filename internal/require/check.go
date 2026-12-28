@@ -55,8 +55,9 @@ func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) 
 	stdout, stderr, exitCode, err := client.Exec(cmd)
 
 	if err != nil {
-		result.Satisfied = false
-		return result, nil
+		return result, errors.WrapWithCode(err, errors.ErrSSH,
+			fmt.Sprintf("Lost the connection while checking for %s", tool),
+			"Run it again.")
 	}
 	if exitCode != 0 {
 		detail := strings.TrimSpace(string(stderr))

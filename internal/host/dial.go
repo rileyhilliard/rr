@@ -233,17 +233,36 @@ func raceAliases[C interface{ Close() error }](
 }
 
 // aggregateSuggestion is the advice for a host whose aliases all failed.
-// With one failure, that dial's own advice is the useful part (an untrusted
-// host key, an encrypted key), so it's kept rather than replaced by the
-// generic network advice.
+// When they failed for the same reason, a dial's own advice is the useful part
+// (an untrusted host key, an encrypted key), so the first one's is kept rather
+// than replaced by the generic network advice.
 func aggregateSuggestion(failures []error) string {
-	if len(failures) == 1 {
+	if sameProbeReason(failures) {
 		var structured *errors.Error
 		if stderrors.As(failures[0], &structured) && structured.Suggestion != "" {
 			return structured.Suggestion
 		}
 	}
 	return "The remote might be offline, or there could be a network/firewall issue."
+}
+
+// sameProbeReason reports whether every failure is a probe that failed for the
+// same reason.
+func sameProbeReason(failures []error) bool {
+	var first *ProbeError
+	for _, failure := range failures {
+		var probeErr *ProbeError
+		if !stderrors.As(failure, &probeErr) {
+			return len(failures) == 1
+		}
+		if first == nil {
+			first = probeErr
+		}
+		if probeErr.Reason != first.Reason || probeErr.Via != first.Via {
+			return false
+		}
+	}
+	return first != nil
 }
 
 // drainAndCloseDials closes connections from attempts that complete after a

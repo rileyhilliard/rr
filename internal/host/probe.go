@@ -3,6 +3,7 @@ package host
 import (
 	stderrors "errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"time"
 
@@ -212,9 +213,10 @@ func categorizeProbeError(sshAlias string, err error) *ProbeError {
 	}
 
 	// Check for authentication failure
+	// (a local file rr can't read is "permission denied" too)
 	if strings.Contains(errStr, "unable to authenticate") ||
 		strings.Contains(errStr, "no supported methods") ||
-		strings.Contains(errStr, "permission denied") ||
+		(strings.Contains(errStr, "permission denied") && !stderrors.Is(err, fs.ErrPermission)) ||
 		strings.Contains(errStr, "authentication failed") {
 		probeErr.Reason = ProbeFailAuth
 		return probeErr

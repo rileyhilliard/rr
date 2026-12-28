@@ -105,7 +105,7 @@ func provisionCommand(opts ProvisionOptions) error {
 	} else {
 		outputProvisionText(results, opts)
 	}
-	if !opts.CheckOnly && provisionFailed(results) {
+	if provisionFailed(results) {
 		return errors.NewExitError(1)
 	}
 	return nil

@@ -3,6 +3,7 @@ package cli
 import (
 	stderrors "errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/huh"
@@ -128,11 +129,13 @@ func Setup(opts SetupOptions) error {
 	if err != nil {
 		spinner.Fail()
 
-		// The key wasn't accepted, so offer to copy it. When authentication
-		// only ran out of time, the host may accept the key already: what's
+		// The host didn't accept the key, so offer to copy it. A jump host's
+		// refusal says nothing about the host. And when authentication only
+		// ran out of time, the host may accept the key already: what's
 		// missing is an answer to the agent's prompt.
 		var probeErr *host.ProbeError
-		if stderrors.As(err, &probeErr) && probeErr.Reason == host.ProbeFailAuth && !stderrors.Is(err, sshutil.ErrAuthUnfinished) {
+		if stderrors.As(err, &probeErr) && probeErr.Reason == host.ProbeFailAuth && probeErr.Via == "" &&
+			!stderrors.Is(err, sshutil.ErrAuthUnfinished) {
 			fmt.Printf("\n%s Connection works but authentication failed\n\n", ui.SymbolPending)
 			return offerKeyCopy(opts, target, selectedKey, err)
 		}
@@ -165,7 +168,7 @@ func Setup(opts SetupOptions) error {
 	if !authOk {
 		spinner.Fail()
 		fmt.Printf("\n%s Passwordless auth not working\n\n", ui.SymbolPending)
-		return offerKeyCopy(opts, target, selectedKey, nil)
+		return offerKeyCopy(opts, target, selectedKey, keyRefused(target))
 	}
 
 	spinner.Success()
@@ -188,7 +191,7 @@ func offerKeyCopy(opts SetupOptions, target string, key *setup.KeyInfo, cause er
 	if opts.NonInteractive {
 		return errors.WrapWithCode(cause, errors.ErrSSH,
 			fmt.Sprintf("%s doesn't accept your SSH key yet", target),
-			fmt.Sprintf("Copy it from a terminal, because ssh may ask for a password: ssh-copy-id -i %s %s", key.PublicPath, target))
+			"Copy it from a terminal, because ssh may ask for a password: "+setup.CopyKeyCommand(target, key.PublicPath))
 	}
 
 	var copyKey bool
@@ -213,14 +216,20 @@ func offerKeyCopy(opts SetupOptions, target string, key *setup.KeyInfo, cause er
 	return nil
 }
 
+// keyRefused is the failure when the system's ssh, not rr's own dial, was
+// refused.
+func keyRefused(target string) error {
+	return &host.ProbeError{SSHAlias: target, Reason: host.ProbeFailAuth}
+}
+
 // copyKeyAndTest copies the SSH key and verifies it works.
-func copyKeyAndTest(host string, key *setup.KeyInfo) error {
+func copyKeyAndTest(target string, key *setup.KeyInfo) error {
 	// No spinner: ssh asks for the password on this terminal, and a spinner
 	// would draw over the prompt.
-	fmt.Printf("\nCopying SSH key to %s. Enter your password there if ssh asks for it.\n", host)
-	if err := setup.CopyKey(host, key.Path); err != nil {
+	fmt.Printf("\nCopying SSH key to %s. Enter your password there if ssh asks for it.\n", target)
+	if err := setup.CopyKey(target, key.Path); err != nil {
 		fmt.Println()
-		fmt.Println(setup.CopyKeyManual(host, key.PublicPath))
+		fmt.Println(setup.CopyKeyManual(target, key.PublicPath))
 		return err
 	}
 	fmt.Printf("%s Copied SSH key\n", ui.SymbolSuccess)
@@ -229,23 +238,23 @@ func copyKeyAndTest(host string, key *setup.KeyInfo) error {
 	spinner := ui.NewSpinner("Verifying passwordless login")
 	spinner.Start()
 
-	authOk, err := setup.TestPasswordlessAuth(host)
+	authOk, err := setup.TestPasswordlessAuth(target)
 	if err != nil {
 		spinner.Fail()
 		return err
 	}
 	if !authOk {
 		spinner.Fail()
-		return errors.New(errors.ErrSSH,
-			fmt.Sprintf("Copied the key, but %s still doesn't accept it", host),
-			"The server may not allow keys (PubkeyAuthentication). See why: ssh -v "+host)
+		return errors.WrapWithCode(keyRefused(target), errors.ErrSSH,
+			fmt.Sprintf("Copied the key, but %s still doesn't accept it", target),
+			"The server may not allow keys (PubkeyAuthentication). See why: ssh -v "+strings.Join(setup.SSHArgs(target), " "))
 	}
 
 	spinner.Success()
 
 	// Success
 	fmt.Println()
-	fmt.Printf("%s Setup complete! Passwordless login to '%s' is working.\n\n", ui.SymbolSuccess, host)
+	fmt.Printf("%s Setup complete! Passwordless login to '%s' is working.\n\n", ui.SymbolSuccess, target)
 	fmt.Println("Next steps:")
 	fmt.Println("  rr init        - Create a config file using this host")
 	fmt.Println("  rr sync        - Sync files to remote")

@@ -795,3 +795,21 @@ func TestOutputProvisionJSON_UnreachableHost(t *testing.T) {
 	assert.Equal(t, "Can't reach 'mini': no such host", envelope.Data.Hosts[0].Error)
 	assert.True(t, provisionFailed(results))
 }
+
+// A host that can't be reached fails the command, and there's nothing to
+// install without a connection.
+func TestProvisionCommand_UnreachableHostExits1(t *testing.T) {
+	for _, checkOnly := range []bool{false, true} {
+		withStructuredOutput(t)
+		writeGlobalConfig(t, "version: 1\nhosts:\n  mini:\n    ssh: [127.0.0.1:1]\n    dir: ~/x\n")
+		inProject(t, "version: 1\nhosts: [mini]\nrequire: [jq]\n")
+
+		var err error
+		stdout, _ := runCaptured(t, func() { err = provisionCommand(ProvisionOptions{CheckOnly: checkOnly}) })
+
+		code, ok := errors.GetExitCode(err)
+		assert.True(t, ok, "%v", err)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, stdout, `"connected": false`)
+	}
+}

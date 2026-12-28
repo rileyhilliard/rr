@@ -2,6 +2,7 @@ package require
 
 import (
 	"bytes"
+	"io"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
@@ -144,4 +145,19 @@ func TestCheckRequirement_RelativePathFromProjectDir(t *testing.T) {
 	got, err = CheckRequirement(shellClient{}, host, "sh")
 	require.NoError(t, err)
 	assert.True(t, got.Satisfied)
+}
+
+type lostClient struct{ sshutil.SSHClient }
+
+func (lostClient) Exec(string) ([]byte, []byte, int, error) { return nil, nil, -1, io.EOF }
+
+// A connection that drops says nothing about the tool, so it isn't missing.
+func TestCheckAll_LostConnectionIsAnError(t *testing.T) {
+	cache := NewCache()
+	_, err := CheckAll(lostClient{}, nil, []string{"jq"}, cache, "mini")
+	require.ErrorIs(t, err, io.EOF)
+	assert.Contains(t, err.Error(), "Lost the connection while checking for jq")
+
+	_, cached := cache.Get("mini", "jq")
+	assert.False(t, cached)
 }

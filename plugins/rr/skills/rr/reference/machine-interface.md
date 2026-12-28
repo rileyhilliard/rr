@@ -144,7 +144,7 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
 | `CONFIG_INVALID` | Config or flag error (bad value, reserved task name, extra flags on a parallel task without `forward_args`) | Fix config, or follow `suggestion` |
 | `HOST_NOT_FOUND` | A host name (`--host`, `rr unlock`, `rr provision`, `rr host remove`, `rr monitor`, or the project's `hosts:`) doesn't match a configured host | Check `rr host list` |
 | `SSH_TIMEOUT` | Connection timed out | Check network/VPN |
-| `SSH_AUTH_FAILED` | Key rejected | Run `rr setup <host>` |
+| `SSH_AUTH_FAILED` | The host or its jump host rejected the key, or authentication didn't finish (an unanswered agent prompt) | Follow `suggestion`. If the host rejected the key: `rr setup <host>` |
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
 | `SSH_CONNECTION_FAILED` | Any other SSH connection error, or addresses that failed for different reasons (`cause` has each one) | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
@@ -161,7 +161,7 @@ Codes are set where the error is created, never guessed from the message. Transi
 
 When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart.
 
-`rr doctor` is the exception: it exits 1 when any check fails and 0 when there are only warnings, but its envelope still says `success: true`, because doctor itself ran. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
+`rr doctor` and `rr provision` are the exceptions: their envelope says `success: true` when the command itself ran, and the exit code has the verdict. `rr provision` exits 1 when a host can't be checked or an install fails (see each `error`). `rr doctor` exits 1 when any check fails and 0 when there are only warnings. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
 
 ## Non-Interactive Commands
 
@@ -209,7 +209,8 @@ rr init --non-interactive --host dev-box
      -> Try alternate SSH alias
 
    SSH_AUTH_FAILED:
-     -> Run: rr setup <hostname>  (needs a terminal)
+     -> Follow suggestion first
+     -> Key rejected: rr setup <hostname>  (needs a terminal)
      -> Or: ssh-copy-id <hostname>
 
    SSH_HOST_KEY:
