@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,12 +20,18 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 )
 
+// knownHostsEntry is the line ssh records for a host it knows as name. Unlike
+// knownhosts.Line it keeps name as written: ssh doesn't rewrite an alias.
+func knownHostsEntry(name string, key ssh.PublicKey) string {
+	return name + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+}
+
 // writeKnownHosts replaces ~/.ssh/known_hosts with one entry per name and key.
 func writeKnownHosts(t *testing.T, entries map[string]ssh.PublicKey) string {
 	t.Helper()
 	var content strings.Builder
 	for name, key := range entries {
-		content.WriteString(knownhosts.Line([]string{name}, key) + "\n")
+		content.WriteString(knownHostsEntry(name, key) + "\n")
 	}
 	path := filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts")
 	require.NoError(t, os.WriteFile(path, []byte(content.String()), 0o600))
@@ -63,15 +70,152 @@ func TestDial_HostKeyAliasReplacesTheAddress(t *testing.T) {
 	assert.Contains(t, rrErr.Suggestion, "found no key for 'devbox' (its HostKeyAlias)")
 }
 
-func TestDial_AcceptNewRecordsUnderTheHostKeyAlias(t *testing.T) {
+func TestDial_ConcurrentAcceptNewRecordsAnAliasOnce(t *testing.T) {
 	_, key := hostKeyTarget(t, "  StrictHostKeyChecking accept-new\n  HostKeyAlias devbox\n")
+
+	const dials = 8
+	errs := make([]error, dials)
+	var wg sync.WaitGroup
+	for i := range dials {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = Dial("target", 5*time.Second)
+		}()
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unable to authenticate")
+	}
+	assert.Equal(t, []string{knownHostsEntry("devbox", key)},
+		knownHostsLines(t, filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts")))
+}
+
+func TestDial_AcceptNewWithAliasAndDevNullRecordsNothing(t *testing.T) {
+	hostKeyTarget(t, "  StrictHostKeyChecking accept-new\n  HostKeyAlias devbox\n  UserKnownHostsFile /dev/null\n")
+	warnings := captureWarnings(t)
 
 	_, err := Dial("target", 5*time.Second)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unable to authenticate", "host key accepted")
-	assert.Equal(t, []string{knownhosts.Line([]string{"devbox"}, key)},
-		knownHostsLines(t, filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts")))
+	assert.Contains(t, err.Error(), "unable to authenticate", "accepted for this connection")
+	assert.Empty(t, warnings())
+	assert.NoFileExists(t, filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts"))
+}
+
+// aliasForms are the ways to write a HostKeyAlias that known_hosts could read
+// as something other than a plain name.
+var aliasForms = []string{"devbox", "localhost:2222", "[devbox]:2200", "[devbox]:22", "fe80::1", "::1"}
+
+func TestDial_AcceptNewRecordsUnderTheHostKeyAlias(t *testing.T) {
+	for _, alias := range aliasForms {
+		t.Run(alias, func(t *testing.T) {
+			settings := "  StrictHostKeyChecking accept-new\n  HostKeyAlias " + alias + "\n"
+			_, key := hostKeyTarget(t, settings)
+			knownHosts := filepath.Join(os.Getenv("HOME"), ".ssh", "known_hosts")
+			want := []string{knownHostsEntry(alias, key)}
+
+			_, err := Dial("target", 5*time.Second)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unable to authenticate", "new key accepted")
+			assert.Equal(t, want, knownHostsLines(t, knownHosts))
+
+			_, err = Dial("target", 5*time.Second)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unable to authenticate", "recorded key verified")
+			assert.Equal(t, want, knownHostsLines(t, knownHosts), "recorded once")
+
+			moveTargetToANewServer(t, settings)
+			_, err = Dial("target", 5*time.Second)
+			require.Error(t, err)
+			var mismatch *HostKeyMismatchError
+			assert.True(t, stderrors.As(err, &mismatch), "changed key refused: %v", err)
+			assert.Equal(t, want, knownHostsLines(t, knownHosts), "changed key not recorded")
+		})
+	}
+}
+
+// moveTargetToANewServer points "Host target" at another server, which has its
+// own host key, leaving known_hosts alone.
+func moveTargetToANewServer(t *testing.T, extra string) {
+	t.Helper()
+	port, _ := startRejectingSSHServer(t, false)
+	config := fmt.Sprintf("Host target\n  HostName 127.0.0.1\n  Port %d\n%s", port, extra)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".ssh", "config"), []byte(config), 0o600))
+}
+
+// rr and the system ssh share known_hosts, so each has to find what the other
+// recorded, and refuse a different key for the same alias. HashKnownHosts is
+// on by default on Debian and Ubuntu.
+func TestDial_HostKeyAliasSharesKnownHostsWithSSH(t *testing.T) {
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("requires ssh")
+	}
+	for _, alias := range aliasForms {
+		settings := "  HostKeyAlias " + alias + "\n"
+
+		t.Run("ssh finds what rr recorded for "+alias, func(t *testing.T) {
+			hostKeyTarget(t, "  StrictHostKeyChecking accept-new\n"+settings)
+			_, err := Dial("target", 5*time.Second)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "unable to authenticate")
+
+			assert.Contains(t, systemSSH(t, sshPath, "StrictHostKeyChecking=yes"), "Permission denied", "host key verified")
+		})
+
+		for _, hash := range []string{"no", "yes"} {
+			t.Run("rr finds what ssh recorded for "+alias+" with HashKnownHosts "+hash, func(t *testing.T) {
+				hostKeyTarget(t, settings)
+				require.Contains(t, systemSSH(t, sshPath, "StrictHostKeyChecking=accept-new", "HashKnownHosts="+hash), "Permission denied")
+
+				_, err := Dial("target", 5*time.Second)
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "unable to authenticate", "host key verified")
+
+				moveTargetToANewServer(t, "  StrictHostKeyChecking accept-new\n"+settings)
+				_, err = Dial("target", 5*time.Second)
+				require.Error(t, err)
+				var mismatch *HostKeyMismatchError
+				assert.True(t, stderrors.As(err, &mismatch), "changed key refused: %v", err)
+			})
+		}
+	}
+}
+
+// systemSSH runs the real ssh for "target" with the test's config, and returns
+// what it printed. The test server denies every login, so "Permission denied"
+// means the host key passed. ssh finds ~ through the user database, not HOME,
+// so the files are named outright.
+func systemSSH(t *testing.T, sshPath string, options ...string) string {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".ssh")
+	args := []string{"-F", filepath.Join(dir, "config")}
+	for _, option := range append(options, "BatchMode=yes", "ConnectTimeout=5", "IdentityFile="+filepath.Join(dir, "id_ed25519"),
+		"IdentitiesOnly=yes", "UserKnownHostsFile="+filepath.Join(dir, "known_hosts"), "GlobalKnownHostsFile=/dev/null") {
+		args = append(args, "-o", option)
+	}
+	out, err := exec.CommandContext(t.Context(), sshPath, append(args, "target", "exit")...).CombinedOutput()
+	require.Error(t, err, "the server denies every login")
+	return string(out)
+}
+
+// A host with a hashed ed25519 entry is asked for that key type, not for the
+// ecdsa key the server would rather send.
+func TestDial_HostKeyAliasFindsAHashedKeysType(t *testing.T) {
+	withSSHConfig(t, "")
+	withTestKey(t)
+	port, keys := startMultiKeySSHServer(t)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".ssh", "config"),
+		[]byte(fmt.Sprintf("Host target\n  HostName 127.0.0.1\n  Port %d\n  HostKeyAlias localhost:2222\n", port)), 0o600))
+	writeKnownHosts(t, map[string]ssh.PublicKey{knownhosts.HashHostname("localhost:2222"): keys["ed25519"]})
+
+	_, err := Dial("target", 5*time.Second)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unable to authenticate", "host key verified")
 }
 
 // Runs the commands a mismatch error prints, as a user pasting them would,
@@ -93,6 +237,10 @@ func TestDial_MismatchCommandsFixTheHost(t *testing.T) {
 			wantError: "host key mismatch for %s (HostKeyAlias devbox): server sent ssh-ed25519 key"},
 		{name: "alias in known_hosts' [host]:port form", alias: "[devbox]:2200", storedAs: "[devbox]:2200",
 			wantError: "host key mismatch for %s (HostKeyAlias [devbox]:2200): server sent ssh-ed25519 key"},
+		{name: "alias with a port and no brackets", alias: "localhost:2222", storedAs: "localhost:2222",
+			wantError: "host key mismatch for %s (HostKeyAlias localhost:2222): server sent ssh-ed25519 key"},
+		{name: "IPv6 alias", alias: "fe80::1", storedAs: "fe80::1",
+			wantError: "host key mismatch for %s (HostKeyAlias fe80::1): server sent ssh-ed25519 key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -116,7 +264,7 @@ func TestDial_MismatchCommandsFixTheHost(t *testing.T) {
 
 			runPrintedCommands(t, mismatch.Suggestion())
 
-			assert.Equal(t, []string{knownhosts.Line([]string{storedAs}, key)}, knownHostsEntries(t, file))
+			assert.Equal(t, []string{knownHostsEntry(storedAs, key)}, knownHostsEntries(t, file))
 			_, err = Dial("target", 5*time.Second)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "unable to authenticate", "host key verified")

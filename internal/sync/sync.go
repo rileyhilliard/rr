@@ -35,22 +35,30 @@ var SSHConfigFile string
 // for the path limit.
 const controlSocketKeyBytes = 6
 
+// unsharedConnection makes each rsync connect on its own. It's for when rr
+// can't tell which directory it's in, so a socket could be another project's.
+const unsharedConnection = "-o ControlMaster=no -o ControlPath=none"
+
 // controlOptions returns the ssh options that reuse one connection across
 // the rsyncs to a host's ssh entry. A shared socket decides which machine
 // rsync reaches, so its name covers everything that can pick the machine: %C
 // is ssh's hash of the host, port, user and jump host, and rr adds the entry
 // and the working directory, because a ProxyCommand sees both and isn't in %C.
+// The directory counts both as named and with symlinks resolved: a
+// ProxyCommand can use either, and a link can be pointed at another project.
 //
 // The path stays under macOS's 104-byte limit with the 17 characters ssh
 // appends while creating the socket.
 func controlOptions(entry string) string {
 	workDir, err := os.Getwd()
 	if err != nil {
-		// Without the directory a socket could belong to another project, so
-		// each rsync connects on its own.
-		return "-o ControlMaster=no -o ControlPath=none"
+		return unsharedConnection
 	}
-	key := sha256.Sum256([]byte(workDir + "\x00" + entry))
+	resolvedDir, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return unsharedConnection
+	}
+	key := sha256.Sum256([]byte(workDir + "\x00" + resolvedDir + "\x00" + entry))
 	return fmt.Sprintf("-o ControlMaster=auto -o ControlPath=%s/%%C-%x -o ControlPersist=60",
 		controlSocketDir, key[:controlSocketKeyBytes])
 }

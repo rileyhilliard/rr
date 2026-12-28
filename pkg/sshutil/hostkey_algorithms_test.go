@@ -46,7 +46,7 @@ func TestDial_HostKnownByOneKeyTypeIsAccepted(t *testing.T) {
 	assert.Contains(t, err.Error(), "unable to authenticate")
 }
 
-func TestKnownHostKeyAlgorithms(t *testing.T) {
+func TestHostKeyAlgorithms(t *testing.T) {
 	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	edKey, err := ssh.NewPublicKey(edPriv.Public())
@@ -64,9 +64,9 @@ func TestKnownHostKeyAlgorithms(t *testing.T) {
 
 	assert.Equal(t,
 		[]string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA},
-		knownHostKeyAlgorithms([]string{path}, "10.0.0.5:22"))
-	assert.Nil(t, knownHostKeyAlgorithms([]string{path}, "10.0.0.6:22"), "unknown host keeps the default order")
-	assert.Nil(t, knownHostKeyAlgorithms(nil, "10.0.0.5:22"))
+		hostKeyAlgorithms(knownKeys([]string{path}, "10.0.0.5:22")))
+	assert.Nil(t, hostKeyAlgorithms(knownKeys([]string{path}, "10.0.0.6:22")), "unknown host keeps the default order")
+	assert.Nil(t, hostKeyAlgorithms(knownKeys(nil, "10.0.0.5:22")))
 }
 
 // startMultiKeySSHServer runs an SSH server on localhost with an ecdsa and

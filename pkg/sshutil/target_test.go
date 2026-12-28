@@ -1,9 +1,14 @@
 package sshutil
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // What a host's ssh entry says beats ~/.ssh/config, as the command line does
@@ -65,4 +70,51 @@ func TestResolveSSHSettings_IPv6Entry(t *testing.T) {
 			assert.Equal(t, tt.wantAddress, settings.address())
 		})
 	}
+}
+
+// A proxy sees the entry's parts the way ssh passes them: %n is the host as
+// written, without the user or port, which have tokens of their own.
+func TestDial_ProxyGetsTheEntrysParts(t *testing.T) {
+	const entry = "me@target:2222"
+	tests := []struct {
+		name  string
+		proxy string // %s is the file the proxy writes what it was given to
+		want  string
+	}{
+		{name: "ProxyCommand", proxy: "ProxyCommand echo '%%n %%h %%p %%r' > %s", want: "target 10.0.0.5 2222 me\n"},
+		{name: "ProxyJump", proxy: "ProxyJump bastion\n  # %s",
+			want: "-o BatchMode=yes -o LogLevel=ERROR -W [10.0.0.5]:2222 -- bastion\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withSSHConfig(t, "")
+			withTestKey(t)
+			seen := filepath.Join(t.TempDir(), "seen")
+			withFakeSSH(t, "echo \"$*\" > "+seen)
+			config := "Host target\n  HostName 10.0.0.5\n  User bob\n  Port 2200\n  " + fmt.Sprintf(tt.proxy, seen) + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".ssh", "config"), []byte(config), 0o600))
+
+			_, err := Dial(entry, 5*time.Second)
+
+			require.Error(t, err, "the proxy exits without connecting")
+			assert.Contains(t, err.Error(), "'"+entry+"'", "errors name the entry as written")
+			got, readErr := os.ReadFile(seen)
+			require.NoError(t, readErr)
+			assert.Equal(t, tt.want, string(got))
+		})
+	}
+}
+
+// The port in this error came from the entry, so it can't say ~/.ssh/config
+// is where to look for it.
+func TestDial_JumpHostErrorSaysWhereTheAddressCameFrom(t *testing.T) {
+	withSSHConfig(t, "Host target\n  HostName 10.0.0.5\n  Port 2200\n  ProxyJump bastion\n")
+	withTestKey(t)
+	withFakeSSH(t, "echo 'No route to host' >&2; exit 255")
+
+	_, err := Dial("target:2222", 5*time.Second)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(),
+		"then that it can reach 10.0.0.5:2222, the address rr got for 'target:2222' from that entry and ~/.ssh/config.")
 }

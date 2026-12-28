@@ -114,15 +114,37 @@ func TestControlSocketIsPerDestination(t *testing.T) {
 		"a ProxyCommand can pick the machine from the working directory")
 }
 
+// rr sees the symlink's path as its working directory, which stays the same
+// when the link is pointed at another project.
+func TestControlSocketIsPerDestination_RepointedSymlink(t *testing.T) {
+	projectA, projectB := t.TempDir(), t.TempDir()
+	link := filepath.Join(t.TempDir(), "current")
+	socketVia := func(project string) string {
+		require.NoError(t, os.RemoveAll(link))
+		require.NoError(t, os.Symlink(project, link))
+		t.Chdir(link) // also sets PWD to the link
+		workDir, err := os.Getwd()
+		require.NoError(t, err)
+		require.Equal(t, link, workDir)
+		return socketOf(t, transfers(t, "box")["sync"].sshCmd)
+	}
+
+	viaA := socketVia(projectA)
+
+	assert.NotEqual(t, viaA, socketVia(projectB))
+	assert.Equal(t, viaA, socketVia(projectA), "the same project reuses its connection")
+
+	t.Chdir(projectA)
+	assert.NotEqual(t, viaA, socketOf(t, transfers(t, "box")["sync"].sshCmd),
+		"a ProxyCommand can read PWD, which differs without the link")
+}
+
 // Without a working directory rr can't tell which project a socket is for.
 func TestControlSocketNotSharedWithoutAWorkingDirectory(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "gone")
 	require.NoError(t, os.Mkdir(gone, 0o755))
 	t.Chdir(gone)
 	require.NoError(t, os.Remove(gone))
-	if _, err := os.Getwd(); err == nil {
-		t.Skip("this OS still reports a removed working directory")
-	}
 
 	sshCmd := transfers(t, "box")["sync"].sshCmd
 

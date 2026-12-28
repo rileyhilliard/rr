@@ -3,6 +3,9 @@ package sshutil
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha1" //nolint:gosec // known_hosts hashes host names with HMAC-SHA1
+	"encoding/base64"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -78,7 +81,7 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 	address := settings.address()
 	var conn net.Conn
 	if settings.hasProxy() {
-		conn, err = startProxy(proxyCmd(host, settings), settings)
+		conn, err = startProxy(proxyCmd(ParseTarget(host).Host, settings), settings)
 		if err != nil {
 			var startErr *proxyStartError
 			if stderrors.As(err, &startErr) {
@@ -251,35 +254,135 @@ func (s *sshSettings) address() string {
 const defaultSSHPort = "22"
 
 // knownHostsAddress returns the host:port string to look the host key up by.
-// That's the HostKeyAlias when there is one. ssh looks an alias up without
-// the port it connects to, which known_hosts writes the same as port 22. An
-// alias written as [host]:port is already a full known_hosts name.
+// That's the HostKeyAlias when there is one, without the port rr connects to,
+// as in ssh. The knownhosts package reads a name with a port in it
+// (localhost:2222, [box]:2200) as that host and port and any other name as
+// port 22, so the alias is passed the way the package reads its own entry.
 func (s *sshSettings) knownHostsAddress() string {
 	if s.hostKeyAlias == "" {
 		return s.address()
 	}
-	if strings.HasPrefix(s.hostKeyAlias, "[") {
-		if _, _, err := net.SplitHostPort(s.hostKeyAlias); err == nil {
-			return s.hostKeyAlias
-		}
+	if _, _, err := net.SplitHostPort(s.hostKeyAlias); err == nil {
+		return s.hostKeyAlias
 	}
 	return net.JoinHostPort(s.hostKeyAlias, defaultSSHPort)
 }
 
-// checkUnderAlias makes check look host keys up by the host's HostKeyAlias.
-// A mismatch still names the address dialed, which ssh-keyscan needs.
-func (s *sshSettings) checkUnderAlias(check ssh.HostKeyCallback) ssh.HostKeyCallback {
-	if s.hostKeyAlias == "" {
-		return check
+// knownKeys returns the keys the known_hosts files have for the host.
+func (s *sshSettings) knownKeys(files []string) ([]knownhosts.KnownKey, error) {
+	hashed, err := s.hashedAliasKeys(files)
+	if err != nil {
+		return nil, err
 	}
-	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		err := check(s.knownHostsAddress(), remote, key)
-		var mismatch *HostKeyMismatchError
-		if stderrors.As(err, &mismatch) {
-			mismatch.Hostname = hostname
-			mismatch.HostKeyAlias = s.hostKeyAlias
+	return append(knownKeys(files, s.knownHostsAddress()), hashed...), nil
+}
+
+// hashedAliasKeys returns the keys on hashed known_hosts lines for the
+// HostKeyAlias that the knownhosts package can't match. ssh hashes the alias
+// as written, while the package hashes its normalized form ([localhost]:2222
+// for localhost:2222). Missing one would make a known host look new, and
+// accept-new would trust whatever key it sent.
+func (s *sshSettings) hashedAliasKeys(files []string) ([]knownhosts.KnownKey, error) {
+	if s.hostKeyAlias == "" || knownhosts.Normalize(s.knownHostsAddress()) == s.hostKeyAlias {
+		return nil, nil
+	}
+	var keys []knownhosts.KnownKey
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.WrapWithCode(err, errors.ErrSSH,
+				fmt.Sprintf("Couldn't read known_hosts file %s", path),
+				"Check the file exists and is readable")
 		}
-		return err
+		for i, line := range strings.Split(string(data), "\n") {
+			name, keyText, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if !isHashOf(name, s.hostKeyAlias) {
+				continue
+			}
+			key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(keyText))
+			if err != nil {
+				continue // the knownhosts package skips a bad line too
+			}
+			keys = append(keys, knownhosts.KnownKey{Key: key, Filename: path, Line: i + 1})
+		}
+	}
+	return keys, nil
+}
+
+// isHashOf reports whether hashed is known_hosts' hashed form of name:
+// |1|salt|HMAC-SHA1(salt, name), both in base64.
+func isHashOf(hashed, name string) bool {
+	parts := strings.Split(hashed, "|")
+	if len(parts) != 4 || parts[0] != "" || parts[1] != "1" {
+		return false
+	}
+	salt, saltErr := base64.StdEncoding.DecodeString(parts[2])
+	want, wantErr := base64.StdEncoding.DecodeString(parts[3])
+	if saltErr != nil || wantErr != nil {
+		return false
+	}
+	mac := hmac.New(sha1.New, salt)
+	mac.Write([]byte(name))
+	return hmac.Equal(mac.Sum(nil), want)
+}
+
+// checkAliasKey returns the host key callback for a host with a HostKeyAlias.
+// It decides as createHostKeyCallback does, but looks the key up, and records
+// it, under the alias. The files are read again under the lock, so dials to
+// one new host at the same time record it once.
+func (s *sshSettings) checkAliasKey(policy hostKeyPolicy) ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		knownHostsMu.Lock()
+		defer knownHostsMu.Unlock()
+
+		files, err := loadKnownHosts(s.userKnownHosts, s.globalKnownHosts)
+		if err != nil {
+			return err
+		}
+		check, err := knownhosts.New(files...)
+		if err != nil {
+			return err
+		}
+		err = check(s.knownHostsAddress(), remote, key)
+		var keyErr *knownhosts.KeyError
+		if !stderrors.As(err, &keyErr) {
+			return err
+		}
+		hashed, hashedErr := s.hashedAliasKeys(files)
+		if hashedErr != nil {
+			return hashedErr
+		}
+		if slices.ContainsFunc(hashed, func(known knownhosts.KnownKey) bool {
+			return bytes.Equal(known.Key.Marshal(), key.Marshal())
+		}) {
+			return nil
+		}
+		if want := slices.Concat(keyErr.Want, hashed); len(want) > 0 {
+			mismatch := mismatchError(hostname, key, &knownhosts.KeyError{Want: want})
+			mismatch.HostKeyAlias = s.hostKeyAlias
+			return mismatch
+		}
+		if policy != hostKeyAcceptNew {
+			return err
+		}
+		s.recordAliasKey(key)
+		return nil
+	}
+}
+
+// recordAliasKey adds key to the host's first UserKnownHostsFile under its
+// HostKeyAlias, exactly as written: that's the name ssh looks up, and
+// knownhosts.Line would rewrite it. A failed write is a warning, and rr
+// connects anyway, as ssh does.
+func (s *sshSettings) recordAliasKey(key ssh.PublicKey) {
+	if s.appendTo == "" {
+		return
+	}
+	line := s.hostKeyAlias + " " + string(ssh.MarshalAuthorizedKey(key))
+	if err := appendKnownHost(s.appendTo, line); err != nil {
+		warnOnce("append:"+s.appendTo, fmt.Sprintf(
+			"Couldn't record the host key for %s in %s (%v); connecting without saving it",
+			s.hostKeyAlias, s.appendTo, err))
 	}
 }
 
@@ -561,7 +664,7 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 
 	// Determine host key callback
 	var hostKeyCallback ssh.HostKeyCallback
-	var hostKeyAlgorithms []string
+	var algorithms []string
 	if StrictHostKeyChecking && settings.hostKeyPolicy != hostKeyIgnore {
 		files, err := loadKnownHosts(settings.userKnownHosts, settings.globalKnownHosts)
 		if err != nil {
@@ -575,13 +678,20 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 		if policy == hostKeyAcceptNew && settings.unsupportedKnownHosts != "" {
 			policy = hostKeyStrict
 		}
-		checkHostKey, err := createHostKeyCallback(files, policy, settings.appendTo)
+		if settings.hostKeyAlias != "" {
+			hostKeyCallback = settings.checkAliasKey(policy)
+		} else {
+			hostKeyCallback, err = createHostKeyCallback(files, policy, settings.appendTo)
+		}
 		if err != nil {
 			return nil, errors.WrapWithCode(err, errors.ErrSSH,
 				"Couldn't load known_hosts", "Check the files exist and are readable: "+strings.Join(files, ", "))
 		}
-		hostKeyCallback = settings.checkUnderAlias(checkHostKey)
-		hostKeyAlgorithms = knownHostKeyAlgorithms(files, settings.knownHostsAddress())
+		known, err := settings.knownKeys(files)
+		if err != nil {
+			return nil, err
+		}
+		algorithms = hostKeyAlgorithms(known)
 	} else {
 		// The --no-strict-host-key-checking flag, or StrictHostKeyChecking no
 		// for this host in ~/.ssh/config.
@@ -592,7 +702,7 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 		User:              settings.user,
 		Auth:              authMethods,
 		HostKeyCallback:   hostKeyCallback,
-		HostKeyAlgorithms: hostKeyAlgorithms,
+		HostKeyAlgorithms: algorithms,
 		Timeout:           10 * time.Second,
 	}, nil
 }
@@ -885,7 +995,7 @@ func proxyFailure(host string, settings *sshSettings, timeout time.Duration, pe 
 	}
 
 	if pe.JumpHost != "" {
-		check := fmt.Sprintf("Check the jump host on its own (%s), then that it can reach %s, the HostName and Port for '%s' in ~/.ssh/config.",
+		check := fmt.Sprintf("Check the jump host on its own (%s), then that it can reach %s, the address rr got for '%s' from that entry and ~/.ssh/config.",
 			jumpCheckCommand(pe.JumpHost), settings.address(), host)
 		if pe.TimedOut {
 			return errors.WrapWithCode(pe, errors.ErrSSH,
@@ -1150,13 +1260,9 @@ func isEncryptedPEM(data []byte) bool {
 		bytes.Contains(data, []byte("Proc-Type: 4,ENCRYPTED"))
 }
 
-// knownHostKeyAlgorithms returns the host key algorithms to offer for
-// address: those of the keys known_hosts has for it, as OpenSSH orders them.
-// Otherwise the server picks from Go's default order, and a host known only
-// by its ed25519 key (what `ssh` records) fails as a mismatch when the server
-// offers ecdsa first. Nil when known_hosts has no key for the address, which
-// leaves the default order.
-func knownHostKeyAlgorithms(files []string, address string) []string {
+// knownKeys returns the keys the known_hosts files have for address
+// (host:port), or nil when they have none.
+func knownKeys(files []string, address string) []knownhosts.KnownKey {
 	if len(files) == 0 {
 		return nil
 	}
@@ -1173,9 +1279,18 @@ func knownHostKeyAlgorithms(files []string, address string) []string {
 	if !stderrors.As(callback(address, proxyAddr{addr: address}, probe), &keyErr) {
 		return nil
 	}
+	return keyErr.Want
+}
+
+// hostKeyAlgorithms returns the host key algorithms to offer a host with the
+// given known keys: those keys' own, as OpenSSH orders them. Otherwise the
+// server picks from Go's default order, and a host known only by its ed25519
+// key (what `ssh` records) fails as a mismatch when the server offers ecdsa
+// first. Nil for a host with no known keys, which leaves the default order.
+func hostKeyAlgorithms(keys []knownhosts.KnownKey) []string {
 	var algos []string
 	seen := map[string]bool{}
-	for _, known := range keyErr.Want {
+	for _, known := range keys {
 		keyType := known.Key.Type()
 		names := []string{keyType}
 		if keyType == ssh.KeyAlgoRSA {
