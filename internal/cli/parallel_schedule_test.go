@@ -1,9 +1,12 @@
+//go:build !windows
+
 package cli
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -133,6 +136,48 @@ func TestRunParallelTask_PullsBeforeTheNextSubtask(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(projectDir, "got", dir, "report.txt"))
 		require.NoError(t, err, events)
 		assert.Equal(t, want, string(got))
+	}
+}
+
+// Ctrl+C or SIGTERM during a stalled pull stops rsync and frees the host. With
+// every subtask passed the run exits 130, as a single run does. One that never
+// started still makes it a failed run with a result.
+func TestRunParallelTask_InterruptStopsThePull(t *testing.T) {
+	tests := []struct {
+		name     string
+		subtasks string
+		wantCode int
+	}{
+		{"every subtask passed", "[pulls]", 130},
+		{"one never started", "[pulls, later]", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _ = orderProject(t, `  pulls:
+    run: echo hi > report.txt
+    pull: [{src: report.txt, dest: got}]
+  later:
+    run: "true"
+  both:
+    parallel: `+tt.subtasks+"\n")
+			rsync := scriptRsync(t, stalledRsync)
+			signalSelfOnceWritten(t, rsync.pidFile, syscall.SIGTERM)
+
+			var code int
+			start := time.Now()
+			_, stderr := runCaptured(t, func() {
+				var err error
+				code, err = RunParallelTask(ParallelTaskOptions{TaskName: "both", NoLogs: true})
+				assert.NoError(t, err)
+			})
+
+			assert.Equal(t, tt.wantCode, code, stderr)
+			assert.Less(t, time.Since(start), 15*time.Second, "the pull was stopped, not waited out")
+			assert.Equal(t, []string{"int"}, signalLines(t, rsync.signalFile))
+			events := parseEvents(t, stderr)
+			assert.Len(t, eventsWith(events, "pull", "failed"), 1)
+			assert.Equal(t, tt.wantCode == 1, hasResult(events))
+		})
 	}
 }
 

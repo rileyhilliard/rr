@@ -187,7 +187,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	}
 	w.orchestrator.record(result) // before finish, so fail-fast stops the run before another task gets the slot
 	w.orchestrator.schedule.finish(task)
-	w.orchestrator.afterTask(ctx, task.TaskInfo, result) // after finish, so a slow pull holds no slot
+	w.orchestrator.afterTask(task.TaskInfo, result) // after finish, so a slow pull holds no slot
 	return true
 }
 

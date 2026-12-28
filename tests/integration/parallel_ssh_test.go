@@ -162,13 +162,14 @@ func TestParallelSyncUsesSyncOptions(t *testing.T) {
 }
 
 // TestParallelRunRemoteDirWithShellMetacharacters checks that subtasks run
-// in a remote dir whose path has a space, a quote, and a $ in it.
+// in a remote dir whose path has spaces, a quote and brackets in it. Sync
+// refuses one with a "$", which older rsync versions expand.
 func TestParallelRunRemoteDirWithShellMetacharacters(t *testing.T) {
 	conn := GetSSHConnection(t)
 	RequireRemoteRsync(t, conn)
 	setupParallelSSHHome(t)
 
-	remoteDir := fmt.Sprintf("/tmp/rr it's $HOME dir-%d", time.Now().UnixNano())
+	remoteDir := fmt.Sprintf("/tmp/rr it's [my] dir-%d", time.Now().UnixNano())
 	t.Cleanup(func() { _, _, _, _ = conn.Client.Exec("rm -rf '" + strings.ReplaceAll(remoteDir, "'", `'\''`) + "'") })
 
 	localDir := TempSyncDirWithFiles(t, map[string]string{"marker.txt": "metachar dir ok"})
@@ -329,7 +330,7 @@ func TestParallelAfterTaskRunsUnderTheLock(t *testing.T) {
 	h := config.Host{SSH: []string{parallelTestAlias}, Dir: remoteDir}
 	result := runOrchestrator(t, tasks, h, resolved, parallel.Config{
 		OutputMode: parallel.OutputQuiet,
-		AfterTask: func(task parallel.TaskInfo, _ parallel.TaskResult) {
+		AfterTask: func(_ context.Context, task parallel.TaskInfo, _ parallel.TaskResult) {
 			assert.True(t, lock.IsLocked(conn, proj.Lock), "%s", task.Name)
 			after = append(after, task.Name)
 		},

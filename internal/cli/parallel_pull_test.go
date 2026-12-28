@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,7 +44,7 @@ func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts 
 	for t := range tasks {
 		for i := range result.TaskResults {
 			if result.TaskResults[i].TaskIndex == tasks[t].Index {
-				puller.pullFiles(tasks[t], result.TaskResults[i])
+				puller.pullFiles(context.Background(), tasks[t], result.TaskResults[i])
 			}
 		}
 	}
@@ -122,7 +123,7 @@ func TestPullSubtaskFiles_Dirs(t *testing.T) {
 
 	var dests []string
 	captureStderr(t, func() {
-		pullSubtaskFiles(tasks, result, hosts, "", func(_ *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
+		pullSubtaskFiles(tasks, result, hosts, "", func(_ context.Context, _ *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
 			for _, p := range opts.Patterns {
 				dests = append(dests, p.Dest)
 			}
@@ -170,7 +171,7 @@ func TestPullSubtaskFiles(t *testing.T) {
 	}}
 
 	var calls []pullCall
-	pull := func(conn *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
+	pull := func(_ context.Context, conn *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
 		calls = append(calls, pullCall{name: conn.Name, alias: conn.Alias, dir: conn.Host.Dir, patterns: opts.Patterns})
 		if conn.Name == "box-b" {
 			return fmt.Errorf("rsync: no such file junit.xml")
@@ -216,7 +217,7 @@ func TestPullAndReport_SingleRunShape(t *testing.T) {
 
 	for _, fail := range []bool{false, true} {
 		stderr := captureStderr(t, func() {
-			pullAndReport(conn, rrsync.PullOptions{}, func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+			pullAndReport(context.Background(), conn, rrsync.PullOptions{}, func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 				if fail {
 					return fmt.Errorf("rsync: no such file")
 				}
@@ -252,7 +253,7 @@ func TestPullSubtaskFiles_LocalRunCopiesInPlace(t *testing.T) {
 	result := &parallel.Result{TaskResults: []parallel.TaskResult{{TaskName: "a", Host: "local"}}}
 	called := false
 	captureStderr(t, func() {
-		pullSubtaskFiles(tasks, result, nil, projectDir, func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+		pullSubtaskFiles(tasks, result, nil, projectDir, func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 			called = true
 			return nil
 		})
@@ -268,13 +269,13 @@ func TestSubtaskPuller_PrettyHoldsItsLines(t *testing.T) {
 	withPrettyOutput(t)
 	notices := &parallelSyncNotices{}
 	pulled := 0
-	puller := &subtaskPuller{hosts: map[string]config.Host{"box-a": {}}, notices: notices, pull: func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+	puller := &subtaskPuller{hosts: map[string]config.Host{"box-a": {}}, notices: notices, pull: func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 		pulled++
 		return fmt.Errorf("no such file junit.xml")
 	}}
 
 	during := captureStdout(t, func() {
-		puller.pullFiles(parallel.TaskInfo{Name: "unit", Pull: []config.PullItem{{Src: "junit.xml"}}},
+		puller.pullFiles(context.Background(), parallel.TaskInfo{Name: "unit", Pull: []config.PullItem{{Src: "junit.xml"}}},
 			parallel.TaskResult{TaskName: "unit", Host: "box-a", Alias: "a-lan"})
 	})
 	assert.Equal(t, 1, pulled)

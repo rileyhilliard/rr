@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -159,6 +160,15 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 			writeTaskLogs(logWriter, result, opts.TaskName)
 		}
 		return singleRunInstead(opts)
+	}
+
+	// Every subtask passed but the files aren't all here, so this is neither a
+	// success nor a failed subtask. A single run ends the same way.
+	if puller.interrupted.Load() && result.Success() {
+		if logWriter != nil {
+			writeTaskLogs(logWriter, result, opts.TaskName)
+		}
+		return 130, nil
 	}
 
 	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
@@ -666,9 +676,12 @@ type subtaskPuller struct {
 	localDir string // where a bare local run's subtasks ran
 	pull     pullFunc
 	notices  *parallelSyncNotices
+
+	interrupted atomic.Bool // the user stopped rr during a pull
 }
 
-// pullFiles is a parallel.Config.AfterTask. It pulls from the host the subtask
+// pullFiles is a parallel.Config.AfterTask. Ctrl+C ends ctx and with it the
+// pull. It pulls from the host the subtask
 // ran on, through the alias that reached it. The files land in <dest>/<stem>/,
 // where <stem> is its log file's name without .log (see subtaskPullDir), so
 // shards with the same output paths don't overwrite each other locally. A
@@ -676,7 +689,7 @@ type subtaskPuller struct {
 // local host) is copied from the dir it ran in.
 // A failed pull is reported but doesn't change the run's exit code, same as
 // single tasks.
-func (p *subtaskPuller) pullFiles(task parallel.TaskInfo, result parallel.TaskResult) {
+func (p *subtaskPuller) pullFiles(ctx context.Context, task parallel.TaskInfo, result parallel.TaskResult) {
 	if len(task.Pull) == 0 {
 		return
 	}
@@ -684,24 +697,27 @@ func (p *subtaskPuller) pullFiles(task parallel.TaskInfo, result parallel.TaskRe
 	hostCfg, known := p.hosts[result.Host]
 	switch {
 	case known && hostCfg.Local:
-		p.report(&host.Connection{Name: result.Host, Alias: result.Alias, Host: hostCfg}, opts, inPlacePull(hostCfg.Dir), task.Name)
+		p.report(ctx, &host.Connection{Name: result.Host, Alias: result.Alias, Host: hostCfg}, opts, inPlacePull(hostCfg.Dir), task.Name)
 	case known:
-		p.report(&host.Connection{Name: result.Host, Alias: result.Alias, Host: hostCfg}, opts, p.pull, task.Name)
+		p.report(ctx, &host.Connection{Name: result.Host, Alias: result.Alias, Host: hostCfg}, opts, p.pull, task.Name)
 	case result.Host == host.LocalAlias: // bare local run (no local host)
-		p.report(host.LocalRunConnection("", config.Host{}, ""), opts, inPlacePull(p.localDir), task.Name)
+		p.report(ctx, host.LocalRunConnection("", config.Host{}, ""), opts, inPlacePull(p.localDir), task.Name)
 	}
 }
 
 // report pulls and reports it. Pretty mode pulls now and holds the lines until
 // the live display has closed.
-func (p *subtaskPuller) report(conn *host.Connection, opts rrsync.PullOptions, pull pullFunc, taskName string) {
+func (p *subtaskPuller) report(ctx context.Context, conn *host.Connection, opts rrsync.PullOptions, pull pullFunc, taskName string) {
 	if !PrettyMode() {
-		pullAndReport(conn, opts, pull, taskName)
-		return
+		pullAndReport(ctx, conn, opts, pull, taskName)
+	} else {
+		err := pull(ctx, conn, opts, nil)
+		alreadyDone := func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error { return err }
+		p.notices.later(func() { pullAndReport(ctx, conn, opts, alreadyDone, taskName) })
 	}
-	err := pull(conn, opts, nil)
-	alreadyDone := func(*host.Connection, rrsync.PullOptions, io.Writer) error { return err }
-	p.notices.later(func() { pullAndReport(conn, opts, alreadyDone, taskName) })
+	if ctx.Err() != nil {
+		p.interrupted.Store(true)
+	}
 }
 
 // subtaskPullDir names the directory a subtask's pulled files land in: the

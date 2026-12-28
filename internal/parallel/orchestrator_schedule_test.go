@@ -237,7 +237,7 @@ func TestRun_HostReached(t *testing.T) {
 // one that ran.
 func TestRunLocal_CallsAfterTask(t *testing.T) {
 	var after []string
-	cfg := Config{OutputMode: OutputNone, AfterTask: func(task TaskInfo, result TaskResult) {
+	cfg := Config{OutputMode: OutputNone, AfterTask: func(_ context.Context, task TaskInfo, result TaskResult) {
 		after = append(after, fmt.Sprintf("%s:%d", task.Name, result.ExitCode))
 	}}
 	tasks := []TaskInfo{

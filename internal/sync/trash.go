@@ -29,7 +29,18 @@ const trashOverdue = 24 * time.Hour
 // entry's name ends in "-<unix time>.<pid>", which keeps it unique and says
 // when it was moved. Moving a directory needs write permission on the
 // directory itself. A symlinked trash would have rr delete what's behind it.
+//
+// It refuses the login user's home directory and its parents: a sync with such
+// a 'dir' could have left a marker there before rr refused those.
 const moveToTrashScript = `CDPATH= cd "$1" || exit 1
+home=$(cd 2>/dev/null && pwd -P)
+while [ -n "$home" ]; do
+  if [ "./$2" -ef "$home" ]; then
+    echo "it is the login user's home directory, or contains it" >&2
+    exit 1
+  fi
+  home=${home%/*}
+done
 trash="` + trashDir + `"
 if [ -L "$trash" ]; then
   echo "$trash is a symlink" >&2
@@ -57,8 +68,8 @@ trash="` + trashDir + `"
 // moveToTrash moves the directory called name in parent into the trash. When
 // it returns nil the directory is out of the way, though not deleted yet.
 //
-// It returns an ErrSync error when checkRemovable refuses the name or the host
-// couldn't move the directory.
+// It returns an ErrSync error when checkRemovable refuses the name, the
+// directory is or holds the login user's home, or the host couldn't move it.
 func moveToTrash(conn *host.Connection, parent, currentDir, name string) error {
 	if err := checkRemovable(parent, currentDir, name); err != nil {
 		return err

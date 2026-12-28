@@ -146,7 +146,7 @@ func TestHostLoop_AfterTaskRunsUnderTheLock(t *testing.T) {
 	conn, err := f.connect("a", f.hosts["a"])
 	require.NoError(t, err)
 	var after []string
-	result := f.run(context.Background(), Config{AfterTask: func(task TaskInfo, result TaskResult) {
+	result := f.run(context.Background(), Config{AfterTask: func(_ context.Context, task TaskInfo, result TaskResult) {
 		assert.True(t, lock.IsLocked(conn, f.lockCfg), "%s", task.Name)
 		assert.Equal(t, "a", result.Host)
 		assert.Equal(t, host.LocalAlias, result.Alias)
@@ -163,7 +163,7 @@ func TestHostLoop_SlowAfterTaskDoesNotHoldUpOtherHosts(t *testing.T) {
 	for _, maxParallel := range []int{0, 1} {
 		f := newLockFleet(t, time.Hour, "a", "b")
 		f.dialing["b"] = func() { f.until("a runs its task", func() bool { return f.ended(1) }) }
-		result := f.run(context.Background(), Config{MaxParallel: maxParallel, AfterTask: func(task TaskInfo, _ TaskResult) {
+		result := f.run(context.Background(), Config{MaxParallel: maxParallel, AfterTask: func(_ context.Context, task TaskInfo, _ TaskResult) {
 			if task.Name == "pulls" {
 				f.until("the other host runs everything else", func() bool { return f.ended(3) })
 			}
@@ -181,9 +181,23 @@ func TestHostLoop_AfterTaskIsSkippedWhenTheUserStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.when(func() bool { _, err := os.Stat(started); return err == nil }, cancel)
-	result := f.run(ctx, Config{AfterTask: func(TaskInfo, TaskResult) { t.Error("the user stopped the run") }}, []string{"a"},
+	result := f.run(ctx, Config{AfterTask: func(context.Context, TaskInfo, TaskResult) { t.Error("the user stopped the run") }}, []string{"a"},
 		TaskInfo{Name: "one", Command: "touch '" + started + "'; sleep 30"})
 	assert.Equal(t, []string{"one@a!"}, ranOn(result))
+}
+
+// The failed task's files are what you need to debug it, so fail-fast doesn't
+// cut its pull off.
+func TestHostLoop_FailFastStillRunsAfterTask(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	var after []string
+	result := f.run(context.Background(), Config{FailFast: true, AfterTask: func(ctx context.Context, task TaskInfo, _ TaskResult) {
+		assert.NoError(t, ctx.Err())
+		after = append(after, task.Name)
+	}}, []string{"a"},
+		TaskInfo{Name: "fails", Command: "exit 3"}, TaskInfo{Name: "never", Command: "true"})
+	assert.Equal(t, []string{"fails@a!"}, ranOn(result))
+	assert.Equal(t, []string{"fails"}, after)
 }
 
 // Another run took the lock over while this one was busy (this machine slept).
@@ -241,7 +255,7 @@ func TestHostLoop_DeadConnectionHandsItsTaskOn(t *testing.T) {
 
 func TestHostLoop_FailedSetupFailsThatHostsTasks(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
-	cfg := Config{Setup: "exit 7", AfterTask: func(TaskInfo, TaskResult) { t.Error("nothing ran") }}
+	cfg := Config{Setup: "exit 7", AfterTask: func(context.Context, TaskInfo, TaskResult) { t.Error("nothing ran") }}
 	result := f.run(context.Background(), cfg, []string{"a"},
 		TaskInfo{Name: "one", Command: "true"}, TaskInfo{Name: "two", Command: "true"})
 
@@ -285,7 +299,7 @@ func TestHostLoop_MaxParallelLetsABusyHostCarryOn(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	f.lockCfg.Enabled = false // so nothing slows the other host down
 	var counter syncCounter
-	quickPull := func(TaskInfo, TaskResult) { time.Sleep(5 * time.Millisecond) }
+	quickPull := func(context.Context, TaskInfo, TaskResult) { time.Sleep(5 * time.Millisecond) }
 	tasks := []TaskInfo{{Name: "pinned", Command: "true", AllowedHosts: []string{"b"}}}
 	for range 12 {
 		tasks = append(tasks, TaskInfo{Name: "any", Command: "true"})

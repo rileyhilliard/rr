@@ -35,6 +35,7 @@ type Orchestrator struct {
 	schedule  *schedule
 	workers   sync.WaitGroup
 	stop      context.CancelCauseFunc // ends the run early, with why
+	callerCtx context.Context         // Run's argument, which fail-fast doesn't end
 
 	resultsMu   sync.Mutex
 	results     []TaskResult
@@ -80,6 +81,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 		return &Result{}, nil
 	}
 
+	o.callerCtx = ctx
 	ctx, o.stop = context.WithCancelCause(ctx)
 	defer o.stop(nil)
 
@@ -130,7 +132,7 @@ func (o *Orchestrator) runLocal(ctx context.Context) {
 			result = notRunResult(&strandedTask{TaskInfo: task}, err)
 		}
 		o.record(result)
-		o.afterTask(ctx, task, result)
+		o.afterTask(task, result)
 	}
 }
 
@@ -177,12 +179,11 @@ func (o *Orchestrator) record(result TaskResult) {
 
 // afterTask hands a task that ran to Config.AfterTask, unless the caller
 // stopped the run.
-func (o *Orchestrator) afterTask(ctx context.Context, task TaskInfo, result TaskResult) {
-	stoppedByCaller := ctx.Err() != nil && !stoppedByFailFast(ctx)
-	if o.config.AfterTask == nil || !result.Ran || stoppedByCaller {
+func (o *Orchestrator) afterTask(task TaskInfo, result TaskResult) {
+	if o.config.AfterTask == nil || !result.Ran || o.callerCtx.Err() != nil {
 		return
 	}
-	o.config.AfterTask(task, result)
+	o.config.AfterTask(o.callerCtx, task, result)
 }
 
 // stoppedByFailFast reports whether a failed task ended the run's context.

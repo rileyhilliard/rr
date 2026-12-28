@@ -1,6 +1,6 @@
 ---
 title: Claude Code plugin
-description: Install the rr plugin so Claude Code knows rr commands, config and troubleshooting.
+description: Teach Claude Code and Codex to run tests through rr, with the rr plugin and the rr hook command.
 group: guides
 order: 10
 ---
@@ -51,6 +51,44 @@ Why is rr failing to connect?
 Add a new host to my rr config
 ```
 
+## Send local test commands to rr
+
+An agent that knows about rr still types `npx vitest run` or `go test ./...` out of habit, and the tests run on your machine. `rr hook` catches that: it runs before each shell command, and when a task covers the command it stops the agent and names the rr command to use, with the same arguments. It works with Claude Code and Codex, and doesn't need the plugin.
+
+1. List the commands each task stands in for in `.rr.yaml`:
+
+   ```yaml
+   tasks:
+     test:
+       run: npx vitest run {args}
+       replaces: [vitest run, npm test]
+   ```
+
+   [Commands a task replaces](configuration.md#commands-a-task-replaces) has the matching rules.
+
+2. Add the hook to `.claude/settings.json` for Claude Code, and the same to `.codex/hooks.json` for Codex:
+
+   ```json
+   {
+     "hooks": {
+       "PreToolUse": [
+         {
+           "matcher": "Bash",
+           "hooks": [{ "type": "command", "command": "rr hook", "timeout": 10 }]
+         }
+       ]
+     }
+   }
+   ```
+
+3. Try it without an agent. This prints the rr command and exits 2:
+
+   ```bash
+   echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook
+   ```
+
+The agent can still run something locally by putting `RR_LOCAL=1` in front, which the message tells it. Commands no task covers aren't affected, and neither is anything `rr hook` can't read. If you commit the hook and a teammate doesn't have rr installed, their agent shows a hook error but runs the command. To avoid the error, use `if command -v rr >/dev/null; then rr hook; fi` as the command.
+
 ## Plugin Structure
 
 ```
@@ -73,11 +111,7 @@ plugins/rr/
 Copy to your Claude config directory:
 
 ```bash
-# Skills
 cp -r /path/to/rr/plugins/rr/skills/* ~/.claude/skills/
-
-# Commands
-cp /path/to/rr/plugins/rr/commands/*.md ~/.claude/commands/
 ```
 
 ## What Claude Learns
@@ -88,7 +122,7 @@ cp /path/to/rr/plugins/rr/commands/*.md ~/.claude/commands/
 | Configuration | Global vs project config, all fields, variable expansion |
 | Host management | Adding, removing, listing hosts, including this machine as a local host |
 | Sync | Exclude/preserve patterns, rsync flags |
-| Locking | How distributed locks work, unlocking stuck locks |
+| Locking | How distributed locks work, seeing who holds a host, unlocking stuck locks |
 | Tasks | Defining and running named tasks, passing args, parallel tasks, dependencies |
 | Output | JSON events, result details, error codes, exit codes |
 | Load balancing | Multi-host setup, failover behavior |

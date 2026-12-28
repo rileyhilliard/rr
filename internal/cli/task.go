@@ -217,13 +217,10 @@ func RunTask(opts TaskOptions) (int, error) {
 		}
 	}
 
-	// Release lock early if task completed (wf.Close() will also release, but early release is cleaner)
-	if wf.Lock != nil {
-		wf.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+	// Pull files if task has pull config, and release the lock early
+	if wf.pullThenRelease(task.Pull, "") {
+		return 130, nil
 	}
-
-	// Pull files if task has pull config
-	ExecutePullPhase(wf, task.Pull, "")
 
 	// Post-failure hint: detect local-machine assumptions (paths that only
 	// exist here, git commands against the synced snapshot). Not for --tty,
@@ -387,6 +384,10 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
+	if wf.Context().Err() != nil {
+		return 130, nil
+	}
+
 	exitCode := result.ExitCode()
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode = config.TimeoutExitCode
@@ -401,13 +402,10 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		}
 	}
 
-	// Release lock early
-	if wf.Lock != nil {
-		wf.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+	// Pull files if task has pull config, and release the lock early
+	if wf.pullThenRelease(task.Pull, "") {
+		return 130, nil
 	}
-
-	// Pull files if task has pull config
-	ExecutePullPhase(wf, task.Pull, "")
 
 	if PrettyMode() {
 		wf.PhaseDisplay.ThinDivider()

@@ -106,8 +106,10 @@ Setup & Status:
   doctor            Diagnose common issues
 
 Maintenance:
+  ps                Show which run holds each host and which are waiting
   unlock [host]     Release a stuck lock on a remote host (--all for every project host)
-  prune             Remove remote sync dirs for deleted git worktrees
+  prune             Remove synced directories nothing needs any more
+  hook              Point coding agents from local commands to rr tasks
   logs              List run logs in ~/.rr/logs (logs clean to prune them)
   update            Update rr to the latest release
 
@@ -141,7 +143,7 @@ Help:
 These names cannot be used as task names (`ReservedTaskNames` in `internal/config/validate.go`):
 
 ```
-run, exec, sync, prune, init, setup, status, monitor, doctor, help, version, completion, update, host, unlock, tasks, pull, logs, provision
+run, exec, sync, prune, init, setup, status, monitor, doctor, help, version, completion, update, host, unlock, tasks, pull, logs, provision, ps, locks, hook
 ```
 
 If a user has a task named `run`, config validation fails:
@@ -169,7 +171,7 @@ The split lives in `internal/cli/phase_reporter.go`: `NewPhaseReporter` returns 
 {"type":"result","status":"failed","exit_code":1,"host":"mini","duration_s":4.8,"details":{"exec_duration_s":3.3,"log_file":"~/.rr/logs/run-20260101-120000/output.log","summary":{"passed":45,"failed":2,"skipped":0,"errors":0},"failures":[...]},"ts":"..."}
 ```
 
-Keys that can appear in the result `details` include `log_file`, `summary`, `failures`, `no_tests`, `piped_exit_code`, `hint`, `path_rewrites`, `remote_cwd`, `fallback`, and `broken_pipe`. Sync can also emit `warn` (provenance mismatch), `invalidated` (lockfile-triggered directory removal) and `pruned` (stale worktree dir) events; parallel runs emit the same events with a top-level `host`, since they sync several hosts. Lock can emit `warn` (with `host` and `details.message`) when it steals a stale or dead-holder lock or when a parallel host drops out without its lock, and `waiting` (with `host` and `details.message`, `holders`, `wait_timeout_s`) once when it finds the lock held; the load-balanced wait across hosts emits the same details on a `connect` `waiting` event. A local run's connect event carries `details.reason`: `local_flag` or `local_mode` on a `complete` event, or `hosts_unreachable` or `all_hosts_locked` on a `warn` event when rr fell back. Its `host` is the global config's local host when there is one (the run goes through it), and `local` otherwise. In a parallel run, a subtask moved off a host that became unavailable emits a connect `warn` event with `details.task`, `details.error`, and `details.reason`: `connection_lost` (the connection died mid-run) or `connect_failed` (the host was never reached; `details.task` is absent when no subtask was left to move). A command cut off by a dropped connection gets `details.error` on its result. Config problems (unknown keys, the removed `output:` section, the deprecated `--verbose`) are `config` phase events with `status: "warn"`, emitted once before anything else.
+Keys that can appear in the result `details` include `log_file`, `summary`, `failures`, `no_tests`, `piped_exit_code`, `hint`, `path_rewrites`, `remote_cwd`, `fallback`, and `broken_pipe`. Sync can also emit `warn` (provenance mismatch), `invalidated` (lockfile-triggered directory removal) and `pruned` (a remote dir nothing needs any more) events; parallel runs emit the same events with a top-level `host`, since they sync several hosts. Lock can emit `warn` (with `host` and `details.message`) when it steals a stale or dead-holder lock or when a parallel host drops out without its lock, and `waiting` (with `host` and `details.message`, `holders`, `wait_timeout_s`) once when it finds the lock held; the load-balanced wait across hosts emits the same details on a `connect` `waiting` event. A local run's connect event carries `details.reason`: `local_flag` or `local_mode` on a `complete` event, or `hosts_unreachable` or `all_hosts_locked` on a `warn` event when rr fell back. Its `host` is the global config's local host when there is one (the run goes through it), and `local` otherwise. In a parallel run, a subtask moved off a host that became unavailable emits a connect `warn` event with `details.task`, `details.error`, and `details.reason`: `connection_lost` (the connection died mid-run) or `connect_failed` (the host was never reached; `details.task` is absent when no subtask was left to move). A command cut off by a dropped connection gets `details.error` on its result. Config problems (unknown keys, the removed `output:` section, the deprecated `--verbose`) are `config` phase events with `status: "warn"`, emitted once before anything else.
 
 ### State Indicators
 
@@ -491,7 +493,8 @@ hosts:
   # Host name (used in commands: rr run --host=mini)
   mini:
     # SSH connection strings, tried in order until one succeeds
-    # Can be: hostname, user@hostname, or SSH config alias
+    # Can be: SSH config alias, or [user@]hostname[:port] ([::1]:2222 for IPv6).
+    # A user or port here wins over ~/.ssh/config
     ssh:
       - mini-local # Try first (LAN, usually faster)
       - mini # Fallback (Tailscale/VPN)
@@ -651,8 +654,8 @@ sync:
   # (default: true)
   worktree_isolation: true
 
-  # After each sync, remove "<repo>@<worktree>" dirs on that host whose
-  # worktree no longer exists locally (default: true). See rr prune.
+  # After each sync, remove the dirs on that host nothing needs any more:
+  # deleted worktrees, deleted checkouts, idle ones (default: true). See rr prune.
   prune_worktrees: true
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -796,7 +799,7 @@ There is no interactive setup inside `rr run`. With no hosts in `~/.rr/config.ya
 
 The killer feature is **single binary distribution**. Users run `brew install rr` or download a binary—no runtime dependencies. This matches the "just works" philosophy.
 
-Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection.
+Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection. The socket's name is `%C` (`ssh`'s hash of the host, port, user and jump host) plus a hash of the `ssh` entry and rr's working directory. A `ProxyCommand` can pick its target from either, and two targets must never share a socket.
 
 ### System Architecture
 
@@ -875,7 +878,7 @@ flowchart TB
 **Core Engine**
 
 - **Host Selector**: Resolve which hosts the project may use, dial each host's SSH aliases in parallel (earlier aliases preferred), cache the connection, handle local fallback. Multi-host load balancing (try-lock each host, wait when all are busy) lives in `internal/cli/loadbalance.go`.
-- **Sync Engine**: Build the rsync command with excludes/preserves and `.gitignore` filters, invalidate stale install dirs, write the `.rr-source` provenance marker, prune stale worktree dirs, show progress
+- **Sync Engine**: Build the rsync command with excludes/preserves and `.gitignore` filters, invalidate stale install dirs, write the `.rr-source` provenance marker, remove synced dirs nothing needs any more, show progress
 - **Command Executor**: Execute commands via SSH or locally, handle streaming output, run task steps
 - **Lock Manager**: Acquire/release the per-host lock, heartbeat while held, reclaim stale and dead-holder locks, handle timeout
 - **Parallel Orchestrator**: Spread a parallel task's subtasks across hosts with a work-stealing queue (`internal/parallel`)
@@ -883,7 +886,7 @@ flowchart TB
 **Output Layer**
 
 - **Stream Handler**: Multiplex stdout/stderr, buffer lines, tee raw output to the run log, survive broken pipes
-- **Formatters**: Parse output for known tools (pytest, jest/vitest, go test), extract counts and failures
+- **Formatters**: Parse output for known tools (pytest, jest/vitest, go test, Playwright, node --test, bun test), extract counts and failures
 - **TUI Components**: Progress indicators, spinners, colored output using Bubble Tea
 
 **Transport Layer**
@@ -1046,8 +1049,8 @@ sequenceDiagram
         Exec-->>CLI: exit code
     end
 
-    CLI->>Lock: Release()
     CLI->>Sync: Pull (only with --pull)
+    CLI->>Lock: Release()
     CLI->>CLI: attachRunOutcome (summary, failures from run log)
     CLI->>User: result event (or pretty summary) + exit code
 ```
@@ -1057,9 +1060,9 @@ sequenceDiagram
 2. **Select Host** - Dial the host's SSH aliases in parallel, keep the preferred winner
 3. **Acquire Lock** - Take the per-host lock and start the 30s heartbeat
 4. **Check Requirements** - Verify `require:` tools exist on the remote; fail with `DEPENDENCY_MISSING` and a pointer to `rr provision`
-5. **Sync Files** - `SyncWithOptions` deletes invalidated install dirs, rsyncs the project root, writes `.rr-source`, and prunes stale worktree dirs, reporting each through `SyncOptions` callbacks. Every caller (`rr run`, `rr sync`, parallel workers) gets all of these steps
+5. **Sync Files** - `SyncWithOptions` deletes invalidated install dirs, rsyncs the project root, writes `.rr-source`, and runs a prune pass, reporting each through `SyncOptions` callbacks. Every caller (`rr run`, `rr sync`, parallel workers) gets all of these steps
 6. **Execute** - Rewrite local paths, `cd` into the matching subdirectory, run the command, stream output, capture exit code
-7. **Cleanup** - Release lock, pull files if requested, extract test results from the run log, emit the result
+7. **Cleanup** - Pull files if requested, release lock, extract test results from the run log, emit the result
 
 Locking happens before sync so a run never rewrites files under another run's command. With more than one host and no `--host`/`--tag`, phases 2 and 3 are merged into `setupWorkflowLoadBalanced` (`internal/cli/loadbalance.go`): each host is connected and `lock.TryAcquire`d in priority order, the first free one wins, and only that host is synced. When every host is locked, the `local_fallback` mode decides: `always` runs locally (after waiting `lock.wait_timeout` if a holder is on this machine), otherwise rr cycles through the locked hosts until `lock.wait_timeout` and then errors. When no host can be reached at all, a `local_fallback` other than `never` runs locally with reason `hosts_unreachable`. A local fallback is reported loudly (a connect `warn` event, `details.fallback` in the result, repeated warning in pretty mode), and then locked by `lockPhase` like any run on the local host. Both waits take the workflow's context: Ctrl+C or SIGTERM ends them with an `ErrInterrupted` error (`INTERRUPTED`, exit 130 via `errorExitCode` in `internal/cli/root.go`), and an interrupted wait never falls back.
 
@@ -1170,15 +1173,16 @@ stateDiagram-v2
 
 `sync.SyncWithOptions` (`internal/sync/sync.go`) wraps the rsync call with a few steps that keep the remote mirror honest:
 
-1. **Lockfile invalidation** (`InvalidateStaleDirectories`, called by `SyncWithOptions` before rsync, so callers never run it themselves): for each `sync.invalidations` entry whose lockfile is newer than the remote dir, the listed remote dirs (usually preserved `node_modules/` or `.venv/`) are deleted so the next install starts clean. A remote dir that doesn't exist is skipped, which makes a repeat call a silent no-op.
-2. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID, branch, HEAD and worktree of the last sync. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network; older markers without one fall back to the hostname. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
-3. **rsync**: `BuildArgs` combines excludes, preserves (protected from `--delete`), extra `flags`, and, with `respect_gitignore`, explicit `+`/`-` filter rules translated from `.gitignore` so negations behave like git's.
-4. **Marker write**: `.rr-source` is rewritten after a successful sync.
-5. **Worktree prune**: with `sync.prune_worktrees` (default on), `PruneStaleWorktrees` removes sibling `<repo>@<worktree>` dirs on that host whose worktree git no longer lists locally. It only acts when the host `dir` ends in `${PROJECT}`, skips dirs whose marker came from another machine, and never fails the sync.
+1. **Remote directory check** (`ensureRemoteDir`): creates the host's `dir` and refuses it if it's `/`, the login user's home directory or a parent of it, because rsync's `--delete` would wipe it. It runs on the host, which is the only place that knows where the path leads, and before anything is deleted. Dry runs refuse too. A `dir` with a control character, a leading `~name`, a wildcard (`*`, `?`), a `$` or a backtick is refused before anything runs on the host. `rr host remove` runs the same check (`CheckRemoteDir`) before it deletes the `dir`.
+2. **Lockfile invalidation** (`InvalidateStaleDirectories`, called by `SyncWithOptions` before rsync, so callers never run it themselves): for each `sync.invalidations` entry whose lockfile is newer than the remote dir, the listed remote dirs (usually preserved `node_modules/` or `.venv/`) are deleted so the next install starts clean. A remote dir that doesn't exist is skipped, which makes a repeat call a silent no-op.
+3. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID, branch, HEAD and worktree of the last sync. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network; older markers without one fall back to the hostname. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
+4. **rsync**: `BuildArgs` combines excludes, preserves (protected from `--delete`), extra `flags`, and, with `respect_gitignore`, explicit `+`/`-` filter rules translated from `.gitignore` so negations behave like git's.
+5. **Marker write**: `.rr-source` is rewritten after a successful sync.
+6. **Cleanup**: with `sync.prune_worktrees` (default on), `Prune` (`internal/sync/prune.go`) looks at the dirs beside the project's own. `remote_dirs.go` lists them with their markers in one round trip, `cleanup.go` decides which are garbage (`worktree_gone`, `source_gone`, `idle`) without touching the host, and `trash.go` moves each into `.rr-trash-<uid>` and deletes the trash in the background, so a big `node_modules` doesn't hold up the sync. When a rule can't tell, the dir stays. Markers from other machines are left alone, and those from rr 0.30 and older only count for an explicit `rr prune`. A failed pass is a warning and never fails the sync.
 
-**Worktree isolation** (`internal/config/expand.go`): in a linked git worktree, `${PROJECT}` expands to `<repo>@<worktree>` so each worktree syncs to its own remote dir instead of clobbering the main checkout. `sync.worktree_isolation: false` turns this off. `rr status` shows the remote dir per host, `rr doctor` warns when a worktree shares the main checkout's dir, and `rr prune [--dry-run] [--host]` cleans hosts that haven't been synced to since a worktree was removed.
+**Worktree isolation** (`internal/config/expand.go`): in a linked git worktree, `${PROJECT}` expands to `<repo>@<worktree>` so each worktree syncs to its own remote dir instead of clobbering the main checkout. `sync.worktree_isolation: false` turns this off. `rr status` shows the remote dir per host, `rr doctor` warns when a worktree shares the main checkout's dir, and `rr prune [--dry-run] [--host]` runs the cleanup on every project host, taking each host's lock and skipping busy ones.
 
-**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir. Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. In a parallel run, `pullSubtaskFiles` (`internal/cli/parallel.go`) pulls each subtask's files after the whole run finishes, one subtask at a time, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and skips Ctrl+C. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
+**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir. Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. The run holds the host's lock until its pull ends (`pullThenRelease` in `internal/cli/workflow.go`), so a waiting run can't sync over the files being copied; Ctrl+C or SIGTERM stops the pull and exits 130. A parallel run's hosts are already released when it pulls, and `rr pull` takes no lock. In a parallel run, `pullSubtaskFiles` (`internal/cli/parallel.go`) pulls each subtask's files after the whole run finishes, one subtask at a time, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and skips Ctrl+C. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
 
 ### Tasks and Dependencies
 
@@ -1292,6 +1296,8 @@ rr/
 │   │   ├── phase_reporter.go    # Structured vs pretty phase reporting
 │   │   ├── json.go              # JSON phase events and envelopes, error codes
 │   │   ├── sync.go, pull.go, prune.go, unlock.go
+│   │   ├── ps.go, ps_text.go    # rr ps: who holds each host, who waits
+│   │   ├── hook.go              # rr hook (wraps internal/hook)
 │   │   ├── setup.go, init.go, host.go, provision.go
 │   │   ├── status.go, doctor.go, fix.go
 │   │   ├── monitor.go, monitor_once.go
@@ -1303,6 +1309,8 @@ rr/
 │   │   ├── validate.go          # Validation, reserved task names
 │   │   ├── expand.go            # ${PROJECT}/${USER}/${HOME}, worktree naming, {args}
 │   │   ├── tasks.go             # Task lookup, env/setup merging
+│   │   ├── shards.go            # Per-shard and whole-suite commands of a sharded task
+│   │   ├── replaces.go          # Local commands a task stands in for
 │   │   └── update.go            # In-place YAML edits (e.g. add setup_commands)
 │   ├── host/                    # Host selection
 │   │   ├── selector.go          # Selector, caching, local fallback, tag selection
@@ -1313,7 +1321,10 @@ rr/
 │   ├── sync/                    # rsync wrapper
 │   │   ├── sync.go              # Sync, rsync args, .gitignore filters, invalidations
 │   │   ├── marker.go            # .rr-source provenance marker
-│   │   ├── prune.go             # Stale worktree dir pruning
+│   │   ├── prune.go             # One cleanup pass on a host
+│   │   ├── remote_dirs.go       # Lists synced dirs and their markers
+│   │   ├── cleanup.go           # Decides which synced dirs are garbage
+│   │   ├── trash.go             # Moves dirs aside, deletes them in the background
 │   │   ├── pull.go              # rsync from remote to local
 │   │   ├── rsync.go             # rsync discovery and version checks
 │   │   └── progress.go
@@ -1326,6 +1337,8 @@ rr/
 │   ├── lock/                    # Lock management
 │   │   ├── lock.go              # Acquire, TryAcquire, heartbeat, stale detection
 │   │   ├── info.go              # info.json holder metadata
+│   │   ├── queue.go, queue_info.go # Waiting runs' tickets, and reading them
+│   │   ├── yield.go             # Gives a held host to waiting runs and takes it back
 │   │   ├── machinetoken.go      # Per-machine token for dead-holder detection
 │   │   ├── pid_unix.go, pid_windows.go
 │   │   └── errors.go
@@ -1336,6 +1349,7 @@ rr/
 │   │   ├── summary.go           # Result summary rendering
 │   │   ├── types.go
 │   │   └── logs/                # Run log directories and retention (all runs)
+│   ├── hook/                    # Judges an agent's shell command against replaces: lists
 │   ├── deps/                    # depends: resolution into stages and execution
 │   ├── require/                 # require: checks with per-host cache
 │   ├── setup/                   # SSH key setup
@@ -1467,38 +1481,16 @@ type TestFailure struct {
 }
 ```
 
-The pytest, jest (also matches vitest) and go test formatters in `internal/output/formatters/` implement all three, plus `Detect(command string, output []byte) int`.
+The pytest, jest (also matches vitest), go test, Playwright, node --test and bun test formatters in `internal/output/formatters/` implement all three.
 
 ### Auto-Detection Logic
 
-From `internal/output/formatters/detect.go`:
+`internal/output/formatters/detect.go` recognizes runners in two ways:
 
-```go
-func detectFormatter(command string, rawOutput []byte) output.Formatter {
-    formatters := []detectorFormatter{
-        NewPytestFormatter(),
-        NewGoTestFormatter(),
-        NewJestFormatter(),
-    }
+- **By score**: pytest, go test and jest score both the command string and the output with `Detect`. The highest score wins, if it's at least 50.
+- **By signature**: Playwright, `node --test` and `bun test` print lines no other runner prints (`Signature`), and count when the log has them. When a log has several runners' output, the one that printed last wins.
 
-    var bestFormatter output.Formatter
-    bestScore := 0
-    for _, f := range formatters {
-        if score := f.Detect(command, rawOutput); score > bestScore {
-            bestScore = score
-            bestFormatter = f
-        }
-    }
-
-    // Only return if we have a reasonable confidence
-    if bestScore >= 50 {
-        return bestFormatter
-    }
-    return nil
-}
-```
-
-Each `Detect` scores both the command string and the output. The exported helpers built on it is `ParseRunOutcome` (`outcome.go`). Parallel runs parse each subtask once and pass the outcomes to `parallel.RenderSummary`. `no_tests` needs positive evidence in the output (for example pytest's `no tests ran`), and commands using flags meant to run nothing (`--collect-only`, `--passWithNoTests`, `--listTests`, ...) are exempt.
+The exported helper built on it is `ParseRunOutcome` (`outcome.go`). Parallel runs parse each subtask once and pass the outcomes to `parallel.RenderSummary`. `no_tests` needs positive evidence in the output (for example pytest's `no tests ran`), and commands using flags meant to run nothing (`--collect-only`, `--passWithNoTests`, `--listTests`, ...) are exempt.
 
 ---
 
@@ -2075,8 +2067,10 @@ HOST MANAGEMENT
   host remove <name>  Remove a host (alias: rm)
 
 MAINTENANCE
+  ps                  Show who holds each host and who is waiting (--host)
   unlock [host]       Release a stuck lock (--all for every project host)
-  prune               Remove remote dirs of deleted git worktrees (--dry-run, --host)
+  prune               Remove synced dirs nothing needs any more (--dry-run, --host)
+  hook                PreToolUse hook that points coding agents to rr tasks
   logs                List run log directories (logs clean applies retention)
   update              Check for and install latest version
   completion <shell>  Generate completions (bash, zsh, fish, powershell)

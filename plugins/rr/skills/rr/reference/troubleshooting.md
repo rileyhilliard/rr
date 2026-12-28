@@ -111,6 +111,7 @@ You see the holder before the timeout: a `lock` `waiting` event (one host) or `c
 
 **Manual fix** (only when the holder is gone):
 ```bash
+rr ps                  # Who holds each host and who is waiting
 rr unlock <hostname>   # Specific host
 rr unlock --all        # All project hosts
 rr unlock              # Works without a name only if one host is configured

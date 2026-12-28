@@ -140,8 +140,10 @@ type Host struct {
 
 	// SSH connection strings. All aliases are dialed in parallel and the
 	// earliest-listed alias that connects wins, so list the preferred
-	// route (e.g. LAN) first. Can be: hostname, user@hostname, or SSH
-	// config alias.
+	// route (e.g. LAN) first. Each is [user@]host[:port], where host is a
+	// hostname, an SSH config alias, or an IP address (IPv6 with a port
+	// needs brackets: [fd00::1]:2222). A user or port here wins over
+	// ~/.ssh/config.
 	SSH []string `yaml:"ssh,omitempty" mapstructure:"ssh"`
 
 	// Dir is the working directory on remote (where files sync to).

@@ -229,6 +229,27 @@ rr test --repeat 5           # Run test task 5x
 rr run --repeat 5 "pytest"   # Run raw command 5x
 ```
 
+### Sharded Tasks
+
+`shards: N` splits one suite over the hosts, with no subtasks to write:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    shards: 6
+  test-api:
+    run: uv run pytest --splits {shards} --group {shard} {args}   # Any runner without --shard=i/N
+    shards: 4
+```
+
+- `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end.
+- `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole.
+- The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
+- Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
+- Shards on one host share its directory: put `{shard}` in the name of any report they write.
+- `go test` has no shard flag. Split by package with a parallel task instead.
+
 ### Parallel Task Options
 
 | Field | Default | Purpose |
@@ -331,6 +352,32 @@ Task output is saved to `~/.rr/logs/<task>-<timestamp>/`:
 - `summary.json` with timing and results
 
 Single-command runs (`rr run`, `rr exec`, single tasks) also log to `~/.rr/logs/<name>-<timestamp>/output.log`, reported as `details.log_file`. Manage with `rr logs` and `rr logs clean`.
+
+## Commands a Task Replaces
+
+`replaces:` lists the local commands a task stands in for. `rr hook`, run by Claude Code or Codex before each shell command, refuses those and names the rr command with the same arguments:
+
+```yaml
+tasks:
+  test:
+    run: npx vitest run {args}
+    replaces: [vitest run, npm test]              # Anywhere in the project
+  test-api:
+    run: cd apps/api && uv run pytest {args}
+    replaces: [{command: pytest, in: apps/api}]   # In one directory; path args are relative to it
+```
+
+- An entry matches commands that start with its words, with or without `npx`, `pnpm`, `yarn`, `timeout 60`, `env` and the like in front. The longest match wins.
+- List `vitest run`, not `vitest`, which also covers `vitest list` and watch mode.
+- Give the task a place for args (`{args}` in a compound command), or the agent is told it can only run all of it.
+
+The hook goes in `.claude/settings.json` (Claude Code) and `.codex/hooks.json` (Codex):
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "rr hook", "timeout": 10}]}]}}
+```
+
+Test it: `echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook` prints the rr command and exits 2. These runs aren't refused: `RR_LOCAL=1` in front, `CI` set, no hosts configured, help and list flags, and anything rr can't parse.
 
 ## Host Restrictions
 

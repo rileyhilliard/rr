@@ -57,8 +57,9 @@ type Config struct {
 	// a host, while the worker still holds that host's lock. The CLI pulls
 	// the task's files here, before another run can overwrite them. Workers
 	// call it concurrently, and the others go on running tasks meanwhile. It
-	// isn't called once the user stopped the run.
-	AfterTask func(task TaskInfo, result TaskResult)
+	// isn't called once the user stopped the run, which also ends ctx.
+	// Fail-fast doesn't end it: a failed task's files are worth having.
+	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
 
 	// OnRequeue, if set, is called when a task has to go to another host, with
 	// the reason, so the CLI can report it as a structured event. Either
