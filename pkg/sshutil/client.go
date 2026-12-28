@@ -269,7 +269,7 @@ func authUnfinished(host, address string) error {
 		fmt.Errorf("%w: %s answered, but signing in took longer than %s", ErrAuthUnfinished, address, authTimeout),
 		errors.ErrSSH,
 		fmt.Sprintf("Authentication with '%s' didn't finish", host),
-		fmt.Sprintf("Your SSH agent may be waiting for you. Look for an approval prompt or a security key to touch, then try again. To see where it stops: ssh -v %s", host))
+		fmt.Sprintf("Your SSH agent may be waiting for you. Look for an approval prompt or a security key to touch, then try again. To see where it stops: ssh -v %s", SSHCommandTarget(host)))
 }
 
 // Close closes the SSH connection.
@@ -416,6 +416,25 @@ func ParseTarget(entry string) Target {
 		target.User, target.Host = dest[:at], dest[at+1:]
 	}
 	return target
+}
+
+// SSHArgs returns an ssh entry, [user@]host[:port], as arguments for ssh and
+// ssh-copy-id, which don't read a port in the host.
+func SSHArgs(entry string) []string {
+	target := ParseTarget(entry)
+	dest := target.Host
+	if target.User != "" {
+		dest = target.User + "@" + dest
+	}
+	if target.Port == "" {
+		return []string{dest}
+	}
+	return []string{"-p", target.Port, dest}
+}
+
+// SSHCommandTarget is SSHArgs for a command in a message.
+func SSHCommandTarget(entry string) string {
+	return strings.Join(SSHArgs(entry), " ")
 }
 
 // resolveSSHSettings parses a host's ssh entry and resolves settings from
@@ -1020,7 +1039,7 @@ func proxyFailure(host string, settings *sshSettings, timeout time.Duration, pe 
 			check)
 	}
 
-	check := fmt.Sprintf("Check the ProxyCommand for '%s' in ~/.ssh/config, then try: ssh %s", host, host)
+	check := fmt.Sprintf("Check the ProxyCommand for '%s' in ~/.ssh/config, then try: ssh %s", ParseTarget(host).Host, SSHCommandTarget(host))
 	if pe.TimedOut {
 		return errors.WrapWithCode(pe, errors.ErrSSH,
 			fmt.Sprintf("Timed out reaching '%s' through its ProxyCommand", host),
@@ -1037,7 +1056,7 @@ func targetClosed(host string, settings *sshSettings, err error) error {
 	return errors.WrapWithCode(err, errors.ErrSSH,
 		fmt.Sprintf("'%s' closed the connection before the SSH handshake", host),
 		fmt.Sprintf("The %s reached %s, but its SSH server hung up. Check sshd is running there and isn't refusing this connection (MaxStartups, fail2ban, hosts.deny), then try: ssh %s",
-			settings.proxyDirective(), settings.address(), host))
+			settings.proxyDirective(), settings.address(), SSHCommandTarget(host)))
 }
 
 // proxyStartFailure is a proxy process that couldn't be started, so nothing
@@ -1099,7 +1118,7 @@ func suggestionForHandshakeError(err error, settings *sshSettings, host string) 
 					sb.WriteString(fmt.Sprintf("  ssh-add %s\n", key))
 				}
 			}
-			sb.WriteString("\nNot sure which key? Check with: ssh -v " + host)
+			sb.WriteString("\nNot sure which key? Check with: ssh -v " + SSHCommandTarget(host))
 			return sb.String()
 		}
 		return "Auth failed. Check your keys are loaded: ssh-add -l"
@@ -1107,14 +1126,16 @@ func suggestionForHandshakeError(err error, settings *sshSettings, host string) 
 	if strings.Contains(errStr, "host key") || strings.Contains(errStr, "knownhosts:") {
 		return unknownHostKeySuggestion(settings, host)
 	}
-	return "Something went wrong during SSH setup. Try: ssh " + host
+	return "Something went wrong during SSH setup. Try: ssh " + SSHCommandTarget(host)
 }
 
 // unknownHostKeySuggestion explains an unknown host key in terms of the
 // host's own settings: which files rr checked, and a fix that works with
 // them. Accepting the key with ssh only helps when the host has a real
 // known_hosts file; with /dev/null ssh would record it nowhere.
-func unknownHostKeySuggestion(settings *sshSettings, host string) string {
+func unknownHostKeySuggestion(settings *sshSettings, entry string) string {
+	host := ParseTarget(entry).Host // as a Host block in ~/.ssh/config matches it
+	acceptKey := "ssh -o StrictHostKeyChecking=accept-new " + SSHCommandTarget(entry) + " exit"
 	configFix := fmt.Sprintf("To have rr record new host keys itself, set StrictHostKeyChecking accept-new for '%s' in ~/.ssh/config.", host)
 	checked := "no known_hosts file"
 	if len(settings.knownHostsRead) > 0 {
@@ -1130,8 +1151,8 @@ func unknownHostKeySuggestion(settings *sshSettings, host string) string {
 		}
 		return fmt.Sprintf("Host key not trusted. The first UserKnownHostsFile for '%s', %s, is a path rr can't use (it uses %% tokens, an unset variable, or isn't absolute), "+
 			"so rr checked %s%s. "+
-			"List a plain path such as ~/.ssh/known_hosts first in UserKnownHostsFile for '%s' in ~/.ssh/config, then accept the key once: ssh -o StrictHostKeyChecking=accept-new %s exit",
-			host, settings.unsupportedKnownHosts, checked, strict, host, host)
+			"List a plain path such as ~/.ssh/known_hosts first in UserKnownHostsFile for '%s' in ~/.ssh/config, then accept the key once: %s",
+			host, settings.unsupportedKnownHosts, checked, strict, host, acceptKey)
 	}
 	// ssh records new keys only in the first UserKnownHostsFile, so with
 	// /dev/null first, accepting the key with ssh records it nowhere.
@@ -1146,15 +1167,15 @@ func unknownHostKeySuggestion(settings *sshSettings, host string) string {
 	if settings.ignoredAlias != "" {
 		// ssh would record the key under the alias, where rr won't find it.
 		return fmt.Sprintf("Host key not trusted: rr checked %s under the host's address, because it can't use HostKeyAlias %s. "+
-			"Change HostKeyAlias for '%s' in ~/.ssh/config to a name without a port or brackets, then accept the key once: ssh -o StrictHostKeyChecking=accept-new %s exit",
-			checked, settings.ignoredAlias, host, host)
+			"Change HostKeyAlias for '%s' in ~/.ssh/config to a name without a port or brackets, then accept the key once: %s",
+			checked, settings.ignoredAlias, host, acceptKey)
 	}
 	name := "this host"
 	if settings.hostKeyAlias != "" {
 		name = fmt.Sprintf("'%s' (its HostKeyAlias)", settings.hostKeyAlias)
 	}
-	return fmt.Sprintf("Host key not trusted: rr checked %s and found no key for %s. Accept the key once: ssh -o StrictHostKeyChecking=accept-new %s exit\n%s",
-		checked, name, host, configFix)
+	return fmt.Sprintf("Host key not trusted: rr checked %s and found no key for %s. Accept the key once: %s\n%s",
+		checked, name, acceptKey, configFix)
 }
 
 // EncryptedKeyError is returned when an SSH key requires a passphrase.

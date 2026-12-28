@@ -302,7 +302,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 |---------|-----|
 | SSH fails | Check `ssh <alias>` manually, verify `~/.ssh/config` |
 | `SSH_AUTH_FAILED` but `ssh` works | Key not in agent: `ssh-add ~/.ssh/id_ed25519`, add `AddKeysToAgent yes` to SSH config |
-| `SSH_HOST_KEY` | Host not in `~/.ssh/known_hosts` yet: `ssh -o StrictHostKeyChecking=accept-new <alias> exit` |
+| `SSH_HOST_KEY` | Host not in `~/.ssh/known_hosts` yet: verify the fingerprint, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit` |
 | "command not found" | Add `setup_commands` or `shell: "zsh -l -c"` to the host; check `require` |
 | Sync slow | Add large dirs to `sync.exclude` |
 | `LOCK_HELD` / lock timeout | Wait, or `rr unlock <host>` / `rr unlock --all` if the holder is gone |

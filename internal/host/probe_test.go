@@ -2,6 +2,7 @@ package host
 
 import (
 	"errors"
+	"io/fs"
 	"testing"
 	"time"
 
@@ -80,6 +81,13 @@ func TestCategorizeProbeError_Auth(t *testing.T) {
 			t.Errorf("categorizeProbeError(%q).Reason = %v, want ProbeFailAuth", errMsg, err.Reason)
 		}
 	}
+}
+
+// "Permission denied" from this machine's file system isn't the host refusing
+// the key.
+func TestCategorizeProbeError_LocalPermissionIsNotAuth(t *testing.T) {
+	err := categorizeProbeError("test-host", &fs.PathError{Op: "open", Path: "known_hosts", Err: fs.ErrPermission})
+	assert.Equal(t, ProbeFailUnknown, err.Reason)
 }
 
 func TestCategorizeProbeError_HostKey(t *testing.T) {

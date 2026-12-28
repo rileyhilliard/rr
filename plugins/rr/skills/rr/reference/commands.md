@@ -259,6 +259,8 @@ rr setup myserver
 rr setup user@192.168.1.100
 ```
 
+A configured host's name uses its first `ssh` entry. Copying a key needs a terminal, because ssh may ask for a password. Without one the command fails, with the `ssh-copy-id` command to run in `suggestion`.
+
 A local host has no SSH to set up: `rr setup dev` fails with `CONFIG_INVALID`.
 
 ### `rr unlock`
@@ -291,6 +293,8 @@ rr provision --check      # Report only
 rr provision --host mini  # One host
 rr provision --yes        # Skip confirmation prompts
 ```
+
+Without a terminal it installs without asking, so run `--check` first to see what's missing. In structured mode installer output goes to stderr. The exit code is 1 when a host can't be checked (with `--check` too) or an install fails, and 0 when `--check` only finds missing tools; the result has the reason in the host's or the requirement's `error`.
 
 ### `rr logs`
 

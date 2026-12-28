@@ -76,7 +76,7 @@ For per-host detail, `rr status` lists `data.hosts[]`. A host with
 | Error | Fix |
 | ----- | --- |
 | connection timed out | Network or VPN. Check `ping <hostname>`, try another alias |
-| authentication failed | Key not deployed or not in the agent. `rr setup <host>` copies the key; `ssh-add` loads it |
+| authentication failed | Key not deployed or not in the agent. `rr setup <host>` copies the key, from a terminal because ssh may ask for a password; `ssh-add` loads it |
 | host key verification failed (first connection) | Verify the fingerprint through a trusted channel (for example `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host's console), then `ssh -o StrictHostKeyChecking=accept-new <alias> exit` |
 | host key changed | Don't accept it automatically: it can mean interception. Have the user confirm the new fingerprint, then `ssh-keygen -R <hostname>` and connect again |
 

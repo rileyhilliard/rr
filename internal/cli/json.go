@@ -5,12 +5,14 @@ import (
 	stderrors "errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/output/formatters"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // Machine mode flag - kept for backward compatibility (now a no-op since structured is default)
@@ -141,7 +143,7 @@ func ErrorToJSON(err error) *JSONError {
 	var rrErr *errors.Error
 	if stderrors.As(err, &rrErr) {
 		return &JSONError{
-			Code:       mapErrorCode(rrErr.Code),
+			Code:       publicCode(rrErr),
 			Message:    rrErr.Message,
 			Cause:      causeText(rrErr),
 			Suggestion: rrErr.Suggestion,
@@ -183,6 +185,58 @@ func mapErrorCode(internalCode string) string {
 		return code
 	}
 	return ErrCodeUnknown
+}
+
+// publicCode returns err's public code. A failed connection gets the code of
+// its reason when every address failed for the same one.
+func publicCode(err *errors.Error) string {
+	code := mapErrorCode(err.Code)
+	if err.Code != errors.ErrSSH {
+		return code
+	}
+	if codes := probeCodes(err.Cause); len(codes) == 1 {
+		return codes[0]
+	}
+	return code
+}
+
+// probeCodes returns the different codes of the failed probes under err.
+func probeCodes(err error) []string {
+	switch e := err.(type) { //nolint:errorlint // walks the chain itself
+	case *host.ProbeError:
+		return []string{probeCode(e.Reason)}
+	case interface{ Unwrap() []error }:
+		var codes []string
+		for _, one := range e.Unwrap() {
+			oneCodes := probeCodes(one)
+			if len(oneCodes) == 0 {
+				oneCodes = []string{ErrCodeSSHConnectionFail}
+			}
+			for _, code := range oneCodes {
+				if !slices.Contains(codes, code) {
+					codes = append(codes, code)
+				}
+			}
+		}
+		return codes
+	case interface{ Unwrap() error }:
+		return probeCodes(e.Unwrap())
+	}
+	return nil
+}
+
+// probeCode maps the reason a probe failed to its public code.
+func probeCode(reason host.ProbeFailReason) string {
+	switch reason {
+	case host.ProbeFailTimeout:
+		return ErrCodeSSHTimeout
+	case host.ProbeFailAuth:
+		return ErrCodeSSHAuthFailed
+	case host.ProbeFailHostKey:
+		return ErrCodeSSHHostKey
+	default:
+		return ErrCodeSSHConnectionFail
+	}
 }
 
 // causeText returns what's at the bottom of err, on one line. It's empty when
@@ -232,33 +286,25 @@ func rootText(err error) string {
 
 // probeErrorToJSON converts a probe error to JSON with specific SSH error codes.
 func probeErrorToJSON(probeErr *host.ProbeError) *JSONError {
-	var code string
 	var suggestion string
 
 	switch probeErr.Reason {
 	case host.ProbeFailTimeout:
-		code = ErrCodeSSHTimeout
 		suggestion = "Check if host is reachable: ping the hostname"
 	case host.ProbeFailAuth:
-		code = ErrCodeSSHAuthFailed
-		suggestion = "Deploy SSH key: ssh-copy-id " + probeErr.SSHAlias
+		suggestion = "Deploy SSH key: ssh-copy-id " + sshutil.SSHCommandTarget(probeErr.SSHAlias)
 	case host.ProbeFailHostKey:
-		code = ErrCodeSSHHostKey
 		// Only reached without a structured cause from the dial, so this
 		// can't know the host's known_hosts settings: point at the check.
-		suggestion = "See why the host key isn't trusted: ssh -v " + probeErr.SSHAlias + ". rr follows StrictHostKeyChecking and UserKnownHostsFile for the host in ~/.ssh/config"
+		suggestion = "See why the host key isn't trusted: ssh -v " + sshutil.SSHCommandTarget(probeErr.SSHAlias) + ". rr follows StrictHostKeyChecking and UserKnownHostsFile for the host in ~/.ssh/config"
 	case host.ProbeFailDNS:
-		code = ErrCodeSSHConnectionFail
 		suggestion = "Check hostname spelling and SSH config"
 	case host.ProbeFailRefused, host.ProbeFailConnReset, host.ProbeFailUnreachable:
-		code = ErrCodeSSHConnectionFail
 		suggestion = "Check if SSH server is running and host is reachable"
-	default:
-		code = ErrCodeSSHConnectionFail
 	}
 
 	return &JSONError{
-		Code:       code,
+		Code:       probeCode(probeErr.Reason),
 		Message:    probeErr.Error(),
 		Suggestion: suggestion,
 		Details: map[string]interface{}{

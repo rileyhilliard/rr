@@ -8,6 +8,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // RsyncLocalCheck verifies rsync is installed locally.
@@ -83,7 +84,7 @@ func (c *RsyncRemoteCheck) Run() CheckResult {
 			Name:       c.Name(),
 			Status:     StatusFail,
 			Message:    fmt.Sprintf("rsync (%s): failed to check: %v", c.HostName, err),
-			Suggestion: fmt.Sprintf("Check the SSH connection: ssh %s", alias),
+			Suggestion: fmt.Sprintf("Check the SSH connection: ssh %s", sshutil.SSHCommandTarget(alias)),
 		}
 	}
 

@@ -1065,8 +1065,8 @@ host's lock. `--tag` picks among them too; a tag that only hosts outside the
 list carry is refused up front with `CONFIG_INVALID`, naming the task's hosts.
 
 `local_fallback` doesn't apply to a restricted task unless its list names
-your local host: when its hosts are unreachable the run fails with
-`SSH_CONNECTION_FAILED` naming them, and when they're all locked it waits for them as
+your local host: when its hosts are unreachable the run fails with an SSH
+error (`SSH_TIMEOUT`, `SSH_CONNECTION_FAILED`, ...) naming them, and when they're all locked it waits for them as
 with `local_fallback: never`. It never falls back to this machine just to be
 refused there.
 

@@ -80,7 +80,7 @@ rr includes installers (macOS and Linux) for about 40 common tools. `rr provisio
 Tools without an installer (e.g. `golangci-lint`, `ruff`, `nvidia-smi`) have to be installed by hand.
 
 ```bash
-rr provision              # Check all project hosts and offer to install
+rr provision              # Check all project hosts and offer to install (no terminal: installs without asking)
 rr provision --check      # Report only
 rr provision --host mini  # One host
 rr provision --yes        # No prompts

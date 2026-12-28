@@ -344,7 +344,18 @@ func TestDialAliases_AllFailSuggestion(t *testing.T) {
 		{"one alias keeps its own advice", []string{"one"}, structured, hostKeyAdvice},
 		{"one alias without advice gets the generic text", []string{"one"},
 			func(string) error { return stderrors.New("connection refused") }, generic},
-		{"several aliases get the generic text", []string{"one", "two"}, structured, generic},
+		{"several aliases with one reason keep the first one's advice", []string{"one", "two"},
+			func(alias string) error {
+				return categorizeProbeError(alias, rrerrors.WrapWithCode(
+					stderrors.New("knownhosts: key is unknown"), rrerrors.ErrSSH, "handshake failed", "accept the key of "+alias))
+			}, "accept the key of one"},
+		{"several aliases with different reasons get the generic text", []string{"one", "two"},
+			func(alias string) error {
+				if alias == "one" {
+					return structured(alias)
+				}
+				return categorizeProbeError(alias, stderrors.New("i/o timeout"))
+			}, generic},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

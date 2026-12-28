@@ -274,6 +274,20 @@ func TestSuggestionForDialError(t *testing.T) {
 	}
 }
 
+// ssh doesn't read a port in the host, and a Host block in ~/.ssh/config
+// matches only the host.
+func TestHandshakeSuggestion_EntryWithPort(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const entry = "me@box:2222"
+
+	unknownKey := suggestionForHandshakeError(errFromString("knownhosts: key is unknown"), resolveSSHSettings(entry), entry)
+	assert.Contains(t, unknownKey, "ssh -o StrictHostKeyChecking=accept-new -p 2222 me@box exit")
+	assert.Contains(t, unknownKey, "StrictHostKeyChecking accept-new for 'box'")
+
+	other := suggestionForHandshakeError(errFromString("random error"), resolveSSHSettings(entry), entry)
+	assert.Contains(t, other, "ssh -p 2222 me@box")
+}
+
 func TestSuggestionForHandshakeError(t *testing.T) {
 	tests := []struct {
 		errMsg   string

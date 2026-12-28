@@ -1,6 +1,7 @@
 package require
 
 import (
+	stderrors "errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -55,8 +56,21 @@ func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) 
 	stdout, stderr, exitCode, err := client.Exec(cmd)
 
 	if err != nil {
-		result.Satisfied = false
-		return result, nil
+		if sshutil.IsConnectionLost(err) {
+			return result, errors.WrapWithCode(err, errors.ErrSSH,
+				fmt.Sprintf("Lost the connection while checking for %s", tool),
+				"Run it again.")
+		}
+		// The client's code says whether it's the connection or, on a local
+		// host, starting the command.
+		code := errors.ErrExec
+		var clientErr *errors.Error
+		if stderrors.As(err, &clientErr) {
+			code = clientErr.Code
+		}
+		return result, errors.WrapWithCode(err, code,
+			fmt.Sprintf("Couldn't check for %s on the host", tool),
+			"Try again, or check on the host yourself: command -v "+tool)
 	}
 	if exitCode != 0 {
 		detail := strings.TrimSpace(string(stderr))

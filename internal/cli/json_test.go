@@ -347,6 +347,39 @@ func TestErrorToJSON_WrappedProbeError(t *testing.T) {
 	assert.Equal(t, ErrCodeSSHAuthFailed, result.Code)
 }
 
+// A failed connection has the code of its reason, unless its addresses failed
+// for different ones.
+func TestErrorToJSON_ConnectionCodes(t *testing.T) {
+	probe := func(reason host.ProbeFailReason) error {
+		return &host.ProbeError{SSHAlias: "a", Reason: reason,
+			Cause: errors.WrapWithCode(fmt.Errorf("why"), errors.ErrSSH, "Dial failed", "")}
+	}
+	unreachable := func(causes ...error) error {
+		return errors.WrapWithCode(stderrors.Join(causes...), errors.ErrSSH, "Couldn't connect", "")
+	}
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"timeout", unreachable(probe(host.ProbeFailTimeout)), ErrCodeSSHTimeout},
+		{"key refused", unreachable(probe(host.ProbeFailAuth)), ErrCodeSSHAuthFailed},
+		{"host key", unreachable(probe(host.ProbeFailHostKey)), ErrCodeSSHHostKey},
+		{"connection refused", unreachable(probe(host.ProbeFailRefused)), ErrCodeSSHConnectionFail},
+		{"every address for one reason", unreachable(probe(host.ProbeFailTimeout), probe(host.ProbeFailTimeout)), ErrCodeSSHTimeout},
+		{"every host for one reason", unreachable(unreachable(probe(host.ProbeFailAuth)), unreachable(probe(host.ProbeFailAuth))), ErrCodeSSHAuthFailed},
+		{"different reasons", unreachable(probe(host.ProbeFailTimeout), probe(host.ProbeFailAuth)), ErrCodeSSHConnectionFail},
+		{"a probe and something else", unreachable(probe(host.ProbeFailTimeout), fmt.Errorf("lost")), ErrCodeSSHConnectionFail},
+		{"no probe", errors.WrapWithCode(fmt.Errorf("lost"), errors.ErrSSH, "Lost the connection", ""), ErrCodeSSHConnectionFail},
+		{"another failure over a connection", errors.WrapWithCode(probe(host.ProbeFailTimeout), errors.ErrLockFailed, "Lock command failed", ""), ErrCodeLockFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ErrorToJSON(tt.err).Code)
+		})
+	}
+}
+
 func TestProbeErrorToJSON_AllReasons(t *testing.T) {
 	tests := []struct {
 		reason   host.ProbeFailReason
