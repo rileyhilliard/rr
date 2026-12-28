@@ -216,6 +216,7 @@ type sshSettings struct {
 	encryptedKeys  []string // Keys that exist but are encrypted
 
 	hostKeyAlias     string        // HostKeyAlias from SSH config, lowercased as ssh does; "" for none
+	ignoredAlias     string        // HostKeyAlias rr can't use (see canUseHostKeyAlias); "" for none
 	hostKeyPolicy    hostKeyPolicy // StrictHostKeyChecking from SSH config
 	userKnownHosts   []string      // UserKnownHostsFile paths; empty for none or /dev/null
 	appendTo         string        // Where accept-new records keys: the first UserKnownHostsFile, "" for none
@@ -260,19 +261,16 @@ func (s *sshSettings) knownHostsAddress() string {
 	return net.JoinHostPort(s.hostKeyAlias, defaultSSHPort)
 }
 
-// usableHostKeyAlias returns a HostKeyAlias as rr uses it: lowercased, as ssh
-// does. An alias with a port or an IPv6 address in it returns "", with a
-// warning, so the host's key is checked under its address: the knownhosts
-// package rewrites such a name, and rr would never find what ssh recorded.
-func usableHostKeyAlias(alias, host string) string {
-	if strings.ContainsAny(alias, ":[") {
-		warnOnce("alias:"+host+":"+alias, fmt.Sprintf(
-			"HostKeyAlias %s for '%s' in ~/.ssh/config has a port or an IPv6 address in it, which rr can't look up as ssh does; "+
-				"rr checks the host's key under its address instead. Use an alias without a port or brackets",
-			alias, host))
-		return ""
-	}
-	return strings.ToLower(alias)
+// canUseHostKeyAlias reports whether rr can look a host key up by alias. The
+// knownhosts package rewrites a name with a port or an IPv6 address in it, so
+// rr would never find what ssh recorded under one.
+func canUseHostKeyAlias(alias string) bool {
+	return !strings.ContainsAny(alias, ":[")
+}
+
+// checksHostKey reports whether the host's key is checked at all.
+func (s *sshSettings) checksHostKey() bool {
+	return StrictHostKeyChecking && s.hostKeyPolicy != hostKeyIgnore
 }
 
 // checkUnderAlias makes check look host keys up by the host's HostKeyAlias.
@@ -425,13 +423,23 @@ func resolveSSHSettings(entry string) *sshSettings {
 
 	// Host key settings, so a host ssh connects to without a known_hosts
 	// entry (a Lima VM's StrictHostKeyChecking no) connects in rr too.
-	if alias, _ := cfg.Get(host, "HostKeyAlias"); alias != "" {
-		settings.hostKeyAlias = usableHostKeyAlias(alias, host)
-		hostFound = true
-	}
 	if strict, _ := cfg.Get(host, "StrictHostKeyChecking"); strict != "" {
 		settings.hostKeyPolicy = parseHostKeyPolicy(strict, host)
 		hostFound = true
+	}
+	if alias, _ := cfg.Get(host, "HostKeyAlias"); alias != "" {
+		if canUseHostKeyAlias(alias) {
+			settings.hostKeyAlias = strings.ToLower(alias) // as ssh does
+		} else {
+			settings.ignoredAlias = alias
+		}
+		hostFound = true
+	}
+	if settings.ignoredAlias != "" && settings.checksHostKey() {
+		warnOnce("alias:"+host+":"+settings.ignoredAlias, fmt.Sprintf(
+			"HostKeyAlias %s for '%s' in ~/.ssh/config has a port or an IPv6 address in it, which rr can't look up as ssh does; "+
+				"rr checks the host's key under its address instead. Use an alias without a port or brackets",
+			settings.ignoredAlias, host))
 	}
 	if userFiles, _ := cfg.Get(host, "UserKnownHostsFile"); userFiles != "" {
 		settings.userKnownHosts, settings.appendTo, settings.unsupportedKnownHosts =
@@ -571,7 +579,7 @@ func buildSSHConfig(settings *sshSettings) (*ssh.ClientConfig, error) {
 	// Determine host key callback
 	var hostKeyCallback ssh.HostKeyCallback
 	var hostKeyAlgorithms []string
-	if StrictHostKeyChecking && settings.hostKeyPolicy != hostKeyIgnore {
+	if settings.checksHostKey() {
 		files, err := loadKnownHosts(settings.userKnownHosts, settings.globalKnownHosts)
 		if err != nil {
 			return nil, err
@@ -1028,6 +1036,12 @@ func unknownHostKeySuggestion(settings *sshSettings, host string) string {
 	}
 	if len(settings.knownHostsRead) == 0 {
 		checked = strings.Join(settings.userKnownHosts, ", ")
+	}
+	if settings.ignoredAlias != "" {
+		// ssh would record the key under the alias, where rr won't find it.
+		return fmt.Sprintf("Host key not trusted: rr checked %s under the host's address, because it can't use HostKeyAlias %s. "+
+			"Change HostKeyAlias for '%s' in ~/.ssh/config to a name without a port or brackets, then accept the key once: ssh -o StrictHostKeyChecking=accept-new %s exit",
+			checked, settings.ignoredAlias, host, host)
 	}
 	name := "this host"
 	if settings.hostKeyAlias != "" {

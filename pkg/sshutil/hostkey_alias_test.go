@@ -123,6 +123,32 @@ func TestDial_AcceptNewWithAHostKeyAlias(t *testing.T) {
 	}
 }
 
+// ssh records the key under the alias, where rr doesn't look, so accepting the
+// key with ssh helps only once the alias is changed.
+func TestDial_UnknownKeyWithAnIgnoredAliasSaysToChangeTheAlias(t *testing.T) {
+	hostKeyTarget(t, "  HostKeyAlias localhost:2222\n")
+	captureWarnings(t)
+
+	_, err := Dial("target", 5*time.Second)
+
+	var rrErr *errors.Error
+	require.ErrorAs(t, err, &rrErr)
+	assert.Contains(t, rrErr.Suggestion, "Change HostKeyAlias for 'target' in ~/.ssh/config to a name without a port or brackets, then accept the key once")
+}
+
+// The warning says rr checks the key under the address, so it has no place
+// where rr checks no key.
+func TestDial_IgnoredAliasIsSilentWithoutHostKeyChecks(t *testing.T) {
+	hostKeyTarget(t, "  HostKeyAlias localhost:2222\n  StrictHostKeyChecking no\n")
+	warnings := captureWarnings(t)
+
+	_, err := Dial("target", 5*time.Second)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unable to authenticate", "connected without a key check")
+	assert.Empty(t, warnings())
+}
+
 // startKeyChangingSSHServer runs an SSH server on localhost that accepts no
 // credentials. changeKey gives it a new host key on the same port.
 func startKeyChangingSSHServer(t *testing.T) (port int, key ssh.PublicKey, changeKey func()) {
