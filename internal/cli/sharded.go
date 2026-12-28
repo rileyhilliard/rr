@@ -122,6 +122,24 @@ func (r *shardedRun) fanOut(shards int) (int, error) {
 	})
 }
 
+// shardPolicy decides how many ways a run splits each sharded subtask.
+type shardPolicy struct {
+	override int  // --shards N: split every subtask this many ways (0 = as configured)
+	whole    bool // one machine runs everything, so shards would only take turns
+}
+
+// shardsFor returns the number of shards for a subtask, 0 for one command. A
+// subtask with args forwarded to it is a filtered run and stays whole.
+func (p shardPolicy) shardsFor(task *config.TaskConfig, args []string) int {
+	if p.override > 0 {
+		return p.override
+	}
+	if p.whole || !config.IsShardedTask(task) || len(args) > 0 {
+		return 0
+	}
+	return task.Shards
+}
+
 // shardGroup is the parallel task a sharded task fans out as. Its shards
 // carry the task's own hosts, env, timeout and pull.
 func shardGroup(name string, task *config.TaskConfig) *config.TaskConfig {
@@ -148,6 +166,7 @@ func shardInfos(name string, task *config.TaskConfig, shards int, args []string,
 			Env:          task.Env,
 			AllowedHosts: task.Hosts,
 			Pull:         task.Pull,
+			Require:      task.Require,
 			Timeout:      taskTimeout(task),
 		})
 	}
@@ -201,11 +220,11 @@ func noHostReached(result *parallel.Result) bool {
 	return len(result.TaskResults) > 0
 }
 
-// checkHostTools returns a parallel.Config.CheckHost that fails on a host
-// missing a tool the task needs, as a plain run of the task would.
-func checkHostTools(resolved *config.ResolvedConfig, taskName string) func(*host.Connection) error {
-	task := resolved.Project.Tasks[taskName]
-	return func(conn *host.Connection) error {
+// checkTaskTools returns a parallel.Config.CheckTask that fails when the host
+// misses a tool the project, the host or the task requires, as a plain run of
+// the task would.
+func checkTaskTools(resolved *config.ResolvedConfig) func(*host.Connection, parallel.TaskInfo) error {
+	return func(conn *host.Connection, task parallel.TaskInfo) error {
 		reqs := require.Merge(resolved.Project.Require, conn.Host.Require, task.Require)
 		if len(reqs) == 0 {
 			return nil
@@ -215,7 +234,7 @@ func checkHostTools(resolved *config.ResolvedConfig, taskName string) func(*host
 			return err
 		}
 		if missing := require.FilterMissing(results); len(missing) > 0 {
-			return missingRequirementsError(require.FormatMissing(missing)+" on "+conn.Name, taskName)
+			return missingRequirementsError(require.FormatMissing(missing)+" on "+conn.Name, task.Name)
 		}
 		return nil
 	}

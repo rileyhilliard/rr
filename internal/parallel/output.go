@@ -103,7 +103,8 @@ func (m *OutputManager) InitTasks(tasks []TaskInfo) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for _, task := range tasks {
+	for i := range tasks {
+		task := &tasks[i]
 		tid := task.ID()
 		m.taskStatus[tid] = TaskPending
 		m.taskOutput[tid] = &bytes.Buffer{}
@@ -112,7 +113,8 @@ func (m *OutputManager) InitTasks(tasks []TaskInfo) {
 	if m.progress != nil {
 		// Convert to ui.TaskInit to avoid circular imports
 		taskInits := make([]ui.TaskInit, len(tasks))
-		for i, t := range tasks {
+		for i := range tasks {
+			t := &tasks[i]
 			taskInits[i] = ui.TaskInit{Name: t.Name, Index: t.Index}
 		}
 		m.progress.InitTasks(taskInits)

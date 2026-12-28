@@ -72,6 +72,13 @@ func (w *hostWorker) executeTaskWithRequeue(ctx context.Context, task TaskInfo) 
 		return result, true
 	}
 
+	if check := w.orchestrator.config.CheckTask; check != nil {
+		if err := check(w.conn, task); err != nil {
+			result.Error = err
+			return result, true
+		}
+	}
+
 	// From here, we have a connection. Execute normally. Record the alias
 	// that connected so a later pull goes through the same one.
 	result.Alias = w.conn.Alias
@@ -192,12 +199,6 @@ func (w *hostWorker) ensureConnection(_ context.Context) error {
 	conn, err := selector.Select(w.hostName)
 	if err != nil {
 		return err
-	}
-	if check := w.orchestrator.config.CheckHost; check != nil {
-		if err := check(conn); err != nil {
-			_ = conn.Close()
-			return err
-		}
 	}
 
 	w.conn = conn

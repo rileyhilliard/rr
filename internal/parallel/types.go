@@ -47,9 +47,9 @@ type Config struct {
 	// ProbeTimeout bounds each connection attempt to a host (0 = default).
 	ProbeTimeout time.Duration
 
-	// CheckHost, if set, is called once per host right after connecting. An
-	// error takes the host out of the run, and its tasks go to other hosts.
-	CheckHost func(conn *host.Connection) error
+	// CheckTask, if set, reports whether a connected host can run a task (its
+	// required tools are there). On an error the task goes to another host.
+	CheckTask func(conn *host.Connection, task TaskInfo) error
 
 	// OnRequeue, if set, is called when a task goes back to the queue
 	// because its host became unavailable, with the reason
@@ -163,6 +163,10 @@ type TaskInfo struct {
 	// AllowedHosts restricts which hosts may run this task (from the
 	// subtask's `hosts:` list). Empty means any host.
 	AllowedHosts []string
+
+	// Require lists the tools the subtask itself needs, from its `require:`.
+	// The orchestrator doesn't read it; Config.CheckTask does.
+	Require []string
 
 	// Timeout is the subtask's own `timeout:`, 0 for none. Config.Timeout
 	// applies as well, so the shorter one stops it.

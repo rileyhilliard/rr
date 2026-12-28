@@ -74,6 +74,7 @@ func TestShardedTask_WhatRuns(t *testing.T) {
 		{"--repeat repeats the whole suite", "suite", []string{"--repeat", "2"}, []string{"suite all", "suite all"}},
 		{"--dry-run runs nothing", "suite", []string{"--dry-run"}, nil},
 		{"a gate runs its shards", "gate", nil, append([]string{"lint"}, all...)},
+		{"a gate run locally keeps its suite whole", "gate", []string{"--local"}, []string{"lint", "suite all"}},
 		{"a gate forwarding a filter keeps it whole", "gate", []string{"a.test"}, []string{"lint a.test", "suite a.test"}},
 		{"a dependency runs whole", "after", nil, []string{"after", "own 1 of 1"}},
 	}
@@ -174,6 +175,31 @@ func TestShardedTask_NoHostReachable(t *testing.T) {
 		assert.True(t, errors.IsCode(err, errors.ErrSSH), "got %v", err)
 		assert.Nil(t, ran())
 	})
+}
+
+// With no hosts anywhere, rr runs on this machine: one command, not shards
+// taking turns, and --dry-run still runs nothing.
+func TestShardedTask_LocalMode(t *testing.T) {
+	run, ran := shardedProject(t, "[]", "local_fallback: true\n")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	_, err := run("suite", "--dry-run")
+	require.NoError(t, err)
+	assert.Nil(t, ran())
+
+	events, err := run("suite")
+	require.NoError(t, err, events)
+	assert.Equal(t, []string{"suite all"}, ran())
+	assert.Equal(t, "local", resultEvent(t, parseEvents(t, events)).Host)
+}
+
+func TestFanOutShards_RejectsTTY(t *testing.T) {
+	r := shardedRun{name: "suite", task: &config.TaskConfig{Run: "x", Shards: 3}}
+	_, err := r.fanOutShards(func(flag string) bool { return flag == "tty" })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--tty works on a single run")
 }
 
 func TestShardedTask_HostMissingATool(t *testing.T) {

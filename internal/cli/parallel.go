@@ -60,7 +60,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return runWholeLocally(resolved.Project, opts)
 	}
 
-	task, flattenedNames, tasks, err := planSubtasks(resolved, &opts)
+	task, flattenedNames, tasks, err := planSubtasks(resolved, target, &opts)
 	if err != nil {
 		return 1, err
 	}
@@ -102,8 +102,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 	if sharded {
 		parallelCfg.ProbeTimeout = probeTimeoutOr(opts.ProbeTimeout, resolved)
-		parallelCfg.CheckHost = checkHostTools(resolved, opts.TaskName)
 	}
+	parallelCfg.CheckTask = checkTaskTools(resolved)
 
 	// Apply CLI overrides
 	if opts.FailFast {
@@ -175,6 +175,9 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	}
 
 	if sharded && ctx.Err() == nil && noHostReached(result) {
+		if logWriter != nil {
+			writeTaskLogs(logWriter, result, opts.TaskName)
+		}
 		return singleRunInstead(opts)
 	}
 
@@ -207,7 +210,7 @@ func parallelHosts(resolved *config.ResolvedConfig, target execTarget, opts Para
 // sharded task, the group its shards form), the tasks it names once nested
 // groups are flattened, and one TaskInfo per command. It rewrites forwarded
 // path args in opts to project-relative form.
-func planSubtasks(resolved *config.ResolvedConfig, opts *ParallelTaskOptions) (*config.TaskConfig, []string, []parallel.TaskInfo, error) {
+func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *ParallelTaskOptions) (*config.TaskConfig, []string, []parallel.TaskInfo, error) {
 	task, err := config.GetTask(resolved.Project, opts.TaskName)
 	if err != nil {
 		return nil, nil, nil, err
@@ -232,7 +235,7 @@ func planSubtasks(resolved *config.ResolvedConfig, opts *ParallelTaskOptions) (*
 	}
 
 	rewriteForwardArgs(resolved, task, opts)
-	infos, err := buildSubtaskInfos(resolved.Project, task, names, opts.Args, opts.Shards)
+	infos, err := buildSubtaskInfos(resolved.Project, task, names, opts.Args, shardPolicy{override: opts.Shards, whole: target.local})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -436,7 +439,8 @@ func applySubtaskHosts(tasks []parallel.TaskInfo, target execTarget, hostOrder [
 // checkSubtaskHosts fails when a restricted subtask has none of its allowed
 // hosts among the hosts selected for this run.
 func checkSubtaskHosts(tasks []parallel.TaskInfo, hostOrder []string) error {
-	for _, t := range tasks {
+	for i := range tasks {
+		t := &tasks[i]
 		if len(t.AllowedHosts) == 0 {
 			continue
 		}
@@ -462,10 +466,8 @@ func checkSubtaskHosts(tasks []parallel.TaskInfo, hostOrder []string) error {
 // {args:-default} defaults apply even when no args are forwarded.
 // Multi-step subtasks cannot accept forwarded args.
 //
-// A subtask with 'shards:' expands to one TaskInfo per shard, unless args are
-// forwarded to it: then it's a filtered run and stays whole. shards overrides
-// both, splitting every subtask that many ways (0 = no override).
-func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string, shards int) ([]parallel.TaskInfo, error) {
+// A subtask with 'shards:' expands to one TaskInfo per shard, as policy says.
+func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string, policy shardPolicy) ([]parallel.TaskInfo, error) {
 	tasks := make([]parallel.TaskInfo, 0, len(flattenedNames))
 	for _, subtaskName := range flattenedNames {
 		subtask, err := config.GetTask(proj, subtaskName)
@@ -477,11 +479,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 		if !forwardTask.ForwardArgs {
 			forwarded = nil // still expands {args:-default} placeholders
 		}
-		split := shards
-		if split == 0 && config.IsShardedTask(subtask) && len(forwarded) == 0 {
-			split = subtask.Shards
-		}
-		if split > 0 {
+		if split := policy.shardsFor(subtask, forwarded); split > 0 {
 			infos, err := shardInfos(subtaskName, subtask, split, forwarded, len(tasks))
 			if err != nil {
 				return nil, err
@@ -517,6 +515,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 			Env:          subtask.Env,
 			AllowedHosts: subtask.Hosts,
 			Pull:         subtask.Pull,
+			Require:      subtask.Require,
 			Timeout:      taskTimeout(subtask),
 		})
 	}
@@ -620,12 +619,13 @@ func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts 
 		ranOn[result.TaskResults[i].TaskIndex] = &result.TaskResults[i]
 	}
 
-	for _, t := range tasks {
+	for i := range tasks {
+		t := &tasks[i]
 		tr, ok := ranOn[t.Index]
 		if !ok || len(t.Pull) == 0 {
 			continue
 		}
-		opts := rrsync.PullOptions{Patterns: subtaskPullItems(t.Pull, subtaskPullDir(t))}
+		opts := rrsync.PullOptions{Patterns: subtaskPullItems(t.Pull, subtaskPullDir(*t))}
 		hostCfg, known := hosts[tr.Host]
 		if !known {
 			if tr.Host == host.LocalAlias { // bare local run (no local host)
@@ -787,7 +787,8 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 	}
 
 	fmt.Printf("Tasks to execute (%d total):\n", len(tasks))
-	for i, task := range tasks {
+	for i := range tasks {
+		task := &tasks[i]
 		fmt.Printf("  %d. %s\n", i+1, task.Name)
 		if task.Command != "" {
 			fmt.Printf("     $ %s\n", task.Command)

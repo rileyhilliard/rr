@@ -197,8 +197,8 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 					}
 				}
 				// All hosts down - mark remaining tasks as failed
-				for _, task := range pending {
-					resultChan <- o.noHostResult(task)
+				for i := range pending {
+					resultChan <- o.noHostResult(pending[i])
 				}
 				return
 			}
@@ -577,7 +577,8 @@ func (o *Orchestrator) pickWorkerHosts(n int) []string {
 		}
 		return false
 	}
-	for _, task := range o.tasks {
+	for i := range o.tasks {
+		task := o.tasks[i]
 		if len(task.AllowedHosts) == 0 {
 			continue
 		}
@@ -749,7 +750,8 @@ func (o *Orchestrator) runLocal(ctx context.Context) (*Result, error) {
 	}
 
 	// Execute tasks sequentially
-	for _, task := range o.tasks {
+	for i := range o.tasks {
+		task := o.tasks[i]
 		// Check for cancellation
 		if ctx.Err() != nil {
 			break

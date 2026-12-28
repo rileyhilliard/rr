@@ -196,7 +196,7 @@ func TestBuildSubtaskInfos_ForwardArgsAppended(t *testing.T) {
 	}
 	args := []string{"-k", "bond", "-v"}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a", "sub-b"}, args, 0)
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a", "sub-b"}, args, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 2)
 	assert.Equal(t, "pytest tests/a '-k' 'bond' '-v'", infos[0].Command)
@@ -216,7 +216,7 @@ func TestBuildSubtaskInfos_ForwardArgsRejectsStepsSubtask(t *testing.T) {
 		ForwardArgs: true,
 	}
 
-	_, err := buildSubtaskInfos(proj, parentTask, []string{"multi-step"}, []string{"-k", "bond"}, 0)
+	_, err := buildSubtaskInfos(proj, parentTask, []string{"multi-step"}, []string{"-k", "bond"}, shardPolicy{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "uses steps and cannot accept forwarded args")
 }
@@ -234,7 +234,7 @@ func TestBuildSubtaskInfos_NoForwardArgsIgnoresArgs(t *testing.T) {
 		ForwardArgs: false,
 	}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a"}, []string{"-k", "bond"}, 0)
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"sub-a"}, []string{"-k", "bond"}, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "pytest tests/a", infos[0].Command, "args should not be appended when forward_args is false")
@@ -544,7 +544,7 @@ func TestBuildSubtaskInfos_PlaceholderSubstitution(t *testing.T) {
 		ForwardArgs: true,
 	}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"}, 0)
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"}, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "pytest 'tests/foo.py' -n 4 | grep -v PASS", infos[0].Command)
@@ -561,7 +561,7 @@ func TestBuildSubtaskInfos_PlaceholderDefaultWithoutArgs(t *testing.T) {
 		Parallel: []string{"test-py"},
 	}
 
-	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, nil, 0)
+	infos, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, nil, shardPolicy{})
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "pytest . -n 4", infos[0].Command)
@@ -578,7 +578,7 @@ func TestBuildSubtaskInfos_CompoundSubtaskWithoutPlaceholderErrors(t *testing.T)
 		ForwardArgs: true,
 	}
 
-	_, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"}, 0)
+	_, err := buildSubtaskInfos(proj, parentTask, []string{"test-py"}, []string{"tests/foo.py"}, shardPolicy{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "{args} placeholder")
 }
