@@ -214,7 +214,8 @@ alone. Then reports the configured hosts, the remaining setup steps in
 order, and a guide for each step and its failures. Run it again to see
 what's left.
 
-With a host, set up SSH authentication for it:
+With a host (a configured one, or an SSH target), set up SSH authentication
+for it:
   - SSH key generation (if needed)
   - Key deployment to the remote host
   - Connection testing
@@ -565,7 +566,8 @@ var provisionCmd = &cobra.Command{
 
 Reads the 'require' field from project and host configs, checks which
 tools are missing, and offers to install tools that have built-in
-installers (40+ common dev tools supported).
+installers (40+ common dev tools supported). Without a terminal to ask on,
+it installs them without asking.
 
 Examples:
   rr provision              # Check and install on all hosts

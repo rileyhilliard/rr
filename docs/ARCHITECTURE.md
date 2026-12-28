@@ -288,7 +288,7 @@ The lock is taken before sync so rr never overwrites files under a command that 
 
 ### Example: SSH Setup
 
-`rr setup <host>` takes one SSH target (an alias from `~/.ssh/config` or `user@host`) and does not edit rr's config. With no host, `rr setup` sets up the current project instead: it writes `.rr.yaml` for the detected stack and reports the remaining steps. Hosts are added with `rr host add` or `rr init`.
+`rr setup <host>` takes a configured host (it uses the first `ssh` entry) or an SSH target (an alias from `~/.ssh/config` or `user@host`), and does not edit rr's config. With no host, `rr setup` sets up the current project instead: it writes `.rr.yaml` for the detected stack and reports the remaining steps. Hosts are added with `rr host add` or `rr init`.
 
 ```bash
 $ rr setup dev@192.168.1.50
@@ -304,9 +304,9 @@ Setting up SSH for 'dev@192.168.1.50'
 
 ? Copy SSH key to remote host? [Y/n] y
 
-  dev@192.168.1.50's password: ********
-
-● Copying SSH key
+Copying SSH key to dev@192.168.1.50. Enter your password there if ssh asks for it.
+dev@192.168.1.50's password:
+✓ Copied SSH key
 ● Verifying passwordless login
 
 ✓ Setup complete for 'dev@192.168.1.50'
@@ -1220,7 +1220,7 @@ Tasks from `.rr.yaml` are registered as Cobra commands at startup (`registerTask
 
 ### Requirements and Provisioning
 
-`require:` lists at project, host and task level are merged and checked in the requirements phase, after the lock and before sync (`requirementsPhase` in `internal/cli/workflow.go`). `internal/require` runs the checks over SSH and caches results per host for the process lifetime. A missing tool fails the run with a pointer to `rr provision` or `--skip-requirements`. `rr provision` checks every project host (or `--host`), and with confirmation (or `--yes`) installs missing tools using the built-in installers in `internal/exec/provision.go`; `--check` reports without installing.
+`require:` lists at project, host and task level are merged and checked in the requirements phase, after the lock and before sync (`requirementsPhase` in `internal/cli/workflow.go`). `internal/require` runs the checks over SSH and caches results per host for the process lifetime. A missing tool fails the run with a pointer to `rr provision` or `--skip-requirements`. `rr provision` checks every project host (or `--host`), and with confirmation (or `--yes`, or no terminal to ask on) installs missing tools using the built-in installers in `internal/exec/provision.go`; `--check` reports without installing.
 
 ### SSH Key Setup Flow
 

@@ -2,12 +2,14 @@ package require
 
 import (
 	"bytes"
+	"io"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,4 +146,42 @@ func TestCheckRequirement_RelativePathFromProjectDir(t *testing.T) {
 	got, err = CheckRequirement(shellClient{}, host, "sh")
 	require.NoError(t, err)
 	assert.True(t, got.Satisfied)
+}
+
+type brokenClient struct {
+	sshutil.SSHClient
+	err error
+}
+
+func (c brokenClient) Exec(string) ([]byte, []byte, int, error) { return nil, nil, -1, c.err }
+
+// A check that couldn't run says nothing about the tool, so it isn't missing.
+// The code is the client's: a session that can't open is the connection's
+// failure, a command that can't start on a local host isn't.
+func TestCheckAll_CheckThatCannotRunIsAnError(t *testing.T) {
+	tests := []struct {
+		name     string
+		err      error
+		want     string
+		wantCode string
+	}{
+		{"connection lost", sshutil.ErrConnectionLost, "Lost the connection while checking for jq", rrerrors.ErrSSH},
+		{"no session", rrerrors.WrapWithCode(io.EOF, rrerrors.ErrSSH, "Couldn't create an SSH session", ""), "Couldn't check for jq on the host", rrerrors.ErrSSH},
+		{"local command can't start", rrerrors.WrapWithCode(os.ErrNotExist, rrerrors.ErrExec, "Couldn't run it", ""), "Couldn't check for jq on the host", rrerrors.ErrExec},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := NewCache()
+			_, err := CheckAll(brokenClient{err: tt.err}, nil, []string{"jq"}, cache, "mini")
+
+			var structured *rrerrors.Error
+			require.ErrorAs(t, err, &structured)
+			assert.Equal(t, tt.want, structured.Message)
+			assert.Equal(t, tt.wantCode, structured.Code)
+			require.ErrorIs(t, err, tt.err)
+
+			_, cached := cache.Get("mini", "jq")
+			assert.False(t, cached)
+		})
+	}
 }

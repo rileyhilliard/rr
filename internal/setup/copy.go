@@ -6,7 +6,14 @@ import (
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
+
+// CopyKeyCommand returns the command that copies a public key to a host.
+func CopyKeyCommand(host, pubKeyPath string) string {
+	return "ssh-copy-id -i " + util.ShellQuote(pubKeyPath) + " " + sshutil.SSHCommandTarget(host)
+}
 
 // CopyKey copies an SSH public key to a remote host using ssh-copy-id.
 // This enables passwordless authentication to the host.
@@ -37,7 +44,7 @@ func CopyKey(host string, keyPath string) error {
 	}
 
 	// Run ssh-copy-id
-	cmd := exec.Command(sshCopyIDPath, "-i", pubKeyPath, host)
+	cmd := exec.Command(sshCopyIDPath, append([]string{"-i", pubKeyPath}, sshutil.SSHArgs(host)...)...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		outputStr := strings.TrimSpace(string(output))
@@ -61,7 +68,7 @@ func CopyKey(host string, keyPath string) error {
 
 		return errors.WrapWithCode(err, errors.ErrSSH,
 			fmt.Sprintf("Couldn't copy SSH key to %s: %s", host, outputStr),
-			"Try manually: ssh-copy-id -i "+pubKeyPath+" "+host)
+			"Try manually: "+CopyKeyCommand(host, pubKeyPath))
 	}
 
 	return nil
@@ -69,6 +76,7 @@ func CopyKey(host string, keyPath string) error {
 
 // CopyKeyManual provides instructions for manual key copying when ssh-copy-id isn't available.
 func CopyKeyManual(host string, pubKeyPath string) string {
+	host = sshutil.SSHCommandTarget(host)
 	pubKey, err := ReadPublicKey(pubKeyPath)
 	if err != nil {
 		return fmt.Sprintf(`To copy your SSH key manually:
@@ -96,13 +104,12 @@ ssh %s "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '%s' >> ~/.ssh/authorized_ke
 // Returns true if we can connect without password prompts.
 func TestPasswordlessAuth(host string) (bool, error) {
 	// Use SSH with batch mode to disable password prompts
-	cmd := exec.Command("ssh",
+	args := append([]string{
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=5",
 		"-o", "StrictHostKeyChecking=accept-new",
-		host,
-		"echo ok",
-	)
+	}, sshutil.SSHArgs(host)...)
+	cmd := exec.Command("ssh", append(args, "true")...)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -116,8 +123,8 @@ func TestPasswordlessAuth(host string) (bool, error) {
 		// Other error (network, etc)
 		return false, errors.WrapWithCode(err, errors.ErrSSH,
 			fmt.Sprintf("SSH connection to %s failed", host),
-			"Make sure the host is reachable: ping "+host)
+			"See what fails: ssh -v "+sshutil.SSHCommandTarget(host))
 	}
 
-	return strings.TrimSpace(string(output)) == "ok", nil
+	return true, nil
 }

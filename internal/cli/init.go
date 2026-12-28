@@ -420,21 +420,23 @@ func testConnectionInteractive(sshHost string) ([]string, error) {
 	)
 
 	if formErr := form.Run(); formErr != nil || !continueAnyway {
-		return nil, errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Can't reach %s", sshHost),
-			"Make sure the host is up and SSH is working: ssh "+sshHost)
+		return nil, connectError(err, sshHost)
 	}
 	return nil, nil
 }
+
+// skipProbeHint follows a failed connection test in non-interactive mode,
+// which has no prompt to continue anyway.
+const skipProbeHint = "\nTo skip the connection test, use --skip-probe."
 
 // testConnectionNonInteractive tests SSH connection in non-interactive mode.
 // Returns setup commands if PATH differences detected, or error on failure.
 func testConnectionNonInteractive(sshHost string) ([]string, error) {
 	_, err := host.Probe(sshHost, 10*time.Second)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Can't reach %s", sshHost),
-			"Make sure the host is up, or use --skip-probe to skip the connection test: ssh "+sshHost)
+		failure := connectError(err, sshHost)
+		failure.Suggestion += skipProbeHint
+		return nil, failure
 	}
 
 	// Check for PATH differences and get setup commands

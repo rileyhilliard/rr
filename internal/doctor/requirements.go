@@ -1,10 +1,12 @@
 package doctor
 
 import (
+	stderrors "errors"
 	"fmt"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/require"
@@ -41,11 +43,25 @@ func (c *RequirementsCheck) Run() CheckResult {
 	cache := require.NewCache() // Use fresh cache for doctor
 	results, err := require.CheckAll(c.Conn.Client, &c.Conn.Host, c.Requirements, cache, c.HostName)
 	if err != nil {
+		// Only the message and the root cause: an error between them can hold
+		// the whole command that ran.
+		detail, suggestion := err.Error(), "Check SSH connection"
+		var structured *errors.Error
+		if stderrors.As(err, &structured) {
+			detail, suggestion = structured.Message, structured.Suggestion
+			if structured.Cause != nil {
+				root := structured.Cause
+				for next := stderrors.Unwrap(root); next != nil; next = stderrors.Unwrap(root) {
+					root = next
+				}
+				detail += fmt.Sprintf(" (%v)", root)
+			}
+		}
 		return CheckResult{
 			Name:       c.Name(),
 			Status:     StatusFail,
-			Message:    fmt.Sprintf("Requirements (%s): check failed: %v", c.HostName, err),
-			Suggestion: "Check SSH connection",
+			Message:    fmt.Sprintf("Requirements (%s): check failed: %s", c.HostName, detail),
+			Suggestion: suggestion,
 		}
 	}
 

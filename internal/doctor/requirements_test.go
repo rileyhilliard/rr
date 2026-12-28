@@ -1,9 +1,11 @@
 package doctor
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 )
@@ -66,4 +68,17 @@ func TestRequirementsCheck_Run(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The message is one line, without the command the failed check ran.
+func TestRequirementsCheck_CheckCannotRun(t *testing.T) {
+	client := sshtesting.NewMockClient("box")
+	client.SetCommandResponse("command -v jq", sshtesting.CommandResponse{Error: fmt.Errorf("couldn't run: command -v jq: %w", sshutil.ErrConnectionLost)})
+	check := &RequirementsCheck{HostName: "box", Conn: &host.Connection{Name: "box", Client: client}, Requirements: []string{"jq"}}
+
+	result := check.Run()
+
+	assert.Equal(t, StatusFail, result.Status)
+	assert.Equal(t, "Requirements (box): check failed: Lost the connection while checking for jq (connection lost)", result.Message)
+	assert.False(t, result.Fixable)
 }

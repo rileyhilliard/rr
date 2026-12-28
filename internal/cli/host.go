@@ -202,9 +202,9 @@ func hostAddNonInteractive(cfg *config.GlobalConfig, skipProbe bool) error {
 	if !skipProbe {
 		_, err := host.Probe(sshAliases[0], 10*time.Second)
 		if err != nil {
-			return errors.WrapWithCode(err, errors.ErrSSH,
-				fmt.Sprintf("Can't reach %s", sshAliases[0]),
-				"Make sure the host is up and SSH is working: ssh "+sshAliases[0])
+			failure := connectError(err, sshAliases[0])
+			failure.Suggestion += skipProbeHint
+			return failure
 		}
 	}
 
@@ -719,9 +719,7 @@ func testConnectionForAdd(sshHost string) error {
 	)
 
 	if formErr := form.Run(); formErr != nil || !saveAnyway {
-		return errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Can't reach %s", sshHost),
-			"Make sure the host is up and SSH is working: ssh "+sshHost)
+		return connectError(err, sshHost)
 	}
 	return nil
 }
@@ -782,7 +780,7 @@ func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig con
 		}
 		fmt.Printf("  %s Remote cleanup failed: %s\n", ui.SymbolWarning, errMsg)
 		fmt.Printf("    Synced files remain at: %s\n", remoteDir)
-		fmt.Printf("    To remove manually: ssh %s 'rm -rf %s'\n", hostConfig.SSH[0], remoteDir)
+		fmt.Printf("    To remove manually: ssh %s 'rm -rf %s'\n", sshutil.SSHCommandTarget(hostConfig.SSH[0]), remoteDir)
 		return
 	}
 
