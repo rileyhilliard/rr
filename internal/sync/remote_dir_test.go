@@ -178,7 +178,6 @@ func TestEnsureRemoteDir_RefusesHomeAndItsParents(t *testing.T) {
 // to the part of the path before the first one.
 func TestEnsureRemoteDir_RefusesDirWhoseFirstPartIsHome(t *testing.T) {
 	tests := []struct{ name, dir, refused string }{
-		{name: "tilde and a space", dir: "~ ", refused: "~"},
 		{name: "absolute home and a space", dir: "ROOT/home/me backup/app", refused: "ROOT/home/me"},
 		{name: "parent of home and a space", dir: "ROOT/home old", refused: "ROOT/home"},
 		{name: "absolute home and a separator", dir: "ROOT/home/me;x", refused: "ROOT/home/me"},
@@ -195,6 +194,7 @@ func TestEnsureRemoteDir_RefusesDirWhoseFirstPartIsHome(t *testing.T) {
 				err := ensureRemoteDir(shellConn(client, strings.ReplaceAll(tt.dir, "ROOT", root)))
 
 				requireRefused(t, err, strings.ReplaceAll(tt.refused, "ROOT", root))
+				assert.Contains(t, err.Error(), strings.ReplaceAll(tt.dir, "ROOT", root), "the dir as the user wrote it")
 				assert.Equal(t, before, listTree(t, root), "a refusal must not create anything")
 			})
 		}
@@ -272,6 +272,7 @@ func TestEnsureRemoteDir_RefusesAmbiguousDirWithoutAskingHost(t *testing.T) {
 		controlChar = "control character in its 'dir'"
 		namedHome   = "Use ~/ for the login user's home directory, or an absolute path."
 		expanded    = "has a wildcard, variable or command in it"
+		outerSpace  = "has a space at the start or end of its 'dir'"
 	)
 	tests := []struct {
 		name string
@@ -287,6 +288,8 @@ func TestEnsureRemoteDir_RefusesAmbiguousDirWithoutAskingHost(t *testing.T) {
 		{name: "path below a named home", dir: "~me/rr/app", want: namedHome},
 		{name: "current directory shorthand", dir: "~+", want: namedHome},
 		{name: "home variable with a suffix", dir: "${HOME}work", want: namedHome},
+		{name: "leading space", dir: " ~", want: outerSpace},
+		{name: "trailing space", dir: "~ ", want: outerSpace},
 		{name: "wildcard", dir: "/home/m*", want: expanded},
 		{name: "single-character wildcard", dir: "/home/m?", want: expanded},
 		{name: "shell variable", dir: "$HOME", want: expanded},

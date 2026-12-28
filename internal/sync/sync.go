@@ -810,6 +810,11 @@ func validateRemoteDir(hostName, remoteDir string) error {
 			fmt.Sprintf("Host '%s' has a line break or another control character in its 'dir': %q", hostName, remoteDir),
 			"Write 'dir' on one line in ~/.rr/config.yaml, without '|' or '>'.")
 	}
+	if strings.TrimSpace(remoteDir) != remoteDir {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("Host '%s' has a space at the start or end of its 'dir': '%s'", hostName, remoteDir),
+			"Remove the space in ~/.rr/config.yaml.")
+	}
 	if strings.HasPrefix(remoteDir, "~") && remoteDir != "~" && !strings.HasPrefix(remoteDir, "~/") {
 		return errors.New(errors.ErrConfig,
 			fmt.Sprintf("Host '%s' has a 'dir' rr can't use: '%s' starts with '~' and a name", hostName, remoteDir),
@@ -877,11 +882,20 @@ func ensureRemoteDir(conn *host.Connection) error {
 			"Connect to the remote host first.")
 	}
 	remoteDir := config.ExpandRemote(conn.Host.Dir)
+	if err := validateRemoteDir(conn.Name, remoteDir); err != nil {
+		return err
+	}
 
 	// Some rsync builds before 3.2.4 don't escape these, so the remote shell
 	// cuts the path rsync sends there and rsync writes to the first part.
 	if end := strings.IndexAny(remoteDir, " ;&|<>()"); end > 0 {
-		if err := CheckRemoteDir(conn.Client, conn.Name, remoteDir[:end]); err != nil {
+		err := CheckRemoteDir(conn.Client, conn.Name, remoteDir[:end])
+		if errors.IsCode(err, errors.ErrConfig) {
+			return errors.New(errors.ErrConfig,
+				fmt.Sprintf("Host '%s' has an unsafe 'dir': some rsync versions cut '%s' off after '%s', which is the login user's home directory or contains it", conn.Name, remoteDir, remoteDir[:end]),
+				"Sync deletes everything in it that isn't in the project. Set 'dir' to a path without spaces or shell characters, like ~/rr/${PROJECT}.")
+		}
+		if err != nil {
 			return err
 		}
 	}
