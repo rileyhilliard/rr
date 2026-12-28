@@ -509,7 +509,7 @@ func syncStructured(ctx *WorkflowContext, syncStart time.Time) error {
 
 	syncCfg := resolveSyncConfig(ctx)
 
-	err := rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, nil, structuredSyncOptions(""))
+	err := rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, nil, structuredSyncOptions("", config.PruneIdleAfter(ctx.Resolved)))
 	if err != nil {
 		reporter.PhaseFailed("sync", err)
 		return err
@@ -520,18 +520,19 @@ func syncStructured(ctx *WorkflowContext, syncStart time.Time) error {
 }
 
 // syncOptions returns the sync callbacks for the active output mode.
-func syncOptions() *rrsync.SyncOptions {
+func syncOptions(idleAfter time.Duration) *rrsync.SyncOptions {
 	if PrettyMode() {
-		return prettySyncOptions()
+		return prettySyncOptions(idleAfter)
 	}
-	return structuredSyncOptions("")
+	return structuredSyncOptions("", idleAfter)
 }
 
 // structuredSyncOptions surfaces sync notices and warnings as phase events.
 // hostName goes in the events' host field; parallel runs set it because they
 // sync several hosts, single runs leave it empty.
-func structuredSyncOptions(hostName string) *rrsync.SyncOptions {
+func structuredSyncOptions(hostName string, idleAfter time.Duration) *rrsync.SyncOptions {
 	return &rrsync.SyncOptions{
+		PruneIdleAfter: idleAfter,
 		Invalidated: func(dir, lockfile string) {
 			WritePhaseEvent(invalidatedEvent(hostName, dir, lockfile))
 		},
@@ -544,13 +545,13 @@ func structuredSyncOptions(hostName string) *rrsync.SyncOptions {
 				Details: w.Details,
 			})
 		},
-		Pruned: func(dir string) {
+		Pruned: func(p rrsync.PrunedDir) {
 			WritePhaseEvent(PhaseEvent{
 				Type:    "phase",
 				Phase:   "sync",
 				Status:  "pruned",
 				Host:    hostName,
-				Details: map[string]interface{}{"dir": dir},
+				Details: map[string]interface{}{"dir": p.Dir, "reason": p.Reason},
 			})
 		},
 	}
@@ -572,17 +573,18 @@ func invalidatedEvent(hostName, dir, lockfile string) PhaseEvent {
 }
 
 // prettySyncOptions surfaces sync notices and warnings as printed lines.
-func prettySyncOptions() *rrsync.SyncOptions {
+func prettySyncOptions(idleAfter time.Duration) *rrsync.SyncOptions {
 	return &rrsync.SyncOptions{
+		PruneIdleAfter: idleAfter,
 		Invalidated: func(dir, lockfile string) {
 			printSpinnerNotice(fmt.Sprintf("Invalidating stale %s (%s changed)", dir, lockfile))
 		},
 		Warn: func(w rrsync.SyncWarning) {
 			ui.PrintWarning(w.Message)
 		},
-		Pruned: func(dir string) {
+		Pruned: func(p rrsync.PrunedDir) {
 			muted := lipgloss.NewStyle().Foreground(ui.ColorMuted)
-			fmt.Println(muted.Render("Pruned stale worktree dir " + dir))
+			fmt.Println(muted.Render("Pruned stale worktree dir " + p.Dir))
 		},
 	}
 }
@@ -611,7 +613,7 @@ func syncWithProgress(ctx *WorkflowContext, syncStart time.Time) error {
 	progressWriter := ui.NewProgressWriter(syncProgress, nil)
 	syncProgress.Start()
 
-	err := rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, progressWriter, prettySyncOptions())
+	err := rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, progressWriter, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved)))
 	if err != nil {
 		syncProgress.Fail()
 		return err
@@ -629,7 +631,7 @@ func syncQuiet(ctx *WorkflowContext, syncStart time.Time) error {
 	syncSpinner := ui.NewSpinner("Syncing files")
 	syncSpinner.Start()
 
-	err := rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, nil, prettySyncOptions())
+	err := rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, nil, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved)))
 	if err != nil {
 		syncSpinner.Fail()
 		return err

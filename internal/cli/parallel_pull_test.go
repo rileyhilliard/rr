@@ -277,7 +277,7 @@ func TestParallelSyncNotices_Structured(t *testing.T) {
 		opts := notices.optionsFor("box-a")
 		opts.Invalidated("node_modules", "package-lock.json")
 		opts.Warn(rrsync.SyncWarning{Message: "different source", Details: map[string]interface{}{"reason": "source_mismatch"}})
-		opts.Pruned("~/rr/proj@old")
+		opts.Pruned(rrsync.PrunedDir{Dir: "~/rr/proj@old", Reason: rrsync.PruneWorktreeGone})
 	})
 
 	events := parsePhaseEvents(t, stderr)
@@ -304,7 +304,7 @@ func TestParallelSyncNotices_PrettyDeferred(t *testing.T) {
 	during := captureStdout(t, func() {
 		opts := notices.optionsFor("box-a")
 		opts.Invalidated("node_modules", "package-lock.json")
-		opts.Pruned("~/rr/proj@old")
+		opts.Pruned(rrsync.PrunedDir{Dir: "~/rr/proj@old", Reason: rrsync.PruneWorktreeGone})
 	})
 	assert.Empty(t, during)
 

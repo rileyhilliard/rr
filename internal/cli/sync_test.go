@@ -618,7 +618,7 @@ func TestSync_AcquiresLockBeforeSync(t *testing.T) {
 func TestSyncCommandOptions_DryRunInvalidation(t *testing.T) {
 	t.Run("structured", func(t *testing.T) {
 		withStructuredOutput(t)
-		opts := syncCommandOptions(true)
+		opts := syncCommandOptions(true, 0)
 		assert.True(t, opts.DryRun)
 		require.NotNil(t, opts.Invalidated, "nil falls back to a plain Printf on stdout")
 
@@ -635,7 +635,7 @@ func TestSyncCommandOptions_DryRunInvalidation(t *testing.T) {
 
 	t.Run("pretty", func(t *testing.T) {
 		withPrettyOutput(t)
-		opts := syncCommandOptions(true)
+		opts := syncCommandOptions(true, 0)
 		require.NotNil(t, opts.Invalidated)
 
 		stdout, stderr := runCaptured(t, func() { opts.Invalidated("node_modules", "package-lock.json") })
@@ -646,7 +646,7 @@ func TestSyncCommandOptions_DryRunInvalidation(t *testing.T) {
 	})
 
 	t.Run("a real sync is not a dry run", func(t *testing.T) {
-		assert.False(t, syncCommandOptions(false).DryRun)
+		assert.False(t, syncCommandOptions(false, 0).DryRun)
 	})
 }
 

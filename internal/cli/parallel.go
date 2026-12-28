@@ -90,7 +90,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
-	syncNotices := &parallelSyncNotices{}
+	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
 		MaxParallel: task.MaxParallel,
 		FailFast:    task.FailFast,
@@ -555,6 +555,8 @@ func requeuedEvent(taskName, hostName string, cause error) {
 // host syncs once for all its subtasks. Pretty mode holds the lines until
 // flush, because printing under the live progress display garbles it.
 type parallelSyncNotices struct {
+	idleAfter time.Duration // SyncOptions.PruneIdleAfter for every host
+
 	mu      sync.Mutex
 	pending []func()
 }
@@ -562,18 +564,22 @@ type parallelSyncNotices struct {
 // optionsFor returns the sync options for one host's sync.
 func (n *parallelSyncNotices) optionsFor(hostName string) *rrsync.SyncOptions {
 	if !PrettyMode() {
-		base := structuredSyncOptions(hostName)
+		base := structuredSyncOptions(hostName, n.idleAfter)
 		return &rrsync.SyncOptions{
 			Invalidated: func(dir, lockfile string) { n.now(func() { base.Invalidated(dir, lockfile) }) },
 			Warn:        func(w rrsync.SyncWarning) { n.now(func() { base.Warn(w) }) },
-			Pruned:      func(dir string) { n.now(func() { base.Pruned(dir) }) },
+			Pruned:      func(p rrsync.PrunedDir) { n.now(func() { base.Pruned(p) }) },
+
+			PruneIdleAfter: base.PruneIdleAfter,
 		}
 	}
-	base := prettySyncOptions()
+	base := prettySyncOptions(n.idleAfter)
 	return &rrsync.SyncOptions{
 		Invalidated: func(dir, lockfile string) { n.later(func() { base.Invalidated(dir, lockfile) }) },
 		Warn:        func(w rrsync.SyncWarning) { n.later(func() { base.Warn(w) }) },
-		Pruned:      func(dir string) { n.later(func() { base.Pruned(dir) }) },
+		Pruned:      func(p rrsync.PrunedDir) { n.later(func() { base.Pruned(p) }) },
+
+		PruneIdleAfter: base.PruneIdleAfter,
 	}
 }
 

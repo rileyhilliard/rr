@@ -50,9 +50,11 @@ type SyncOptions struct {
 	Invalidated InvalidationNotifyFunc
 	// Warn receives non-fatal warnings (nil to ignore).
 	Warn func(SyncWarning)
-	// Pruned receives each stale per-worktree remote directory removed after
-	// a sync (nil to ignore). See PruneStaleWorktrees.
-	Pruned func(remoteDir string)
+	// Pruned receives each remote directory removed after a sync because
+	// nothing needs it any more (nil to ignore).
+	Pruned func(PrunedDir)
+	// PruneIdleAfter is PruneOptions.IdleAfter for the prune after the sync.
+	PruneIdleAfter time.Duration
 }
 
 // machine identifies the machine running rr, for comparing against markers.

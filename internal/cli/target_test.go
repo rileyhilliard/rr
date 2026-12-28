@@ -463,7 +463,7 @@ hosts:
 func TestSyncOptions_Invalidated(t *testing.T) {
 	t.Run("structured emits an invalidated event", func(t *testing.T) {
 		withStructuredOutput(t)
-		opts := syncOptions()
+		opts := syncOptions(0)
 		require.NotNil(t, opts.Invalidated, "nil falls back to a plain Printf on stdout")
 
 		stdout, stderr := runCaptured(t, func() { opts.Invalidated("node_modules", "package-lock.json") })
@@ -478,7 +478,7 @@ func TestSyncOptions_Invalidated(t *testing.T) {
 
 	t.Run("pretty prints a line", func(t *testing.T) {
 		withPrettyOutput(t)
-		opts := syncOptions()
+		opts := syncOptions(0)
 		require.NotNil(t, opts.Invalidated)
 
 		stdout, stderr := runCaptured(t, func() { opts.Invalidated("node_modules", "package-lock.json") })

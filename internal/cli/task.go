@@ -1216,7 +1216,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
-	syncNotices := &parallelSyncNotices{}
+	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,

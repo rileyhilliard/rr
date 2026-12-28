@@ -154,7 +154,7 @@ func TestPruneDirs(t *testing.T) {
 		conn, mock := pruneTestConn(t, "")
 		var reported []string
 		done, err := pruneDirs(conn, stale, PruneOptions{
-			Pruned: func(dir string) { reported = append(reported, dir) },
+			Pruned: func(p PrunedDir) { reported = append(reported, p.Dir) },
 		})
 		require.NoError(t, err)
 		assert.Equal(t, stale, done)
@@ -170,7 +170,7 @@ func TestPruneDirs(t *testing.T) {
 		})
 		var reported []string
 		done, err := pruneDirs(conn, stale, PruneOptions{
-			Pruned: func(dir string) { reported = append(reported, dir) },
+			Pruned: func(p PrunedDir) { reported = append(reported, p.Dir) },
 		})
 		require.Error(t, err)
 		assert.Empty(t, done)
@@ -183,7 +183,7 @@ func TestPruneDirs(t *testing.T) {
 		var reported []string
 		done, err := pruneDirs(conn, stale, PruneOptions{
 			DryRun: true,
-			Pruned: func(dir string) { reported = append(reported, dir) },
+			Pruned: func(p PrunedDir) { reported = append(reported, p.Dir) },
 		})
 		require.NoError(t, err)
 		assert.Equal(t, stale, done)

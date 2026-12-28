@@ -69,7 +69,15 @@ type GlobalDefaults struct {
 	// task args to their remote equivalents before execution. Unset means
 	// enabled; set to false to pass paths through untouched.
 	RewritePaths *bool `yaml:"rewrite_paths,omitempty" mapstructure:"rewrite_paths"`
+
+	// PruneIdleDays is how many days a synced directory may sit unused on a
+	// host before a later sync from this machine removes it. Unset means
+	// DefaultPruneIdleDays; 0 keeps them forever.
+	PruneIdleDays *int `yaml:"prune_idle_days,omitempty" mapstructure:"prune_idle_days"`
 }
+
+// DefaultPruneIdleDays is GlobalDefaults.PruneIdleDays when it isn't set.
+const DefaultPruneIdleDays = 14
 
 // ProjectDefaults contains default settings applied to all tasks in a project.
 // These are merged with host-level and task-level settings.

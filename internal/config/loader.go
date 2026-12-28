@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -582,6 +583,16 @@ func ResolveRewritePaths(resolved *ResolvedConfig) bool {
 		return *resolved.Global.Defaults.RewritePaths
 	}
 	return true
+}
+
+// PruneIdleAfter is how long a synced directory may go unused on a host before
+// a sync removes it; 0 means never.
+func PruneIdleAfter(resolved *ResolvedConfig) time.Duration {
+	days := DefaultPruneIdleDays
+	if resolved.Global != nil && resolved.Global.Defaults.PruneIdleDays != nil {
+		days = *resolved.Global.Defaults.PruneIdleDays
+	}
+	return time.Duration(days) * 24 * time.Hour
 }
 
 // parseConfig converts a raw config map to our Config struct with defaults merged in.

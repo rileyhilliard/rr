@@ -51,6 +51,12 @@ type Config struct {
 	// required tools are there). On an error the task goes to another host.
 	CheckTask func(conn *host.Connection, task TaskInfo) error
 
+	// AfterTask, if set, is called on the worker after each task that ran on
+	// a host, while the worker still holds that host's lock. The CLI pulls
+	// the task's files here, before another run can overwrite them. Workers
+	// call it concurrently. It isn't called once the user stopped the run.
+	AfterTask func(task TaskInfo, result TaskResult)
+
 	// OnRequeue, if set, is called when a task goes back to the queue
 	// because its host became unavailable, with the reason
 	// (sshutil.IsConnectionLost when the host's connection died after the
@@ -173,8 +179,12 @@ type TaskInfo struct {
 	Timeout time.Duration
 
 	// Pull is the subtask's `pull:` config. The orchestrator doesn't act on
-	// it; the caller pulls after the run finishes.
+	// it; the caller pulls in Config.AfterTask.
 	Pull []config.PullItem
+
+	// Estimate is how long the task took in earlier runs, 0 when unknown.
+	// The scheduler starts long tasks first.
+	Estimate time.Duration
 }
 
 // withTimeout bounds ctx by the shorter of the run's per-task timeout and the
