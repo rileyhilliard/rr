@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -35,6 +36,7 @@ func TestBuildPullArgs(t *testing.T) {
 			localDest: ".",
 			checkArgs: func(t *testing.T, args []string) {
 				assert.Contains(t, args, "-az")
+				assert.Contains(t, args, "--checksum")
 				assert.Contains(t, args, "--info=progress2")
 				// Should NOT have --delete for pull
 				assert.NotContains(t, args, "--delete")
@@ -269,14 +271,14 @@ func TestPull_SkipsForLocalConnection(t *testing.T) {
 		Host:    config.Host{Dir: "/tmp/test"},
 	}
 
-	err := Pull(localConn, PullOptions{
+	err := Pull(context.Background(), localConn, PullOptions{
 		Patterns: []config.PullItem{{Src: "file.txt"}},
 	}, nil)
 	assert.NoError(t, err)
 }
 
 func TestPull_NilConnection(t *testing.T) {
-	err := Pull(nil, PullOptions{
+	err := Pull(context.Background(), nil, PullOptions{
 		Patterns: []config.PullItem{{Src: "file.txt"}},
 	}, nil)
 	assert.Error(t, err)
@@ -290,7 +292,7 @@ func TestPull_EmptyPatterns(t *testing.T) {
 	}
 
 	// Empty patterns should return nil (nothing to do)
-	err := Pull(conn, PullOptions{Patterns: nil}, nil)
+	err := Pull(context.Background(), conn, PullOptions{Patterns: nil}, nil)
 	assert.NoError(t, err)
 }
 
@@ -451,7 +453,7 @@ func TestPull_FindsRsync(t *testing.T) {
 
 	// This will fail because we don't have a real SSH connection,
 	// but it will exercise the rsync finding code path
-	err := Pull(conn, PullOptions{
+	err := Pull(context.Background(), conn, PullOptions{
 		Patterns: []config.PullItem{{Src: "file.txt"}},
 	}, nil)
 
@@ -536,7 +538,7 @@ func TestPull_MultipleDestinations(t *testing.T) {
 	// Multiple destinations will create multiple rsync calls
 	// Since we don't have a real connection, this will fail at rsync execution
 	// but it exercises the grouping and sorting logic
-	err := Pull(conn, PullOptions{
+	err := Pull(context.Background(), conn, PullOptions{
 		Patterns: []config.PullItem{
 			{Src: "file1.txt", Dest: "./dest1"},
 			{Src: "file2.txt", Dest: "./dest2"},
@@ -560,7 +562,7 @@ func TestPull_WithFlags(t *testing.T) {
 		Host:  config.Host{Dir: "~/projects/myapp"},
 	}
 
-	err := Pull(conn, PullOptions{
+	err := Pull(context.Background(), conn, PullOptions{
 		Patterns: []config.PullItem{{Src: "file.txt"}},
 		Flags:    []string{"--dry-run", "-v"},
 	}, nil)
@@ -578,6 +580,6 @@ func TestPull_SkipsForLocalHost(t *testing.T) {
 		Client: host.NewLocalClient(),
 		Host:   config.Host{Local: true, Dir: "/does/not/exist"},
 	}
-	err := Pull(conn, PullOptions{Patterns: []config.PullItem{{Src: "file.txt"}}}, nil)
+	err := Pull(context.Background(), conn, PullOptions{Patterns: []config.PullItem{{Src: "file.txt"}}}, nil)
 	assert.NoError(t, err)
 }

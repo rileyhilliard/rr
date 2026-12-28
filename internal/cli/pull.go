@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -104,7 +105,7 @@ func Pull(opts PullOptions) error {
 		pullOpts.Flags = append(pullOpts.Flags, "--dry-run", "-v")
 	}
 
-	err = sync.Pull(conn, pullOpts, nil)
+	err = sync.Pull(context.Background(), conn, pullOpts, nil)
 	if err != nil {
 		spinner.Fail()
 		return err

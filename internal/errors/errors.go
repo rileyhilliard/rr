@@ -26,8 +26,8 @@ const (
 	// ErrLock. A lock command that never ran, because the connection dropped,
 	// is ErrSSH.
 	ErrLockFailed = "LOCK_FAILED"
-	// ErrInterrupted means the user stopped rr (Ctrl+C, SIGTERM) before the
-	// command ran, e.g. while it waited for a lock.
+	// ErrInterrupted means the user stopped rr (Ctrl+C, SIGTERM) while it
+	// waited for a lock or pulled files.
 	ErrInterrupted = "INTERRUPTED"
 )
 

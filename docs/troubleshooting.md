@@ -243,7 +243,7 @@ The host's `ProxyJump` failed: rr connects through the jump host as OpenSSH does
 Check each leg in turn:
 
 1. The jump host on its own: `ssh bastion`. If that fails, fix it first. It's resolved through `~/.ssh/config` like any other host.
-2. The target from the jump host: the `HostName` and `Port` in the error are where the jump host was asked to connect. If they're a LAN address, the jump host has to be on that network.
+2. The target from the jump host: the address in the error is where the jump host was asked to connect. rr gets it from the host's `ssh` entry and its `HostName` and `Port` in `~/.ssh/config`; a port in the entry wins. If it's a LAN address, the jump host has to be on that network.
 
 "Timed out reaching '...' through jump host '...'" means nothing answered within the probe timeout (`probe_timeout`, 2s by default). That can be either leg: a jump host that's slow to connect, or a target it can't reach. Two SSH handshakes, one per leg, can take longer than 2s over a VPN or a chain of jump hosts. If `ssh <target>` works but is slow, raise the timeout in `~/.rr/config.yaml`:
 
