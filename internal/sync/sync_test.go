@@ -530,6 +530,18 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 	})
 }
 
+// requireRsync31 skips a test that runs rsync with rr's own arguments when the
+// installed one lacks --info=progress2: older than 3.1, or macOS' openrsync.
+func requireRsync31(t *testing.T) {
+	t.Helper()
+	requireRsync(t)
+	rsyncPath, err := FindRsync()
+	require.NoError(t, err)
+	if err := exec.Command(rsyncPath, "--info=progress2", "--version").Run(); err != nil {
+		t.Skipf("%s doesn't support --info=progress2", rsyncPath)
+	}
+}
+
 // syncedFiles runs rsync with the arguments BuildArgs makes for localDir, with
 // a local directory standing in for the remote, and returns the files it sent.
 func syncedFiles(t *testing.T, localDir string) []string {
@@ -597,7 +609,7 @@ func filesGitKeeps(t *testing.T, dir string) []string {
 // TestBuildArgs_GitignoreSendsWhatGitKeeps runs real rsync and compares the
 // files it sends with the files git keeps for the same .gitignore.
 func TestBuildArgs_GitignoreSendsWhatGitKeeps(t *testing.T) {
-	requireRsync(t)
+	requireRsync31(t)
 
 	tests := []struct {
 		name      string
