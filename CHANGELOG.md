@@ -13,6 +13,8 @@ Each of these has upgrade steps in [docs/MIGRATION.md](docs/MIGRATION.md).
 
 - `ps`, `locks` and `hook` are rr commands now, so a task can't have one of those names.
 - A lock directory the host can't create, write or remove is reported as `LOCK_FAILED`. It used to be `LOCK_HELD`, which now only means that another run holds the lock.
+- A failed connection returns `SSH_TIMEOUT`, `SSH_AUTH_FAILED` or `SSH_HOST_KEY` when that's the reason, as the docs said. `rr run`, `rr exec` and `rr sync` used to return `SSH_CONNECTION_FAILED` for all of them. (#349)
+- `rr provision` exits 1 when it can't check a host or an install fails. (#349)
 - A sync removes more from the host than before: see "Hosts clean up after themselves" below.
 - `setup:` on a `run` or `steps` task runs now. It used to be ignored, with a warning.
 - `rr prune` takes each host's lock. A busy host is skipped and reported, and the command exits 1. The entries in its JSON have a reason, source and last sync.
@@ -72,6 +74,7 @@ SSH:
 - A remote command kept running after rr was killed or lost its connection. rr now stops the command and what it started, within about 3 seconds of the host noticing. (#235)
 - A server that accepted the connection but never answered as SSH held rr forever. rr now gives up after `probe_timeout` and moves on to the next host. (#312)
 - Parallel tasks ignored `probe_timeout` and always waited 5 seconds.
+- `rr setup <host>` said to check that the host was up when the real cause was an unknown host key. It now shows the command that accepts the key, takes the name of a configured host, and says why a key copy failed. A warning printed by `ssh` no longer makes a working login look broken. (#349)
 
 Monitor, logs, install:
 
@@ -82,6 +85,7 @@ Monitor, logs, install:
 - A failed pull reports its error in the event as an object with a code, like other errors, and includes what rsync said.
 - `no_tests` was missing when a test-name filter was quoted (`npm test -- '-t' 'typo'`) and when Vitest or Jest, run through `npm test`, found no test files.
 - `rr logs clean` and log retention could delete directories in `logs.dir` that rr hadn't created. (#303)
+- `rr provision` printed installer output into its JSON, and `--pretty` said "All requirements satisfied" when it couldn't reach a host. (#349)
 - The kubectl and AWS CLI installers downloaded a program for the wrong CPU on ARM Linux and Intel Macs. (#306)
 - `rr update` failed with a permission error on Linux. On native Windows it failed after the download, and now says up front that it isn't supported. (#260, #305)
 - The `go install` command that `rr update` suggests named a path with no program in it. (#315)

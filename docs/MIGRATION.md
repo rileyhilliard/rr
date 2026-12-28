@@ -60,6 +60,10 @@ rr prune
 
 **`LOCK_FAILED` is a new error code.** You get it when the host can't create, write or remove its lock, for example because `lock.dir` isn't writable or the disk is full. These failures used to be `LOCK_HELD`. If a script waits or runs `rr unlock` on `LOCK_HELD`, that's still right, but `LOCK_FAILED` needs the host fixed.
 
+**A failed connection says why in its error code.** `rr run`, `rr exec` and `rr sync` returned `SSH_CONNECTION_FAILED` for every failure. They now return `SSH_TIMEOUT`, `SSH_AUTH_FAILED` or `SSH_HOST_KEY` when every address of the host failed for that reason. If a script checks for `SSH_CONNECTION_FAILED`, check for all four.
+
+**`rr provision` exits 1 when something failed.** That's when a host can't be checked, also with `--check`, or an install fails. Its JSON still says `success: true` when the command itself ran, and has the reason in `error` on the host or the requirement.
+
 **Tasks can't be named `ps`, `locks` or `hook`.** They're commands now. Rename the task in `.rr.yaml`.
 
 **A missing tool no longer rules a host out of a whole parallel task.** `require` is checked for each subtask, so the host still runs the subtasks that don't need the tool.
