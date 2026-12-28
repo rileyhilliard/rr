@@ -2,7 +2,12 @@ package parallel
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +18,7 @@ import (
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestLocalWorker_ExecuteTask_Success(t *testing.T) {
@@ -373,7 +379,18 @@ func TestHostWorker_DeadConnectionRequeues(t *testing.T) {
 // A host that accepts connections but never answers is given up on after the
 // configured probe_timeout, as in a single run.
 func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	// A key of its own, since rr doesn't dial at all without one.
+	home := t.TempDir()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	require.NoError(t, err)
+	key := filepath.Join(home, "id_ed25519")
+	require.NoError(t, os.WriteFile(key, pem.EncodeToMemory(block), 0o600))
+	t.Setenv("HOME", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	t.Setenv("RR_TEST_SSH_KEY", key)
+
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { silent.Close() })
