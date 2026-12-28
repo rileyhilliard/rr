@@ -123,7 +123,10 @@ func appendTo(t *testing.T, j journal, word string) {
 func TestYield_WaitingRunGoesBetweenTwoTasks(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
 	j := newJournal(t)
-	one, startOther := f.firstTask("a", t.TempDir(), j, func() { appendTo(t, j, "short") })
+	one, startOther := f.firstTask("a", t.TempDir(), j, func() {
+		f.until("a goes to the other run", f.yielded("a"))
+		appendTo(t, j, "short")
+	})
 	setup := newJournal(t)
 	result := f.run(context.Background(), Config{
 		CheckTask: startOther,
@@ -303,12 +306,11 @@ func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
 			require.NoError(t, w.acquireLock(t.Context(), func() {}))
 			w.synced, w.marker, w.setUp = true, tt.ours, true
 
-			f.queueUp("a", t.TempDir(), func() {})
+			yielded := make(chan struct{})
+			f.queueUp("a", t.TempDir(), heldUntil(t, yielded))
 			f.until("the other run is in line", func() bool { return f.queueLength("a") > 0 })
-			yielded := false
-			require.NoError(t, w.yieldLock(t.Context(), func() { yielded = true }))
+			require.NoError(t, w.yieldLock(t.Context(), func() { close(yielded) }))
 
-			require.True(t, yielded)
 			assert.Equal(t, tt.keeps, w.synced)
 			assert.Equal(t, tt.keeps, w.setUp)
 		})

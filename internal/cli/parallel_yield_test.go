@@ -54,6 +54,7 @@ tasks:
 				}
 				held, err := lock.Acquire(other, lockCfg, "rr test (other run)", lock.WithContext(t.Context()))
 				if assert.NoError(t, err) {
+					time.Sleep(time.Second) // a run that's over before this one looks isn't reported
 					assert.NoError(t, held.Release())
 				}
 			}()

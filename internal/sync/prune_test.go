@@ -206,6 +206,11 @@ func TestListRemoteDirs(t *testing.T) {
 		trashed := fmt.Sprintf("old app-%d.9", time.Now().Add(-2*time.Hour).Unix())
 		require.NoError(t, os.MkdirAll(filepath.Join(parent, trashName(), trashed), 0o755))
 
+		lockedDir := syncedDir{name: "locked", markerBroken: true}
+		if os.Geteuid() == 0 { // root gets in anyway
+			lockedDir = syncedDir{name: "locked", marker: &marker}
+		}
+
 		dirs, trash, err := listRemoteDirs(conn, parent)
 		require.NoError(t, err)
 		assert.ElementsMatch(t, []syncedDir{
@@ -214,7 +219,7 @@ func TestListRemoteDirs(t *testing.T) {
 			{name: oddName, marker: &marker},
 			{name: "broken", markerBroken: true},
 			{name: "nul", markerBroken: true},
-			{name: "locked", markerBroken: true},
+			lockedDir,
 		}, dirs)
 		require.Len(t, trash, 1)
 		assert.Equal(t, trashName()+"/"+trashed, trash[0].path)
