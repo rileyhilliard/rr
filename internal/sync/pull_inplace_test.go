@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,7 +34,7 @@ func TestPullInPlace_CopiesToAnotherDest(t *testing.T) {
 	src := inPlaceTree(t)
 	dest := filepath.Join(t.TempDir(), "artifacts")
 
-	copied, err := PullInPlace(src, PullOptions{
+	copied, err := PullInPlace(context.Background(), src, PullOptions{
 		Patterns: []config.PullItem{{Src: "*.xml", Dest: dest}, {Src: "coverage/", Dest: filepath.Join(dest, "cov")}},
 	}, nil)
 	require.NoError(t, err)
@@ -51,18 +52,18 @@ func TestPullInPlace_SameDirCopiesNothing(t *testing.T) {
 	src := inPlaceTree(t)
 	t.Chdir(src)
 
-	copied, err := PullInPlace(src, PullOptions{Patterns: []config.PullItem{{Src: "a.xml"}}}, nil)
+	copied, err := PullInPlace(context.Background(), src, PullOptions{Patterns: []config.PullItem{{Src: "a.xml"}}}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, copied)
 
-	copied, err = PullInPlace(src, PullOptions{Patterns: []config.PullItem{{Src: "a.xml", Dest: "./"}}, DefaultDest: "."}, nil)
+	copied, err = PullInPlace(context.Background(), src, PullOptions{Patterns: []config.PullItem{{Src: "a.xml", Dest: "./"}}, DefaultDest: "."}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, copied)
 }
 
 func TestPullInPlace_MissingFileFails(t *testing.T) {
 	src := inPlaceTree(t)
-	_, err := PullInPlace(src, PullOptions{Patterns: []config.PullItem{{Src: "nope-*.xml", Dest: t.TempDir()}}}, nil)
+	_, err := PullInPlace(context.Background(), src, PullOptions{Patterns: []config.PullItem{{Src: "nope-*.xml", Dest: t.TempDir()}}}, nil)
 	require.Error(t, err)
 	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSync), "got %v", err)
 	assert.Contains(t, err.Error(), "nope-*.xml")
@@ -74,7 +75,7 @@ func TestPullInPlace_MissingPatternCopiesTheRest(t *testing.T) {
 	src := inPlaceTree(t)
 	dest := t.TempDir()
 
-	copied, err := PullInPlace(src, PullOptions{
+	copied, err := PullInPlace(context.Background(), src, PullOptions{
 		Patterns: []config.PullItem{{Src: "a.xml", Dest: dest}, {Src: "nope.xml", Dest: dest}},
 	}, nil)
 	require.Error(t, err)
@@ -99,7 +100,7 @@ func TestPullInPlace_DestInsideSourceDoesNotNest(t *testing.T) {
 			dest := filepath.Join(src, "reports", "unit_0")
 
 			for range 3 {
-				_, err := PullInPlace(src, PullOptions{Patterns: []config.PullItem{{Src: pattern, Dest: dest}}}, nil)
+				_, err := PullInPlace(context.Background(), src, PullOptions{Patterns: []config.PullItem{{Src: pattern, Dest: dest}}}, nil)
 				require.NoError(t, err)
 			}
 
