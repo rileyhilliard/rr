@@ -201,7 +201,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		pullSubtaskFiles(tasks, result, hosts, resolved.ProjectRoot, rrsync.Pull)
 	}
 
-	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
+	return renderParallelResult(result, logWriter, opts.TaskName, target.reason, false), nil
 }
 
 // setParallelEventHooks makes workers report re-queues, lock waits and lock
@@ -239,8 +239,9 @@ func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) erro
 
 // renderParallelResult writes the logs and reports the run's result.
 // localReason is the target's reason when it was local (see execTarget),
-// recorded as details.local_reason; empty for a remote target.
-func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, taskName, localReason string) int {
+// recorded as details.local_reason; empty for a remote target. repeated is for
+// the runs of --repeat.
+func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, taskName, localReason string, repeated bool) int {
 	if logWriter != nil {
 		writeTaskLogs(logWriter, result, taskName)
 	}
@@ -254,7 +255,7 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 	noTests := tasksWithoutTests(result, outcomes)
 
 	if PrettyMode() {
-		parallel.RenderSummary(result, outcomes, logDir)
+		parallel.RenderSummary(result, outcomes, logDir, repeated)
 		if len(noTests) > 0 {
 			warnNoTests(map[string]interface{}{
 				"no_tests":       true,

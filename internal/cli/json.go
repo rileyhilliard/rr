@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -74,6 +75,7 @@ type JSONEnvelope struct {
 type JSONError struct {
 	Code       string      `json:"code"`
 	Message    string      `json:"message"`
+	Cause      string      `json:"cause,omitempty"` // the underlying error, when it adds to Message
 	Suggestion string      `json:"suggestion,omitempty"`
 	Details    interface{} `json:"details,omitempty"`
 }
@@ -154,6 +156,7 @@ func ErrorToJSON(err error) *JSONError {
 		return &JSONError{
 			Code:       mapErrorCode(rrErr.Code),
 			Message:    rrErr.Message,
+			Cause:      causeText(rrErr),
 			Suggestion: rrErr.Suggestion,
 		}
 	}
@@ -193,6 +196,26 @@ func mapErrorCode(internalCode string) string {
 		return code
 	}
 	return ErrCodeUnknown
+}
+
+// causeText returns what's under err, outermost first, without the layout of a
+// structured error's Error(). It's empty when err's message already says it.
+func causeText(err *errors.Error) string {
+	if err.Cause == nil {
+		return ""
+	}
+	text := err.Cause.Error()
+	var inner *errors.Error
+	if stderrors.As(err.Cause, &inner) {
+		text = inner.Message
+		if deeper := causeText(inner); deeper != "" {
+			text += ": " + deeper
+		}
+	}
+	if strings.Contains(err.Message, text) {
+		return ""
+	}
+	return text
 }
 
 // probeErrorToJSON converts a probe error to JSON with specific SSH error codes.

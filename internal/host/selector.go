@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -403,7 +404,7 @@ func (s *Selector) SelectByTag(tag string) (*Connection, error) {
 
 	if len(matchingHosts) == 0 {
 		availableTags := s.collectTags()
-		hint := "Add tags to your hosts in .rr.yaml."
+		hint := "Add tags to your hosts in ~/.rr/config.yaml."
 		if len(availableTags) > 0 {
 			hint = fmt.Sprintf("Available tags: %s", formatTags(availableTags))
 		}
@@ -535,6 +536,9 @@ func (s *Selector) selectUnlocked(preferred string) (*Connection, error) {
 
 	// Add suggestion about local_fallback to the error from trySSHAliases
 	if rrErr, ok := err.(*errors.Error); ok {
+		if hint := rrErr.Suggestion; hint != "" && !strings.HasSuffix(hint, ".") {
+			rrErr.Suggestion += "."
+		}
 		rrErr.Suggestion += " You can also set 'local_fallback: true' in .rr.yaml to run locally when remotes are down."
 		return nil, rrErr
 	}

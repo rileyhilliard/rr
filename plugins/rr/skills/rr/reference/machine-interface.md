@@ -35,7 +35,7 @@ When the host's lock is held, rr emits one `waiting` event before it waits, nami
 {"type":"phase","phase":"lock","status":"waiting","host":"dev","details":{"message":"Waiting up to 5m0s for the lock on dev: 'make test' held by me@laptop (pid 4242, started 1m0s ago, this machine)","holders":[{"host":"dev","user":"me","pid":4242,"command":"make test","age_s":60,"same_machine":true}],"wait_timeout_s":300}}
 ```
 
-That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiters poll every 2 seconds rather than queueing, so the order they get the lock in isn't guaranteed.
+That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiters queue, and the one that has waited longest goes next; each checks every 2 seconds.
 
 A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout`. Events from different hosts can interleave, but each is one whole line. On timeout, that host's subtasks fail with `LOCK_HELD` in the result's `failures`. Ctrl+C or SIGTERM while every subtask is still waiting for a lock ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has run, an interrupt gives the usual result event and exit 1.
 
@@ -108,7 +108,7 @@ The `details` object on the result event can include:
 
 Parallel tasks emit a single result event with no `host`. Its details hold `total`, `passed`, `failed`, `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, suggestion}` when rr hit an error running it, and parsed test failures or an `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
 
-During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced, since each host syncs once for all its subtasks. Subtask `pull:` runs after every subtask finishes, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event and doesn't change the exit code.
+During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced, since each host syncs once for all its subtasks. Subtask `pull:` runs after every subtask finishes, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code.
 
 ## Informational Commands (JSON Envelope)
 
@@ -133,6 +133,8 @@ Commands like `doctor`, `status`, `tasks`, `host list` emit a JSON envelope to s
   }
 }
 ```
+
+`error.cause` holds the underlying error when `message` doesn't say it, such as the line of a YAML syntax error.
 
 ## Error Codes
 
