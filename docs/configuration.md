@@ -845,7 +845,7 @@ Circular references are detected during config validation.
 
 | Flag | Description |
 |------|-------------|
-| `--stream` | Real-time interleaved output with `[host:task]` prefixes |
+| `--stream` | Real-time interleaved output with `[host:task]` prefixes. A reader that stops reading, such as a paused `less`, also holds up the running commands |
 | `--verbose` | Full output shown when each task completes |
 | `--quiet` | Summary only, no per-task output |
 | `--fail-fast` | Stop all tasks on first failure (overrides config) |
