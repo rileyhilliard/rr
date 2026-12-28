@@ -295,6 +295,7 @@ func TestHostWorker_ExecuteTaskWithRequeue_ContextCancellation(t *testing.T) {
 	orchestrator := &Orchestrator{
 		syncedHosts:      make(map[string]bool),
 		unavailableHosts: make(map[string]bool),
+		connect:          hostConnector(nil),
 	}
 
 	worker := &hostWorker{
@@ -327,6 +328,7 @@ func TestHostWorker_ExecuteTaskWithRequeue_ContextTimeout(t *testing.T) {
 	orchestrator := &Orchestrator{
 		syncedHosts:      make(map[string]bool),
 		unavailableHosts: make(map[string]bool),
+		connect:          hostConnector(nil),
 	}
 
 	worker := &hostWorker{
