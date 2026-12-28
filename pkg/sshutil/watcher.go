@@ -1,0 +1,280 @@
+package sshutil
+
+import (
+	stderrors "errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rileyhilliard/rr/internal/logger"
+	"golang.org/x/crypto/ssh"
+)
+
+// sshd leaves a command without a PTY running when its connection goes away,
+// and a dead rr can't stop it. So while commands run, their connection has one
+// more session, with a watcher in it: a small script that's told which shells
+// are running and stops them when its input ends while some still are. It's one
+// per connection rather than per command because sshd's MaxSessions (10 by
+// default) counts it, and parallel dependencies share a connection.
+
+var watchLog = logger.NewEnvLogger("[ssh]")
+
+// watchCommand is the watcher. Each line of its input lists the login shells
+// of the commands running now, and replaces the line before. Once the input
+// ends, it sends the process groups of the shells on the last line, and of
+// everything running under them, SIGTERM and then SIGKILL. A shell that's gone
+// by then finished its command, so what it left in the background stays.
+//
+// The host's login shell parses this, whichever it is, so the scripts are one
+// line each and have no single quote, backslash or exclamation mark.
+var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript), oneLine(watchedGroups))
+
+// watchScript takes watchedGroups as $1. When ps or awk doesn't work, it's
+// left with each shell's own group: sshd makes the shell a group leader.
+const watchScript = `
+exec >/dev/null 2>&1;
+running=;
+while read -r line; do running=$line; since=$(date +%s); done;
+[ "$running" ] || exit 0;
+silent=$(( $(date +%s) - since ));
+groups=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$running" -v silent="$silent" "$1") ||
+	groups=$(for shell in $running; do kill -0 "$shell" && echo "$shell"; done);
+[ "$groups" ] || exit 0;
+for group in $groups; do kill -TERM -$group; done;
+sleep 3;
+for group in $groups; do kill -KILL -$group; done`
+
+// watchedGroups is the awk program that picks the process groups out of ps's
+// list. It skips a shell younger than the last line of input, which listed it:
+// sshd can take hours to notice a dead connection, and by then another process
+// may have the pid. The minute allowed on top is for a host clock that was
+// set forward meanwhile. etime is [[dd-]hh:]mm:ss. It fails when ps listed
+// nothing.
+const watchedGroups = `
+{
+	children[$1] = children[$1] " " $2;
+	group[$2] = $3;
+	n = split($4, t, /[-:]/);
+	age[$2] = ((t[n-3] * 24 + t[n-2]) * 60 + t[n-1]) * 60 + t[n];
+}
+END {
+	shells = count = split(running, queue);
+	for (i = 1; i <= count; i++) {
+		pid = queue[i];
+		if (i <= shells && age[pid] + 60 < silent) continue;
+		if (group[pid] > 1) print group[pid];
+		n = split(children[pid], found);
+		for (j = 1; j <= n; j++) queue[++count] = found[j];
+	}
+	exit (NR == 0);
+}`
+
+func oneLine(script string) string {
+	return strings.Join(strings.Fields(script), " ")
+}
+
+// watchers has the current watcher of each connection that's running a command
+// (*ssh.Client to *watcher).
+var watchers sync.Map
+
+// watcher is rr's end of the watcher on a host. It lasts from a connection's
+// first command until none is left running, and is best effort: without it
+// commands run all the same.
+type watcher struct {
+	previous <-chan struct{} // the ended of the one before it; nil if none
+	ended    chan struct{}   // closed once the host has its session back
+
+	mu     sync.Mutex
+	shells []int
+	stdin  io.WriteCloser // nil until the host has started it
+	closed bool           // takes no more shells
+}
+
+// watchShell puts shell on the list of its connection's watcher, starting one
+// if there's none. It doesn't wait for the host.
+func (c *Client) watchShell(shell int) *watcher {
+	for {
+		next := &watcher{ended: make(chan struct{})}
+		current, found := watchers.LoadOrStore(c.Client, next)
+		if !found {
+			go next.run(c)
+		}
+		w := current.(*watcher)
+		if w.add(shell) {
+			return w
+		}
+		next.previous = w.ended
+		if watchers.CompareAndSwap(c.Client, w, next) {
+			go next.run(c)
+		}
+	}
+}
+
+// run keeps the watcher's session open until the watcher exits or the
+// connection drops. It first waits for the one before it to end, so that a
+// connection never has two.
+func (w *watcher) run(c *Client) {
+	defer w.end(c)
+	if w.previous != nil {
+		<-w.previous
+	}
+	err := w.serve(c)
+	if IsConnectionLost(err) {
+		w.close() // the host is stopping what's on the list
+		return
+	}
+	w.giveUp(c.Host, err)
+}
+
+// end makes room for the connection's next watcher.
+func (w *watcher) end(c *Client) {
+	watchers.CompareAndDelete(c.Client, w)
+	close(w.ended)
+}
+
+// giveUp ends the watcher early, because of reason.
+func (w *watcher) giveUp(host string, reason error) {
+	if left := w.close(); left > 0 {
+		watchLog.Debug("nothing on %s will stop %d running command(s) if rr dies: %v", host, left, reason)
+	}
+}
+
+func (w *watcher) serve(c *Client) error {
+	session, err := c.newSSHSession()
+	if err != nil {
+		return fmt.Errorf("couldn't open a session for the watcher: %w", err)
+	}
+	defer session.Close()
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("couldn't open the watcher's input: %w", err)
+	}
+	if err := session.Start(watchCommand); err != nil {
+		return fmt.Errorf("couldn't start the watcher: %w", err)
+	}
+	w.attach(stdin)
+	if err := session.Wait(); err != nil {
+		return fmt.Errorf("the watcher ended: %w", err)
+	}
+	return nil
+}
+
+// attach sends the list as it is by now to the watcher that just started.
+func (w *watcher) attach(stdin io.WriteCloser) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stdin = stdin
+	w.send()
+}
+
+// add reports false when the watcher takes no more shells.
+func (w *watcher) add(shell int) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return false
+	}
+	w.shells = append(w.shells, shell)
+	w.send()
+	return true
+}
+
+// remove takes a finished command's shell off the list, and ends the watcher
+// with the last one.
+func (w *watcher) remove(shell int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	w.shells = slices.DeleteFunc(w.shells, func(s int) bool { return s == shell })
+	w.closed = len(w.shells) == 0
+	w.send()
+}
+
+// close ends the watcher without stopping what's on its list, and returns how
+// many commands that leaves unwatched.
+func (w *watcher) close() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	left := len(w.shells)
+	w.shells = nil
+	w.closed = true
+	w.send()
+	return left
+}
+
+// send writes the list, and ends the input of a closed watcher. A write only
+// fails when the connection or the watcher is gone, which run reports.
+func (w *watcher) send() {
+	if w.stdin == nil {
+		return
+	}
+	_, _ = fmt.Fprintln(w.stdin, strings.Trim(fmt.Sprint(w.shells), "[]"))
+	if w.closed {
+		_ = w.stdin.Close()
+	}
+}
+
+// openSession opens a session for a command. When the host refuses one more,
+// it takes back the watcher's and tries again: running a command matters more
+// than watching the others. Until it has, it stands in for the connection's
+// watcher, so that a new one can't take the session first.
+func (c *Client) openSession() (*ssh.Session, error) {
+	session, err := c.newSSHSession()
+	var refused *ssh.OpenChannelError
+	if !stderrors.As(err, &refused) {
+		return session, err
+	}
+	standIn := &watcher{closed: true, ended: make(chan struct{})}
+	previous, found := watchers.Swap(c.Client, standIn)
+	defer standIn.end(c)
+	if found {
+		w := previous.(*watcher)
+		w.giveUp(c.Host, fmt.Errorf("the host allows no more sessions: %w", err))
+		select {
+		case <-w.ended:
+		case <-time.After(interruptGrace):
+		}
+	}
+	// sshd frees the session only after it has handled everything it received
+	// along with the close, so wait for an answer before asking again. If this
+	// fails, so does the open.
+	_, _, _ = c.SendRequest("keepalive@openssh.com", true, nil)
+	return c.newSSHSession()
+}
+
+// watchedCommand is one command's place with the watcher.
+type watchedCommand struct {
+	client *Client
+
+	mu      sync.Mutex
+	shell   int
+	watcher *watcher // nil until the command's shell has said its pid
+	over    bool
+}
+
+// started has the command watched from now on. shell is 0 when it's unknown.
+func (w *watchedCommand) started(shell int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.over || shell <= 1 {
+		return
+	}
+	w.shell = shell
+	w.watcher = w.client.watchShell(shell)
+}
+
+// end stops watching the command, whether or not it's still running. A shell
+// that says its pid after this isn't watched.
+func (w *watchedCommand) end() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.over = true
+	if w.watcher != nil {
+		w.watcher.remove(w.shell)
+	}
+}

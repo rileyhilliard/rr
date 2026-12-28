@@ -33,6 +33,7 @@ func startExecServer(t *testing.T) *Client {
 				_ = ssh.Unmarshal(req.Payload, &e)
 				cmd = exec.Command("sh", "-c", e.Command)
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				cmd.Stdin = ch
 				cmd.Stdout = ch
 				cmd.Stderr = ch.Stderr()
 				_ = req.Reply(cmd.Start() == nil, nil)

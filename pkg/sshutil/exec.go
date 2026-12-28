@@ -22,7 +22,7 @@ import (
 // Returns stdout, stderr, exit code, and any error.
 // Exit code is -1 if the command couldn't be executed at all.
 func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
-	session, err := c.newSSHSession()
+	session, err := c.openSession()
 	if err != nil {
 		return nil, nil, -1, errors.WrapWithCode(err, errors.ErrSSH,
 			"Couldn't create an SSH session",
@@ -69,12 +69,17 @@ var interruptGrace = 3 * time.Second
 // running under it are killed after the grace period either way: closing a
 // session without a PTY doesn't stop them. Other commands on the connection
 // are left alone.
+//
+// If this process dies or the connection drops while the command runs, the
+// host stops the command and everything running under it (see watcher.go).
+// That needs a context that can end: a command without one runs to its end.
+//
 // Returns the exit code and any error. A command that ran and exited non-zero
 // is not an error. The exit code is -1 with an error if the command couldn't
 // start, the connection dropped before it finished (IsConnectionLost), or its
 // output couldn't be written.
 func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (exitCode int, err error) {
-	session, err := c.newSSHSession()
+	session, err := c.openSession()
 	if err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrSSH,
 			"Couldn't create an SSH session",
@@ -88,7 +93,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	var reporter *pidReporter
 	remoteCmd := cmd
 	if ctx.Done() != nil {
-		reporter = newPIDReporter(stderr)
+		watched := &watchedCommand{client: c}
+		defer watched.end()
+		reporter = newPIDReporter(stderr, watched.started)
 		session.Stderr = reporter
 		remoteCmd = reporter.wrap(cmd)
 	}
@@ -148,8 +155,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 // pidReporter passes a command's stderr through, except for the line in which
 // the command's own shell says its process ID.
 type pidReporter struct {
-	marker string
-	pid    atomic.Int64 // outside mu, which a Write that blocks holds
+	marker   string
+	reported func(pid int) // called once, when the shell has said its pid
+	pid      atomic.Int64  // outside mu, which a Write that blocks holds
 
 	mu      sync.Mutex
 	out     io.Writer
@@ -157,11 +165,11 @@ type pidReporter struct {
 	seen    bool
 }
 
-func newPIDReporter(out io.Writer) *pidReporter {
+func newPIDReporter(out io.Writer, reported func(pid int)) *pidReporter {
 	if out == nil {
 		out = io.Discard
 	}
-	return &pidReporter{out: out, marker: "rr-shell-" + rand.Text() + ":"}
+	return &pidReporter{out: out, reported: reported, marker: "rr-shell-" + rand.Text() + ":"}
 }
 
 // wrap makes cmd report the process ID of the login shell sshd runs it in. The
@@ -188,6 +196,7 @@ func (r *pidReporter) Write(p []byte) (int, error) {
 	r.seen = true
 	n, _ := strconv.Atoi(string(pid)) // 0 means unknown
 	r.pid.Store(int64(n))
+	r.reported(n)
 	r.pending = slices.Concat(before, rest)
 	return len(p), r.release()
 }
