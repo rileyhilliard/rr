@@ -19,46 +19,107 @@ import (
 	"github.com/rileyhilliard/rr/internal/parallel"
 )
 
-// A parallel --local run that finds the local host locked says so while it
-// waits: one lock/waiting event naming the holder, the same event a single
-// run emits.
-func TestRunParallelTask_LockWaitReportsHolder(t *testing.T) {
-	withStructuredOutput(t)
+// A parallel or repeated --local run that finds the local host locked says so
+// while it waits: one lock/waiting event naming the holder, the same event a
+// single run emits. When the wait times out it warns that the host dropped
+// out, and every subtask fails with LOCK_HELD.
+func TestParallelRuns_LockWaitReportsHolder(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func() (int, error)
+	}{
+		{name: "parallel task", run: func() (int, error) {
+			return RunParallelTask(ParallelTaskOptions{TaskName: "pair", Local: true, NoLogs: true})
+		}},
+		{name: "rr run --repeat", run: func() (int, error) { return runRepeated("true", 2, "", "", true) }},
+		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("one", 2, "", "", true) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			projectDir, lockCfg := writeMachineLockConfigs(t, "[box]")
+			t.Chdir(projectDir)
+			defer lock.SetRetryIntervalForTesting(20 * time.Millisecond)()
+			holdMachineLock(t, lockCfg)
+
+			var code int
+			var err error
+			stdout, events := runCaptured(t, func() { code, err = tt.run() })
+			require.NoError(t, err, events)
+			assert.Equal(t, 1, code, events)
+			assert.Empty(t, stdout, "structured mode prints no plain text")
+
+			waiting := phaseEvents(t, events, "lock", "waiting")
+			require.Len(t, waiting, 1, "one wait on one host, however many subtasks: %s", events)
+			ev := waiting[0]
+			assert.Equal(t, "dev", ev.Host)
+			assert.Equal(t, 0.3, ev.Details["wait_timeout_s"])
+			assert.Contains(t, ev.Details["message"], "rr test (other run)")
+			holders, ok := ev.Details["holders"].([]interface{})
+			require.True(t, ok, "holders is a list: %v", ev.Details)
+			require.Len(t, holders, 1)
+			holder := holders[0].(map[string]interface{})
+			assert.Equal(t, "dev", holder["host"])
+			assert.Equal(t, "rr test (other run)", holder["command"])
+			assert.Equal(t, true, holder["same_machine"])
+
+			warned := phaseEvents(t, events, "lock", "warn")
+			require.Len(t, warned, 1, events)
+			assert.Equal(t, "dev", warned[0].Host)
+			assert.Contains(t, warned[0].Details["message"], "dev takes no subtasks in this run: Lock timeout after 300ms")
+
+			failures, ok := resultEvent(t, parseEvents(t, events)).Details["failures"].([]interface{})
+			require.True(t, ok, events)
+			require.Len(t, failures, 2)
+			for _, f := range failures {
+				failure := f.(map[string]interface{})
+				assert.Equal(t, "dev", failure["host"])
+				assert.Equal(t, "LOCK_HELD", failure["error"].(map[string]interface{})["code"])
+			}
+		})
+	}
+}
+
+// With --pretty the wait, the drop-out and each failed subtask are lines in
+// the run's own output, so the live display can't overwrite them.
+func TestRunParallelTask_PrettyLockTimeout(t *testing.T) {
+	withPrettyOutput(t)
 	projectDir, lockCfg := writeMachineLockConfigs(t, "[box]")
 	t.Chdir(projectDir)
 	defer lock.SetRetryIntervalForTesting(20 * time.Millisecond)()
 	holdMachineLock(t, lockCfg)
 
-	var code int
-	var err error
-	var events string
-	captureStdout(t, func() {
-		events = captureStderr(t, func() {
-			code, err = RunParallelTask(ParallelTaskOptions{TaskName: "pair", Local: true, NoLogs: true})
-		})
+	stdout, stderr := runCaptured(t, func() {
+		_, _ = RunParallelTask(ParallelTaskOptions{TaskName: "pair", Local: true, NoLogs: true, Verbose: true})
 	})
-	require.NoError(t, err, events)
-	assert.Equal(t, 1, code, events)
-
-	waiting := phaseEvents(t, events, "lock", "waiting")
-	require.Len(t, waiting, 1, "one wait on one host, however many subtasks: %s", events)
-	ev := waiting[0]
-	assert.Equal(t, "dev", ev.Host)
-	assert.Equal(t, 0.3, ev.Details["wait_timeout_s"])
-	assert.Contains(t, ev.Details["message"], "rr test (other run)")
-	holders, ok := ev.Details["holders"].([]interface{})
-	require.True(t, ok, "holders is a list: %v", ev.Details)
-	require.Len(t, holders, 1)
-	holder := holders[0].(map[string]interface{})
-	assert.Equal(t, "dev", holder["host"])
-	assert.Equal(t, "rr test (other run)", holder["command"])
-	assert.Equal(t, true, holder["same_machine"])
+	progress, _, found := strings.Cut(stdout, "Parallel Execution Summary")
+	require.True(t, found, stdout)
+	assert.Contains(t, progress, "dev is locked, waiting: 'rr test (other run)'")
+	assert.Contains(t, progress, "dev takes no subtasks in this run: Lock timeout after 300ms")
+	assert.Contains(t, progress, "one on dev")
+	assert.Contains(t, progress, "two on dev")
+	assert.NotContains(t, stderr, "takes no subtasks")
 }
 
-// Ctrl+C while a parallel --local run waits for the local host's lock stops
+// Ctrl+C while a parallel or repeated --local run waits for the local host's lock stops
 // the run with INTERRUPTED and exit 130, like a single run, not exit 1 with
 // failed subtasks an agent would retry. No subtask runs.
-func TestRunParallelTask_InterruptedLockWaitExits130(t *testing.T) {
+func TestParallelRuns_InterruptedLockWaitExits130(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "parallel task", args: []string{"pair", "--local", "--no-logs"}},
+		{name: "rr run --repeat", args: []string{"run", "--local", "--repeat", "2", "touch ran"}},
+		{name: "rr <task> --repeat", args: []string{"one", "--local", "--repeat", "2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { testInterruptedLockWait(t, tt.args) })
+	}
+}
+
+func testInterruptedLockWait(t *testing.T, args []string) {
+	t.Helper()
 	projectDir, lockDir := writeLocalHostConfigs(t)
 	lockBase := filepath.Dir(lockDir)
 	marker := filepath.Join(projectDir, "ran")
@@ -79,7 +140,7 @@ tasks:
 	lockCfg := config.LockConfig{Enabled: true, Timeout: queueLockTimeout, Stale: 10 * time.Minute, Dir: lockBase}
 	holdLocalHostLock(t, lockCfg)
 
-	p := startRR(t, projectDir, "pair", "--local", "--no-logs")
+	p := startRR(t, projectDir, args...)
 	require.Eventually(t, func() bool {
 		return strings.Contains(p.stderr.String(), `"phase":"lock","status":"waiting"`)
 	}, 10*time.Second, 20*time.Millisecond, "the run waits for the held lock")
@@ -103,8 +164,7 @@ tasks:
 	assert.True(t, os.IsNotExist(statErr), "no subtask ran")
 }
 
-// A stopped parallel run is INTERRUPTED only when every subtask was still
-// waiting for a lock. If any subtask ran or failed another way, the run's
+// A stopped parallel run is INTERRUPTED only when no subtask had started. If any subtask ran or failed another way, the run's
 // result is reported as usual, since "nothing ran" would be false.
 func TestInterruptedBeforeRunning(t *testing.T) {
 	waited := parallel.TaskResult{TaskName: "one", ExitCode: 1, Error: lock.InterruptedError("dev", context.Canceled)}

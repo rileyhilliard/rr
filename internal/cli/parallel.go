@@ -105,21 +105,13 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 0, nil
 	}
 
-	// Structured mode prints no human progress: stdout carries only the
-	// subtasks' output, and progress goes out as events on stderr. An explicit
-	// stream or verbose mode still prints task output.
-	outputMode := determineOutputMode(opts, task)
-	if !PrettyMode() && (outputMode == parallel.OutputProgress || outputMode == parallel.OutputQuiet) {
-		outputMode = parallel.OutputNone
-	}
-
 	// Build parallel config. Workers sync through the same callbacks as a
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{}
 	parallelCfg := parallel.Config{
 		MaxParallel: task.MaxParallel,
 		FailFast:    task.FailFast,
-		OutputMode:  outputMode,
+		OutputMode:  determineOutputMode(opts, task),
 		SaveLogs:    !opts.NoLogs,
 		Setup:       task.Setup,
 		SyncOptions: syncNotices.optionsFor,
@@ -170,11 +162,27 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	// Create orchestrator with host priority order preserved
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
-	// Create context with signal handling for graceful cancellation
+	result, stopped, err := executeParallel(orchestrator, syncNotices, logWriter, opts.TaskName)
+	if err != nil {
+		return errorExitCode(err), err
+	}
+
+	// Pull every subtask's files, pass or fail: a failed shard's junit and
+	// coverage files are what you need to debug it. Skipped on Ctrl+C.
+	if !stopped {
+		pullSubtaskFiles(tasks, result, hosts, resolved.ProjectRoot, rrsync.Pull)
+	}
+
+	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
+}
+
+// executeParallel runs the orchestrator until it finishes or Ctrl+C or SIGTERM
+// stops it, which stopped reports. When it was stopped before any subtask
+// started, it saves the logs and returns the INTERRUPTED error.
+func executeParallel(orchestrator *parallel.Orchestrator, syncNotices *parallelSyncNotices, logWriter *logs.LogWriter, taskName string) (result *parallel.Result, stopped bool, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Handle SIGINT/SIGTERM to cancel running tasks
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
@@ -182,38 +190,37 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		cancel()
 	}()
 
-	// Execute
-	result, err := orchestrator.Run(ctx)
+	result, err = orchestrator.Run(ctx)
 	syncNotices.flush()
 	if err != nil {
-		return 1, err
+		return nil, false, err
 	}
+	stopped = ctx.Err() != nil
 	if stopErr := interruptedBeforeRunning(ctx, result); stopErr != nil {
 		if logWriter != nil {
-			writeTaskLogs(logWriter, result, opts.TaskName)
+			writeTaskLogs(logWriter, result, taskName)
 		}
-		return 130, stopErr
+		return result, stopped, stopErr
 	}
-
-	// Pull every subtask's files, pass or fail: a failed shard's junit and
-	// coverage files are what you need to debug it. Skipped on Ctrl+C.
-	if ctx.Err() == nil {
-		pullSubtaskFiles(tasks, result, hosts, resolved.ProjectRoot, rrsync.Pull)
-	}
-
-	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
+	return result, stopped, nil
 }
 
-// setParallelEventHooks makes workers report re-queues, lock waits and lock
-// warnings the way a single run does. Re-queues and lock waits are events
-// in structured mode only: pretty mode prints a warning line above the live
-// display. lockTimeout is how long a worker waits for a host's lock.
+// setParallelEventHooks makes structured mode report re-queues, lock waits and
+// lock warnings as events, the way a single run does, and turns off human
+// progress: stdout then carries only the subtasks' output. An explicit stream
+// or verbose mode still prints task output. Pretty mode needs no hooks, since
+// the output manager prints these as warning lines above its live display.
+// lockTimeout is how long a worker waits for a host's lock.
 func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
-	if !PrettyMode() {
-		cfg.OnRequeue = requeuedEvent
-		cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
-			lockWaitingEvent(hostName, holder, lockTimeout)
-		}
+	if PrettyMode() {
+		return
+	}
+	if cfg.OutputMode == parallel.OutputProgress || cfg.OutputMode == parallel.OutputQuiet {
+		cfg.OutputMode = parallel.OutputNone
+	}
+	cfg.OnRequeue = requeuedEvent
+	cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
+		lockWaitingEvent(hostName, holder, lockTimeout)
 	}
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
 }

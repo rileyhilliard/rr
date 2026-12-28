@@ -1,14 +1,11 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -673,6 +670,7 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,
 	}
+	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 
 	// Set up log writer
 	var logWriter *logs.LogWriter
@@ -697,22 +695,9 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	// Create orchestrator
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
-	// Create context with signal handling
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		cancel()
-	}()
-
-	// Execute
-	result, err := orchestrator.Run(ctx)
-	syncNotices.flush()
+	result, _, err := executeParallel(orchestrator, syncNotices, logWriter, "repeat")
 	if err != nil {
-		return 1, err
+		return errorExitCode(err), err
 	}
 
 	return renderParallelResult(result, logWriter, "repeat", target.reason), nil

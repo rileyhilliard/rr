@@ -218,10 +218,8 @@ func (w *hostWorker) acquireLock(ctx context.Context) error {
 	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
 	lockOpts := []lock.AcquireOption{
 		lock.WithContext(ctx),
-		lock.WithWaitFunc(func(holder *lock.LockInfo) { w.reportLockWait(holder) }),
-	}
-	if onWarn := w.orchestrator.config.OnLockWarn; onWarn != nil {
-		lockOpts = append(lockOpts, lock.WithWarnFunc(func(msg string) { onWarn(w.hostName, msg) }))
+		lock.WithWaitFunc(w.reportLockWait),
+		lock.WithWarnFunc(w.reportLockWarning),
 	}
 	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", lockOpts...)
 	if err != nil {
@@ -245,6 +243,16 @@ func (w *hostWorker) reportLockWait(holder *lock.LockInfo) {
 	}
 	if onWait := w.orchestrator.config.OnLockWait; onWait != nil {
 		onWait(w.hostName, holder)
+	}
+}
+
+// reportLockWarning passes on a warning about the host's lock.
+func (w *hostWorker) reportLockWarning(msg string) {
+	if w.orchestrator.outputMgr != nil {
+		w.orchestrator.outputMgr.Warn(msg)
+	}
+	if onWarn := w.orchestrator.config.OnLockWarn; onWarn != nil {
+		onWarn(w.hostName, msg)
 	}
 }
 
@@ -298,10 +306,9 @@ func (w *hostWorker) recordLocalJobs(hostLock *lock.Lock) {
 	if !ok {
 		return
 	}
-	onWarn := w.orchestrator.config.OnLockWarn
 	client.SetOnStart(func(pgid int) {
-		if err := hostLock.SetJobPGID(pgid); err != nil && onWarn != nil {
-			onWarn(w.hostName, fmt.Sprintf("Warning: couldn't record the task in the lock on %s (%v); if rr is killed, another run may start before the task stops", w.hostName, err))
+		if err := hostLock.SetJobPGID(pgid); err != nil {
+			w.reportLockWarning(fmt.Sprintf("Warning: couldn't record the task in the lock on %s (%v); if rr is killed, another run may start before the task stops", w.hostName, err))
 		}
 	})
 }

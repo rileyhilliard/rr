@@ -3,6 +3,7 @@ package parallel
 import (
 	"context"
 	stderrors "errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,7 +25,13 @@ import (
 // machine that share one lock.dir setting still have separate locks.
 type rootedClient struct {
 	*host.LocalClient
-	root string
+	root   string
+	onExit func() // called when a subtask's command has ended
+}
+
+func (c *rootedClient) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (int, error) {
+	defer c.onExit()
+	return c.LocalClient.ExecStreamContext(ctx, cmd, stdout, stderr)
 }
 
 func (c *rootedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
@@ -41,6 +48,7 @@ type lockFleet struct {
 	lockCfg config.LockConfig
 
 	mu       sync.Mutex
+	finished int      // subtask commands that have ended
 	waits    []string // hosts reported as waiting for a lock
 	warnings map[string]string
 	requeues map[string]string // host -> subtask it handed on
@@ -77,7 +85,11 @@ func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error
 		return nil, errors.New(errors.ErrSSH, "Couldn't connect to '"+name+"'", "Check the host.")
 	}
 	conn := host.NewLocalHostConnection(name, h)
-	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name]}
+	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], onExit: func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.finished++
+	}}
 	return conn, nil
 }
 
@@ -103,6 +115,25 @@ func (f *lockFleet) waiting(name string) func() bool {
 		}
 		return false
 	}
+}
+
+func (f *lockFleet) ended(n int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.finished >= n
+}
+
+// when calls do once cond holds, giving up at the end of the test.
+func (f *lockFleet) when(cond func() bool, do func()) {
+	go func() {
+		for f.t.Context().Err() == nil {
+			if cond() {
+				do()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
 }
 
 // run executes tasks over the hosts in order and fails the test if the run
@@ -180,9 +211,12 @@ func TestLockedHost_OtherHostsFinishWithoutIt(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	f.hold("a")
 
-	// The subtasks outlast a's first try for its lock, so a really waits.
+	// b's subtasks can't finish until a is waiting for its lock.
+	marker := filepath.Join(t.TempDir(), "a-waits")
+	f.when(f.waiting("a"), func() { _ = os.WriteFile(marker, nil, 0o600) })
+	untilAWaits := "while [ ! -e '" + marker + "' ]; do sleep 0.02; done"
 	result := f.run(context.Background(), Config{}, []string{"a", "b"},
-		TaskInfo{Name: "one", Command: "sleep 0.3"}, TaskInfo{Name: "two", Command: "sleep 0.3"}, TaskInfo{Name: "three", Command: "true"})
+		TaskInfo{Name: "one", Command: untilAWaits}, TaskInfo{Name: "two", Command: untilAWaits}, TaskInfo{Name: "three", Command: "true"})
 
 	assert.Equal(t, []string{"one@b", "three@b", "two@b"}, ranOn(result))
 	assert.Equal(t, []string{"b"}, result.HostsUsed)
@@ -193,12 +227,7 @@ func TestLockedHost_OtherHostsFinishWithoutIt(t *testing.T) {
 func TestLockedHost_JoinsWhenItsLockFrees(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	held := f.hold("a")
-	go func() {
-		for !f.waiting("a")() {
-			time.Sleep(5 * time.Millisecond)
-		}
-		_ = held.Release()
-	}()
+	f.when(f.waiting("a"), func() { _ = held.Release() })
 
 	// The subtask b takes first ends only once a has run the other one, so
 	// the run can't end unless a joins.
@@ -215,19 +244,10 @@ func TestLockedHost_JoinsWhenItsLockFrees(t *testing.T) {
 func TestLockedHost_PinnedSubtaskWaitsForIt(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	held := f.hold("a")
-	done := filepath.Join(t.TempDir(), "b-done")
-	go func() {
-		for {
-			if _, err := os.Stat(done); err == nil && f.waiting("a")() {
-				_ = held.Release()
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
+	f.when(func() bool { return f.ended(1) && f.waiting("a")() }, func() { _ = held.Release() })
 
 	result := f.run(context.Background(), Config{}, []string{"a", "b"},
-		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "touch '" + done + "'"})
+		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "true"})
 
 	assert.Equal(t, []string{"any@b", "pinned@a"}, ranOn(result))
 }
@@ -308,12 +328,7 @@ func TestLockedHost_CancelReportsUnstartedSubtasks(t *testing.T) {
 		f.hold("b")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go func() {
-			for !f.waiting("a")() || !f.waiting("b")() {
-				time.Sleep(5 * time.Millisecond)
-			}
-			cancel()
-		}()
+		f.when(func() bool { return f.waiting("a")() && f.waiting("b")() }, cancel)
 		result := f.run(ctx, Config{}, []string{"a", "b"},
 			TaskInfo{Name: "one", Command: "true"}, TaskInfo{Name: "two", Command: "true"}, TaskInfo{Name: "three", Command: "true"})
 		require.Len(t, result.TaskResults, 3)
@@ -329,25 +344,35 @@ func TestLockedHost_CancelReportsUnstartedSubtasks(t *testing.T) {
 	t.Run("pinned subtask still waiting after the rest passed", func(t *testing.T) {
 		f := newLockFleet(t, time.Hour, "a", "b")
 		f.hold("a")
-		done := filepath.Join(t.TempDir(), "b-done")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go func() {
-			for {
-				if _, err := os.Stat(done); err == nil && f.waiting("a")() {
-					// b's command has ended once its result is in; give up the
-					// lock wait only then.
-					time.Sleep(200 * time.Millisecond)
-					cancel()
-					return
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-		}()
+		f.when(func() bool { return f.ended(1) && f.waiting("a")() }, cancel)
 		result := f.run(ctx, Config{}, []string{"a", "b"},
-			TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "touch '" + done + "'"})
+			TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "true"})
 		assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
 		assert.True(t, errors.IsCode(resultFor(t, result, "pinned").Error, errors.ErrInterrupted))
+	})
+
+	t.Run("fail_fast doesn't hide them", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a")
+		started := filepath.Join(t.TempDir(), "started")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.when(func() bool { _, err := os.Stat(started); return err == nil }, cancel)
+		result := f.run(ctx, Config{FailFast: true}, []string{"a"},
+			TaskInfo{Name: "one", Command: "touch '" + started + "'; sleep 30"}, TaskInfo{Name: "two", Command: "true"})
+		assert.Equal(t, []string{"one@a!", "two@none!"}, ranOn(result))
+		assert.True(t, errors.IsCode(resultFor(t, result, "two").Error, errors.ErrInterrupted))
+	})
+
+	t.Run("bare local run", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		result, err := NewOrchestrator([]TaskInfo{{Name: "one", Command: "true"}, {Name: "two", Index: 1, Command: "true"}},
+			nil, nil, nil, Config{OutputMode: OutputNone}).Run(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"one@none!", "two@none!"}, ranOn(result))
+		assert.True(t, errors.IsCode(result.TaskResults[0].Error, errors.ErrInterrupted))
 	})
 }
 
@@ -360,6 +385,23 @@ func TestUnreachableHost_ReportedWithoutHoldingSubtasks(t *testing.T) {
 		assert.Equal(t, []string{"one@b", "three@b", "two@b"}, ranOn(result))
 		require.Contains(t, f.requeues, "a")
 		assert.NotEmpty(t, f.requeues["a"])
+	})
+
+	t.Run("doesn't name a subtask pinned elsewhere", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a", "b")
+		f.down["a"] = true
+		f.hold("b")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.when(func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			_, reported := f.requeues["a"]
+			return reported
+		}, cancel)
+		f.run(ctx, Config{}, []string{"a", "b"},
+			TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"b"}}, TaskInfo{Name: "pinned-too", Command: "true", AllowedHosts: []string{"b"}})
+		assert.Equal(t, map[string]string{"a": ""}, f.requeues)
 	})
 
 	t.Run("still reported when nothing is queued", func(t *testing.T) {
