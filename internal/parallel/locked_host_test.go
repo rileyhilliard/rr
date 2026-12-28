@@ -27,7 +27,15 @@ import (
 type rootedClient struct {
 	*host.LocalClient
 	root   string
-	onExit func() // called when a subtask's command has ended
+	onExit func()      // called when a subtask's command has ended
+	dead   func() bool // whether the connection has died, nil for never
+}
+
+func (c *rootedClient) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
+	if c.dead != nil && c.dead() {
+		return false, nil, io.EOF
+	}
+	return c.LocalClient.SendRequest(name, wantReply, payload)
 }
 
 func (c *rootedClient) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (int, error) {
@@ -45,7 +53,9 @@ type lockFleet struct {
 	roots   map[string]string
 	hosts   map[string]config.Host
 	down    map[string]bool
-	dialing map[string]func() // runs before the host's dial answers
+	dialing map[string]func()      // runs before the host's dial answers
+	dead    map[string]func() bool // whether the host's connection has died
+	noSync  map[string]bool        // hosts rsync can't reach
 	lockCfg config.LockConfig
 
 	mu       sync.Mutex
@@ -53,6 +63,7 @@ type lockFleet struct {
 	waits    []string // hosts reported as waiting for a lock
 	warnings map[string]string
 	requeues map[string]string // host -> subtask it handed on
+	causes   map[string]error  // host -> why
 }
 
 func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFleet {
@@ -67,9 +78,12 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 		hosts:    map[string]config.Host{},
 		down:     map[string]bool{},
 		dialing:  map[string]func(){},
+		dead:     map[string]func() bool{},
+		noSync:   map[string]bool{},
 		lockCfg:  config.LockConfig{Enabled: true, Timeout: timeout, Stale: 10 * time.Minute, Dir: "$LOCK_ROOT/locks"},
 		warnings: map[string]string{},
 		requeues: map[string]string{},
+		causes:   map[string]error{},
 	}
 	for _, name := range names {
 		f.roots[name] = t.TempDir()
@@ -86,7 +100,11 @@ func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error
 		return nil, errors.New(errors.ErrSSH, "Couldn't connect to '"+name+"'", "Check the host.")
 	}
 	conn := host.NewLocalHostConnection(name, h)
-	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], onExit: func() {
+	if f.noSync[name] {
+		conn.Host.Local = false // so it's synced to over SSH
+		conn.Alias = "rr-test-no-such-host.invalid"
+	}
+	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], dead: f.dead[name], onExit: func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.finished++
@@ -155,10 +173,11 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		defer f.mu.Unlock()
 		f.warnings[name] = msg
 	}
-	cfg.OnRequeue = func(task, name string, _ error) {
+	cfg.OnRequeue = func(task, name string, cause error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.requeues[name] = task
+		f.causes[name] = cause
 	}
 	orch := NewOrchestrator(tasks, f.hosts, order, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, cfg)
 	orch.connect = f.connect
@@ -288,12 +307,12 @@ func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {
 		}
 	})
 
-	t.Run("max_parallel leaves the locked host as the only worker", func(t *testing.T) {
+	t.Run("max_parallel starts on the locked host, and a spare takes over", func(t *testing.T) {
 		f := newLockFleet(t, 100*time.Millisecond, "a", "b")
 		f.hold("a")
 		result := f.run(context.Background(), Config{MaxParallel: 1}, []string{"a", "b"},
 			TaskInfo{Name: "one", Command: "true"}, TaskInfo{Name: "two", Command: "true"})
-		assert.Equal(t, []string{"one@a!", "two@a!"}, ranOn(result))
+		assert.Equal(t, []string{"one@b", "two@b"}, ranOn(result))
 	})
 
 	t.Run("subtask pinned to the locked host", func(t *testing.T) {

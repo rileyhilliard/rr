@@ -3,6 +3,7 @@ package cli
 import (
 	"testing"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,4 +27,22 @@ func TestCheckSubtaskHosts(t *testing.T) {
 		assert.Contains(t, err.Error(), "test-e2e")
 		assert.Contains(t, err.Error(), "m4-mini")
 	})
+}
+
+// The preview lists hosts in the order the run prefers them, every time.
+func TestDryRunPlan_ListsHostsInOrder(t *testing.T) {
+	order := []string{"zeta", "alpha", "mid", "beta", "omega", "gamma"}
+	hosts := make(map[string]config.Host)
+	want := "Available hosts:\n"
+	for _, name := range order {
+		hosts[name] = config.Host{}
+		want += "  - " + name + "\n"
+	}
+	tasks := []parallel.TaskInfo{{Name: "unit", Command: "make unit"}}
+
+	out := captureStdout(t, func() {
+		renderDryRunPlan("all", []string{"unit"}, []string{"unit"}, tasks, order, hosts, "", nil)
+	})
+
+	assert.Contains(t, out, want)
 }

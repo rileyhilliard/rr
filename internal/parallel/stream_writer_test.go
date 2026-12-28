@@ -53,14 +53,19 @@ func streamWorkers(t *testing.T) []streamWorker {
 	}
 	return []streamWorker{
 		{name: "local worker", host: "local", run: func(o *Orchestrator, ctx context.Context, task TaskInfo) TaskResult {
-			return (&localWorker{orchestrator: o}).executeTask(ctx, task)
+			result := (&localWorker{orchestrator: o}).executeTask(ctx, task)
+			o.record(result)
+			return result
 		}},
 		{name: "host worker", host: "dev", run: func(o *Orchestrator, ctx context.Context, task TaskInfo) TaskResult {
 			h := config.Host{Local: true, Dir: t.TempDir()}
-			o.markHostSynced("dev") // nothing to sync, so no lock either
-			w := &hostWorker{orchestrator: o, hostName: "dev", host: h, conn: host.NewLocalHostConnection("dev", h)}
-			result, _ := w.executeTaskWithRequeue(ctx, task)
-			return result
+			o.schedule = newSchedule([]TaskInfo{task}, []string{"dev"}, 0)
+			w := &hostWorker{
+				orchestrator: o, hostName: "dev", host: h, conn: host.NewLocalHostConnection("dev", h),
+				synced: true, // there's nothing to sync
+			}
+			w.runTask(ctx, o.schedule.take("dev"))
+			return o.results[0]
 		}},
 	}
 }
@@ -70,6 +75,7 @@ func streamWorkers(t *testing.T) []streamWorker {
 func newStreamOrchestrator() (*Orchestrator, *screen) {
 	out := &screen{}
 	o := NewOrchestrator(nil, nil, nil, &config.ResolvedConfig{Project: &config.Config{}}, Config{})
+	o.callerCtx = context.Background()
 	o.outputMgr = NewOutputManager(OutputStream, false)
 	o.outputMgr.SetWriter(out)
 	return o, out

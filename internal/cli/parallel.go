@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -14,7 +13,6 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/exec"
-	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/internal/output/formatters"
 	"github.com/rileyhilliard/rr/internal/parallel"
@@ -76,7 +74,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 	// If dry run, just show the plan
 	if opts.DryRun {
-		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hosts, task.Setup, resolved.Project.Tasks)
+		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hostOrder, hosts, task.Setup, resolved.Project.Tasks)
 		return 0, nil
 	}
 
@@ -96,6 +94,10 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		parallelCfg.ProbeTimeout = opts.ProbeTimeout
 	}
 	parallelCfg.CheckTask = checkTaskTools(resolved)
+	// Pull every subtask's files, pass or fail: a failed shard's junit and
+	// coverage files are what you need to debug it. Skipped on Ctrl+C.
+	puller := &subtaskPuller{hosts: hosts, localDir: resolved.ProjectRoot, pull: rrsync.Pull, notices: syncNotices}
+	parallelCfg.AfterTask = puller.pullFiles
 
 	// Apply CLI overrides
 	if opts.FailFast {
@@ -138,6 +140,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		emitLocalConnect(target)
 	}
 
+	recordDurations := estimateDurations(tasks, opts.Args)
+
 	// Create orchestrator with host priority order preserved
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
@@ -145,6 +149,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	if err != nil {
 		return errorExitCode(err), err
 	}
+	recordDurations(result.TaskResults)
 
 	if sharded && !stopped && noHostReached(result) {
 		if logWriter != nil {
@@ -153,13 +158,31 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return singleRunInstead(opts)
 	}
 
-	// Pull every subtask's files, pass or fail: a failed shard's junit and
-	// coverage files are what you need to debug it. Skipped on Ctrl+C.
-	if !stopped {
-		pullSubtaskFiles(tasks, result, hosts, resolved.ProjectRoot, rrsync.Pull)
+	// Every subtask passed but the files aren't all here, so this is neither a
+	// success nor a failed subtask. A single run ends the same way.
+	if puller.interrupted.Load() && result.Success() {
+		if logWriter != nil {
+			writeTaskLogs(logWriter, result, opts.TaskName)
+		}
+		return 130, nil
 	}
 
 	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
+}
+
+// estimateDurations sets how long each subtask should take, from the project's
+// earlier runs, so the long ones start first. The func it returns records how
+// long they took this time. A run with forwarded args does neither: it's
+// usually a filtered one, and says nothing about the whole subtask.
+func estimateDurations(tasks []parallel.TaskInfo, forwardedArgs []string) (record func([]parallel.TaskResult)) {
+	if len(forwardedArgs) > 0 {
+		return func([]parallel.TaskResult) {}
+	}
+	history := parallel.LoadHistory(config.ProjectBaseName())
+	for i := range tasks {
+		tasks[i].Estimate = history.Estimate(tasks[i].Name)
+	}
+	return history.Record
 }
 
 // executeParallel runs the orchestrator until it finishes or Ctrl+C or SIGTERM
@@ -314,6 +337,7 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 			"total":  result.Passed + result.Failed,
 			"passed": result.Passed,
 			"failed": result.Failed,
+			"hosts":  subtasksPerHost(result),
 		}
 		if logDir != "" {
 			details["log_dir"] = logDir
@@ -343,6 +367,18 @@ func renderParallelResult(result *parallel.Result, logWriter *logs.LogWriter, ta
 		return 1
 	}
 	return 0
+}
+
+// subtasksPerHost counts the subtasks that ran on each host, so a caller can
+// see whether the run spread out. Ones that never started aren't counted.
+func subtasksPerHost(result *parallel.Result) map[string]int {
+	counts := make(map[string]int)
+	for i := range result.TaskResults {
+		if result.TaskResults[i].Ran {
+			counts[result.TaskResults[i].Host]++
+		}
+	}
+	return counts
 }
 
 const maxOutputTailLines = 20
@@ -528,17 +564,10 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 	return tasks, nil
 }
 
-// requeuedEvent reports a subtask moved off a host that became unavailable;
-// the host is dropped for the rest of the run. The reason is connection_lost
-// when the host's connection died mid-run, connect_failed when the host was
-// never reached. taskName is empty when that host left no subtask to move.
+// requeuedEvent reports a subtask that has to go to another host, and why (see
+// requeueReason). taskName is empty when that host left no subtask to move.
 func requeuedEvent(taskName, hostName string, cause error) {
-	reason := "connect_failed"
-	if sshutil.IsConnectionLost(cause) {
-		reason = "connection_lost"
-	} else if errors.IsCode(cause, errors.ErrDependency) {
-		reason = "missing_requirements"
-	}
+	reason := requeueReason(cause)
 	details := map[string]interface{}{"reason": reason}
 	if taskName != "" {
 		details["task"] = taskName
@@ -555,11 +584,32 @@ func requeuedEvent(taskName, hostName string, cause error) {
 	})
 }
 
+// requeueReason names why a subtask left a host. missing_requirements is about
+// that one subtask; with any other reason the host is out of the run. It's
+// connection_lost when the host's connection died mid-run, sync_failed when
+// the project couldn't be synced to it, lock_lost when another run took its
+// lock over, and connect_failed when it was never reached.
+func requeueReason(cause error) string {
+	switch {
+	case sshutil.IsConnectionLost(cause):
+		return "connection_lost"
+	case errors.IsCode(cause, errors.ErrDependency):
+		return "missing_requirements"
+	case errors.IsCode(cause, errors.ErrSync):
+		return "sync_failed"
+	case errors.IsCode(cause, errors.ErrLock):
+		return "lock_lost"
+	default:
+		return "connect_failed"
+	}
+}
+
 // parallelSyncNotices hands parallel workers the same sync callbacks a single
 // run uses. Workers sync concurrently, so callbacks are serialized. Structured
-// mode emits the sync phase events right away, with the host set since each
-// host syncs once for all its subtasks. Pretty mode holds the lines until
-// flush, because printing under the live progress display garbles it.
+// mode emits the sync phase events right away, with the host set since a sync
+// is for all the host's subtasks. Pretty mode holds the lines, and those of
+// pulls (see subtaskPuller), until flush, because printing under the live
+// progress display garbles it.
 type parallelSyncNotices struct {
 	idleAfter time.Duration // SyncOptions.PruneIdleAfter for every host
 
@@ -611,74 +661,6 @@ func (n *parallelSyncNotices) flush() {
 	for _, fn := range pending {
 		fn()
 	}
-}
-
-// pullSubtaskFiles runs each subtask's `pull:` after the whole parallel run
-// has finished, whatever the subtask's exit code. Pulls run one at a time in
-// subtask order, from the host the subtask ran on, through the alias that
-// reached it. Each subtask's files land in <dest>/<stem>/, where <stem> is
-// its log file's name without .log (see subtaskPullDir), so shards with the
-// same output paths don't overwrite each other locally. A subtask that ran in
-// place (on a local host, or bare with --local and no local host) is copied
-// from the dir it ran in: the local host's dir, or localDir for a bare run.
-// Subtasks that ran nowhere (no host available, cancelled before
-// connecting) are skipped.
-// A failed pull is reported but doesn't change the run's exit code, same as
-// single tasks.
-func pullSubtaskFiles(tasks []parallel.TaskInfo, result *parallel.Result, hosts map[string]config.Host, localDir string, pull pullFunc) {
-	ranOn := make(map[int]*parallel.TaskResult, len(result.TaskResults))
-	for i := range result.TaskResults {
-		ranOn[result.TaskResults[i].TaskIndex] = &result.TaskResults[i]
-	}
-
-	for i := range tasks {
-		t := &tasks[i]
-		tr, ok := ranOn[t.Index]
-		if !ok || len(t.Pull) == 0 {
-			continue
-		}
-		opts := rrsync.PullOptions{Patterns: subtaskPullItems(t.Pull, subtaskPullDir(*t))}
-		hostCfg, known := hosts[tr.Host]
-		if !known {
-			if tr.Host == host.LocalAlias { // bare local run (no local host)
-				pullAndReport(context.Background(), host.LocalRunConnection("", config.Host{}, ""), opts, inPlacePull(localDir), t.Name)
-			}
-			continue // otherwise "none": the subtask never ran
-		}
-		if tr.Alias == "" {
-			continue // never connected (e.g. cancelled by fail-fast): nothing ran there
-		}
-		conn := &host.Connection{Name: tr.Host, Alias: tr.Alias, Host: hostCfg}
-		if hostCfg.Local {
-			pullAndReport(context.Background(), conn, opts, inPlacePull(hostCfg.Dir), t.Name)
-			continue
-		}
-		pullAndReport(context.Background(), conn, opts, pull, t.Name)
-	}
-}
-
-// subtaskPullDir names the directory a subtask's pulled files land in: the
-// stem of its log file, <name>_<index> with the characters logs replaces in
-// file names (/ \ : * ? " < > |) turned into '-'. The index is unique within
-// the run and the stem ends in it, so no two subtasks share a directory, even
-// a task listed twice or one named like another's stem, and a name with a
-// slash stays one level deep.
-func subtaskPullDir(t parallel.TaskInfo) string {
-	return strings.TrimSuffix(filepath.Base(logs.TaskLogPath("", t.Name, t.Index)), ".log")
-}
-
-// subtaskPullItems rewrites a subtask's pull items so each lands in
-// <dest>/<dir>/ (./<dir>/ when dest is unset).
-func subtaskPullItems(items []config.PullItem, dir string) []config.PullItem {
-	out := make([]config.PullItem, 0, len(items))
-	for _, item := range items {
-		dest := item.Dest
-		if dest == "" {
-			dest = "."
-		}
-		out = append(out, config.PullItem{Src: item.Src, Dest: filepath.Join(dest, dir)})
-	}
-	return out
 }
 
 // writeTaskLogs writes task outputs to log files, warning on errors.
@@ -775,7 +757,7 @@ func filterHostsByTag(hosts map[string]config.Host, hostOrder []string, tag stri
 }
 
 // renderDryRunPlan shows what would be executed without actually running.
-func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
+func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
 	fmt.Printf("Dry run for task: %s\n\n", taskName)
 
 	if setup != "" {
@@ -809,10 +791,10 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 
 	fmt.Println()
 	fmt.Println("Available hosts:")
-	if len(hosts) == 0 {
+	if len(hostOrder) == 0 {
 		fmt.Println("  (local execution)")
 	} else {
-		for name := range hosts {
+		for _, name := range hostOrder {
 			fmt.Printf("  - %s", name)
 			if len(hosts[name].Tags) > 0 {
 				fmt.Printf(" [%s]", hosts[name].Tags)

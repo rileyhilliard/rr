@@ -12,6 +12,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/parallel"
 )
 
 // shardedProject writes a project whose `suite` task appends each command it
@@ -175,6 +176,15 @@ func TestShardedTask_NoHostReachable(t *testing.T) {
 		assert.True(t, errors.IsCode(err, errors.ErrSSH), "got %v", err)
 		assert.Nil(t, ran())
 	})
+}
+
+// A host that answered has had its chance: the suite must not run a second
+// time as one command, whatever kept the shards from running there.
+func TestNoHostReached(t *testing.T) {
+	failed := []parallel.TaskResult{{TaskName: "unit-1-of-1", Host: parallel.NoHost, ExitCode: 1}}
+	assert.True(t, noHostReached(&parallel.Result{TaskResults: failed}))
+	assert.False(t, noHostReached(&parallel.Result{TaskResults: failed, HostReached: true}))
+	assert.False(t, noHostReached(&parallel.Result{}))
 }
 
 // With no hosts anywhere, rr runs on this machine: one command, not shards
