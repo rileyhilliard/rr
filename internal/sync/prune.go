@@ -1,18 +1,14 @@
 package sync
 
 import (
-	"encoding/json"
 	stderrors "errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
-	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 )
 
@@ -51,9 +47,9 @@ type PruneOptions struct {
 	// DryRun lists what would be removed without removing it.
 	DryRun bool
 	// Requested means the user asked for this pass, rather than a sync running
-	// it by itself. Only a requested pass removes directories whose project
-	// never said whether it allows pruning, which is the case when an older rr
-	// synced them.
+	// it by itself. Only a requested pass goes by markers an older rr wrote,
+	// which don't say whether the project allows pruning or which directory
+	// they were written for.
 	Requested bool
 	// IdleAfter is how long a directory may go without a sync before it's
 	// removed. 0 keeps idle directories.
@@ -66,7 +62,9 @@ type PruneOptions struct {
 // Prune removes the synced directories on the host that nothing needs any
 // more, and returns them (or, in dry-run mode, the candidates). localDir is the
 // project's local root. The directories are out of the way when it returns;
-// their contents are deleted in the background on the host.
+// their contents are deleted in the background on the host. The caller holds
+// the host's lock, unless this is a dry run: a marker can't tell that a run is
+// using its directory right now.
 //
 // It does nothing when the connection is nil or runs in place (see
 // host.Connection.InPlace), or when the host dir doesn't end in ${PROJECT}:
@@ -166,100 +164,6 @@ func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []Prune
 	return pruned, stderrors.Join(failures...)
 }
 
-// What listScript says each record is.
-const (
-	recordUnmarked = "unmarked" // a directory without a marker
-	recordMarked   = "marked"   // a directory, followed by its marker's text
-	recordTrash    = "trash"    // a trash entry, followed by the host's clock
-)
-
-// listScript prints every directory in $1 with its marker, then what is in the
-// trash, all in one round trip. A record is three fields: name, kind and text,
-// each ended by a NUL, the one byte neither a file name nor a marker can hold.
-// The NUL before the first record cuts off anything the login shell printed.
-// Hidden directories don't match the glob, and symlinks are skipped: removing
-// one frees nothing, and what it points at isn't in $1.
-const listScript = `printf '\0'
-[ -d "$1" ] || exit 0
-CDPATH= cd "$1" || exit 1
-for dir in *; do
-  if [ ! -d "$dir" ] || [ -L "$dir" ]; then continue; fi
-  marker="$dir/` + sourceMarkerFile + `"
-  if [ -e "$marker" ] || [ -L "$marker" ]; then
-    printf '%s\0` + recordMarked + `\0' "$dir"
-    LC_ALL=C tr -d '\000' 2>/dev/null <"$marker"
-    printf '\0'
-  else
-    printf '%s\0` + recordUnmarked + `\0\0' "$dir"
-  fi
-done
-if [ ! -L ` + trashDirName + ` ]; then
-  for entry in ` + trashDirName + `/*; do
-    [ -e "$entry" ] || continue
-    printf '%s\0` + recordTrash + `\0%s\0' "${entry##*/}" "$(date +%s)"
-  done
-fi
-exit 0`
-
-// listRemoteDirs lists the directories in parent and the entries left in its
-// trash. A parent that doesn't exist yet has neither.
-func listRemoteDirs(conn *host.Connection, parent string) ([]syncedDir, []trashEntry, error) {
-	listing, err := runScript(conn, listScript, parent)
-	if err != nil {
-		return nil, nil, errors.WrapWithCode(err, errors.ErrSync,
-			fmt.Sprintf("Couldn't list the synced directories in %s", parent),
-			"Check the SSH connection and that the directory is readable.")
-	}
-	return parseListing(listing)
-}
-
-// parseListing reads listScript's output. Anything that isn't whole records is
-// an error, because a misread listing could pair a marker with the wrong name.
-func parseListing(listing string) ([]syncedDir, []trashEntry, error) {
-	_, records, started := strings.Cut(listing, "\x00")
-	fields := strings.Split(records, "\x00")
-	const recordFields = 3
-	if !started || len(fields)%recordFields != 1 || fields[len(fields)-1] != "" {
-		return nil, nil, errors.New(errors.ErrSync,
-			"The host's list of synced directories is incomplete",
-			"Nothing was removed. Try again, and check the host's disk and connection if it keeps happening.")
-	}
-
-	var dirs []syncedDir
-	var trash []trashEntry
-	for i := 0; i+recordFields < len(fields); i += recordFields {
-		name, kind, text := fields[i], fields[i+1], fields[i+2]
-		switch kind {
-		case recordUnmarked:
-			dirs = append(dirs, syncedDir{name: name})
-		case recordMarked:
-			dirs = append(dirs, newMarkedDir(name, text))
-		case recordTrash:
-			hostNow, err := strconv.ParseInt(text, 10, 64)
-			if err != nil {
-				return nil, nil, errors.WrapWithCode(err, errors.ErrSync,
-					fmt.Sprintf("The host's clock says %q instead of a time", text),
-					"Check that date +%s works on the host.")
-			}
-			trash = append(trash, newTrashEntry(name, time.Unix(hostNow, 0)))
-		default:
-			return nil, nil, errors.New(errors.ErrSync,
-				fmt.Sprintf("The host's list of synced directories has an unknown entry %q", kind),
-				"Nothing was removed. Please report this as a bug.")
-		}
-	}
-	return dirs, trash, nil
-}
-
-// newMarkedDir builds the entry for a directory with a marker in it.
-func newMarkedDir(name, markerText string) syncedDir {
-	var marker SourceMarker
-	if err := json.Unmarshal([]byte(markerText), &marker); err != nil {
-		return syncedDir{name: name, markerBroken: true}
-	}
-	return syncedDir{name: name, marker: &marker}
-}
-
 // diskTree is the localTree of the machine running rr.
 type diskTree struct{}
 
@@ -280,14 +184,10 @@ func (diskTree) isEmptyDir(path string) (bool, error) {
 	return len(entries) == 0, err
 }
 
-func (diskTree) pruneSetting(source string) pruneSetting {
+func (diskTree) allowsPrune(source string) bool {
 	cfg, err := config.ReadSyncConfig(filepath.Join(source, config.ConfigFileName))
-	switch {
-	case stderrors.Is(err, fs.ErrNotExist):
-		return pruneUnknown
-	case err != nil || !cfg.PruneWorktreesEnabled():
-		return pruneRejected
-	default:
-		return pruneAllowed
+	if stderrors.Is(err, fs.ErrNotExist) {
+		return true // no config, so the default
 	}
+	return err == nil && cfg.PruneWorktreesEnabled()
 }

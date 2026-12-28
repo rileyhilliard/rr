@@ -30,6 +30,10 @@ type SourceMarker struct {
 	Head       string    `json:"head,omitempty"`
 	Worktree   string    `json:"worktree,omitempty"`
 	SyncedAt   time.Time `json:"synced_at"`
+	// RemoteDir is the name of the remote directory this sync wrote to. A copy
+	// or a rename made on the host carries the marker along, but not the name.
+	// Empty means an older rr wrote the marker.
+	RemoteDir string `json:"remote_dir,omitempty"`
 	// AutoPrune is the project's sync.prune_worktrees at the time of the sync:
 	// whether rr may remove this directory once nothing needs it. Nil means an
 	// rr from before the field wrote the marker, so the choice isn't known.
@@ -186,7 +190,9 @@ func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool) {
 		return
 	}
 
-	marker := buildSourceMarker(localDir, autoPrune)
+	marker := buildSourceMarker(localDir)
+	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
+	marker.AutoPrune = &autoPrune
 	data, err := json.Marshal(marker)
 	if err != nil {
 		return
@@ -197,16 +203,14 @@ func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool) {
 	_, _, _, _ = conn.Client.Exec(writeCmd)
 }
 
-// buildSourceMarker gathers local provenance (path, machine, git state) and
-// the project's choice about pruning.
-func buildSourceMarker(localDir string, autoPrune bool) SourceMarker {
+// buildSourceMarker gathers local provenance (path, machine, git state).
+func buildSourceMarker(localDir string) SourceMarker {
 	self := localMachine()
 	marker := SourceMarker{
 		SourcePath: filepath.Clean(localDir),
 		Hostname:   self.Hostname,
 		MachineID:  self.ID,
 		SyncedAt:   time.Now(),
-		AutoPrune:  &autoPrune,
 	}
 
 	if wt := config.DetectWorktree(); wt.IsLinked {

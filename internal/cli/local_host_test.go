@@ -287,7 +287,7 @@ func TestCheckHosts_LocalHost(t *testing.T) {
 // Prune checks nothing on a local host, so it reports it skipped, with the
 // reason, in both output modes.
 func TestPrune_LocalHostIsSkipped(t *testing.T) {
-	outcome := pruneHost("dev", config.Host{Local: true}, t.TempDir(), rrsync.PruneOptions{})
+	outcome := pruneHost("dev", config.Host{Local: true}, t.TempDir(), config.LockConfig{}, rrsync.PruneOptions{})
 	assert.Equal(t, "skipped", outcome.Status)
 	assert.Equal(t, "in_place", outcome.Reason)
 	assert.Empty(t, outcome.Error)

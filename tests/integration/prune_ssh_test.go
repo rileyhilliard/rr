@@ -11,6 +11,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/stretchr/testify/assert"
@@ -60,6 +61,7 @@ func (h *pruneHost) addDir(name, source string, age time.Duration, change func(*
 		Hostname:   hostname,
 		MachineID:  util.MachineID(),
 		SyncedAt:   time.Now().Add(-age),
+		RemoteDir:  name,
 	}
 	if change != nil {
 		change(&marker)
@@ -77,12 +79,21 @@ func (h *pruneHost) names() []string {
 	return strings.Split(strings.TrimSpace(string(stdout)), "\n")
 }
 
+// trash is the name of the trash directory of the user on the host.
+func (h *pruneHost) trash() string {
+	h.Helper()
+	stdout, _, _, err := h.conn.Client.Exec("id -u")
+	require.NoError(h, err)
+	return ".rr-trash-" + strings.TrimSpace(string(stdout))
+}
+
 // waitForEmptyTrash waits for the host to finish deleting. It asks over a new
 // session, so it also shows that the delete outlives the one that started it.
 func (h *pruneHost) waitForEmptyTrash() {
 	h.Helper()
+	trash := h.trash()
 	require.EventuallyWithT(h, func(c *assert.CollectT) {
-		stdout, _, _, err := h.conn.Client.Exec("ls -A " + util.ShellQuote(h.parent+"/.rr-trash"))
+		stdout, _, _, err := h.conn.Client.Exec("ls -A " + util.ShellQuote(h.parent+"/"+trash))
 		assert.NoError(c, err)
 		assert.Empty(c, strings.TrimSpace(string(stdout)))
 	}, 30*time.Second, 100*time.Millisecond)
@@ -90,6 +101,9 @@ func (h *pruneHost) waitForEmptyTrash() {
 
 func allowPrune(m *sync.SourceMarker)  { allowed := true; m.AutoPrune = &allowed }
 func rejectPrune(m *sync.SourceMarker) { allowed := false; m.AutoPrune = &allowed }
+
+// olderRR drops what an rr from before automatic cleanup didn't write.
+func olderRR(m *sync.SourceMarker) { m.AutoPrune, m.RemoteDir = nil, "" }
 
 // reasons maps each directory's name to why it went.
 func reasons(dirs []sync.PrunedDir) map[string]sync.PruneReason {
@@ -114,11 +128,12 @@ func TestPruneSSH_RemovesWhatNothingNeeds(t *testing.T) {
 	month := 30 * 24 * time.Hour
 
 	h.addDir("source gone", gone, 2*time.Hour, allowPrune)
-	h.addDir("source-gone-old-rr", gone, 2*time.Hour, nil)
+	h.addDir("source-gone-old-rr", gone, 2*time.Hour, olderRR)
 	h.addDir("source-gone-just-now", gone, time.Minute, allowPrune)
 	h.addDir("source-gone-opted-out", gone, month, rejectPrune)
 	h.addDir("source-gone-elsewhere", gone, month, func(m *sync.SourceMarker) { allowPrune(m); m.MachineID = "another" })
-	h.addDir("it's idle", live, month, nil)
+	h.addDir("it's idle", live, month, allowPrune)
+	h.exec("cd " + util.ShellQuote(h.parent) + ` && cp -R "it's idle" idle-copy`)
 	h.addDir("in-use", live, time.Hour, allowPrune)
 	h.addDir("idle-opted-out", keeps, month, allowPrune)
 	h.exec("mkdir " + util.ShellQuote(h.parent+"/not-ours"))
@@ -144,7 +159,7 @@ func TestPruneSSH_RemovesWhatNothingNeeds(t *testing.T) {
 	h.waitForEmptyTrash()
 
 	assert.ElementsMatch(t, []string{
-		".rr-trash", config.ProjectName(), "not-ours", "in-use", "idle-opted-out",
+		h.trash(), config.ProjectName(), "not-ours", "in-use", "idle-opted-out", "idle-copy",
 		"source-gone-just-now", "source-gone-opted-out", "source-gone-elsewhere",
 	}, h.names())
 }
@@ -161,7 +176,7 @@ mkdir -p read-only/mod/pkg && touch read-only/mod/pkg/file && chmod -R a-w read-
 	pruned, err := sync.Prune(h.conn, t.TempDir(), sync.PruneOptions{})
 	require.NoError(t, err)
 	assert.Len(t, pruned, 2)
-	assert.ElementsMatch(t, []string{".rr-trash", config.ProjectName()}, h.names(), "both are out of the way at once")
+	assert.ElementsMatch(t, []string{h.trash(), config.ProjectName()}, h.names(), "both are out of the way at once")
 	h.waitForEmptyTrash()
 }
 
@@ -198,7 +213,7 @@ func TestSyncSSH_PrunesAfterwards(t *testing.T) {
 	assert.Equal(t, false, recordedChoice())
 	assert.Contains(t, h.names(), "orphan")
 
-	h.exec("mkdir -p " + util.ShellQuote(h.parent+"/.rr-trash/"+stuck))
+	h.exec("mkdir -p " + util.ShellQuote(h.parent+"/"+h.trash()+"/"+stuck))
 	pruned, warnings = syncWith(true)
 	assert.Equal(t, map[string]sync.PruneReason{"orphan": sync.PruneSourceGone}, reasons(pruned))
 	assert.Equal(t, true, recordedChoice())
@@ -214,43 +229,115 @@ func TestSyncSSH_PrunesAfterwards(t *testing.T) {
 	assert.True(t, RemoteFileExists(t, h.conn, h.conn.Host.Dir+"/file.txt"))
 }
 
-// The whole command: hosts and the idle limit from the config, JSON out.
-func TestPruneCommandSSH(t *testing.T) {
+// pruneCommand runs the built rr prune in a project of its own against h.
+type pruneCommand struct {
+	*pruneHost
+	bin, home, projectDir, lockDir string
+}
+
+// prunedHost is one host in rr prune's JSON.
+type prunedHost struct {
+	Host    string           `json:"host"`
+	Status  string           `json:"status"`
+	Reason  string           `json:"reason"`
+	Removed []sync.PrunedDir `json:"removed"`
+}
+
+// newPruneCommand sets up a project whose .rr.yaml has hosts and its own lock
+// dir. The server is the host "h"; "down" doesn't exist.
+func newPruneCommand(t *testing.T, hosts string) *pruneCommand {
+	t.Helper()
 	RequireSSH(t)
+	// Built first, because the setup points HOME at a temp dir.
 	bin := buildRRBinary(t)
 	h := newPruneHost(t)
 	home := setupParallelSSHHome(t)
-	seedKnownHosts(t, home)
-	projectDir := project(t, "version: 1\nhost: h\n")
+	lockDir := h.parent + "/.locks"
+	projectDir := project(t, fmt.Sprintf("version: 1\nhosts: %s\nlock:\n  dir: %q\n", hosts, lockDir))
 	h.exec("mkdir " + util.ShellQuote(h.parent+"/"+filepath.Base(projectDir)))
-	h.addDir("orphan", filepath.Join(t.TempDir(), "deleted"), 2*time.Hour, nil)
-	h.addDir("idle", projectDir, 4*24*time.Hour, nil)
+	return &pruneCommand{pruneHost: h, bin: bin, home: home, projectDir: projectDir, lockDir: lockDir}
+}
 
-	runPrune := func(idleDays int, args ...string) map[string]sync.PruneReason {
+func (c *pruneCommand) run(idleDays int, args ...string) (hosts []prunedHost, stderr string, exitCode int) {
+	c.Helper()
+	globalCfg := fmt.Sprintf("version: 1\ndefaults:\n  prune_idle_days: %d\nhosts:\n"+
+		"  h:\n    ssh: [%s]\n    dir: %q\n  down:\n    ssh: [rr-test-unreachable.invalid]\n    dir: ~/rr/${PROJECT}\n",
+		idleDays, parallelTestAlias, c.parent+"/${PROJECT}")
+	require.NoError(c, os.MkdirAll(filepath.Join(c.home, ".rr"), 0o755))
+	require.NoError(c, os.WriteFile(filepath.Join(c.home, ".rr", "config.yaml"), []byte(globalCfg), 0o644))
+	// Reading the server's host key first would take a connection that never
+	// logs in, and sshd shuts out an address that makes a few of those.
+	args = append([]string{"prune", "--no-strict-host-key-checking"}, args...)
+	stdout, stderr, exitCode := runRRBinary(c.T, c.bin, c.projectDir, c.home, args...)
+	var envelope struct {
+		Data struct {
+			Hosts []prunedHost `json:"hosts"`
+		} `json:"data"`
+	}
+	require.NoError(c, json.Unmarshal([]byte(stdout), &envelope), stdout+stderr)
+	return envelope.Data.Hosts, stderr, exitCode
+}
+
+// The whole command: hosts and the idle limit from the config, JSON out.
+func TestPruneCommandSSH(t *testing.T) {
+	c := newPruneCommand(t, "[h]")
+	c.addDir("orphan", filepath.Join(t.TempDir(), "deleted"), 2*time.Hour, olderRR)
+	c.addDir("idle", c.projectDir, 4*24*time.Hour, olderRR)
+
+	pruned := func(idleDays int, args ...string) map[string]sync.PruneReason {
 		t.Helper()
-		globalCfg := fmt.Sprintf("version: 1\ndefaults:\n  prune_idle_days: %d\nhosts:\n  h:\n    ssh: [%s]\n    dir: %q\n",
-			idleDays, parallelTestAlias, h.parent+"/${PROJECT}")
-		require.NoError(t, os.MkdirAll(filepath.Join(home, ".rr"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(home, ".rr", "config.yaml"), []byte(globalCfg), 0o644))
-		stdout, stderr, code := runRRBinary(t, bin, projectDir, home, append([]string{"prune"}, args...)...)
-		require.Zero(t, code, stderr)
-		var envelope struct {
-			Data struct {
-				Hosts []struct {
-					Status  string           `json:"status"`
-					Removed []sync.PrunedDir `json:"removed"`
-				} `json:"hosts"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope), stdout)
-		require.Len(t, envelope.Data.Hosts, 1)
-		return reasons(envelope.Data.Hosts[0].Removed)
+		hosts, stderr, exitCode := c.run(idleDays, args...)
+		require.Zero(t, exitCode, stderr)
+		require.Len(t, hosts, 1)
+		return reasons(hosts[0].Removed)
 	}
 
 	both := map[string]sync.PruneReason{"orphan": sync.PruneSourceGone, "idle": sync.PruneIdle}
-	assert.Equal(t, both, runPrune(3, "--dry-run"))
-	assert.Equal(t, map[string]sync.PruneReason{"orphan": sync.PruneSourceGone}, runPrune(0))
-	h.waitForEmptyTrash()
-	assert.Equal(t, map[string]sync.PruneReason{"idle": sync.PruneIdle}, runPrune(3))
-	h.waitForEmptyTrash()
+	assert.Equal(t, both, pruned(3, "--dry-run"))
+	assert.Equal(t, map[string]sync.PruneReason{"orphan": sync.PruneSourceGone}, pruned(0))
+	c.waitForEmptyTrash()
+	assert.Equal(t, map[string]sync.PruneReason{"idle": sync.PruneIdle}, pruned(3))
+	c.waitForEmptyTrash()
+	assert.False(t, RemoteDirExists(t, c.conn, c.lockDir+"/rr.lock"), "the lock was given back")
+}
+
+func TestPruneCommandSSH_BusyHost(t *testing.T) {
+	run := func(t *testing.T, hosts string) (outcomes []prunedHost, errorCode, message string) {
+		t.Helper()
+		c := newPruneCommand(t, hosts)
+		c.addDir("orphan", filepath.Join(t.TempDir(), "deleted"), 2*time.Hour, nil)
+		held, err := lock.TryAcquire(c.conn, config.LockConfig{Enabled: true, Stale: time.Minute, Dir: c.lockDir}, "make test")
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, held.Release()) })
+
+		outcomes, stderr, exitCode := c.run(3)
+		assert.Equal(t, 1, exitCode)
+		assert.Contains(t, c.names(), "orphan")
+		var envelope struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
+		return outcomes, envelope.Error.Code, envelope.Error.Message
+	}
+
+	t.Run("is reported with its holder", func(t *testing.T) {
+		outcomes, code, message := run(t, "[h]")
+		require.Len(t, outcomes, 1)
+		assert.Equal(t, "busy", outcomes[0].Status)
+		assert.Contains(t, outcomes[0].Reason, "'make test' held by ")
+		assert.Equal(t, "LOCK_HELD", code)
+		assert.Contains(t, message, "another run is using it: h")
+	})
+
+	t.Run("doesn't keep the other hosts from their turn", func(t *testing.T) {
+		outcomes, code, message := run(t, "[h, down]")
+		require.Len(t, outcomes, 2)
+		assert.Equal(t, []string{"busy", "failed"}, []string{outcomes[0].Status, outcomes[1].Status})
+		assert.Equal(t, "RSYNC_FAILED", code)
+		assert.Contains(t, message, "down")
+		assert.Contains(t, message, "using it: h")
+	})
 }

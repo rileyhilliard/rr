@@ -5,6 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -64,11 +67,14 @@ func forEachLoginShell(t *testing.T, fn func(t *testing.T, shell string)) {
 	require.Positive(t, ran)
 }
 
+// trashName is the trash directory of the user running the tests.
+func trashName() string { return fmt.Sprintf(".rr-trash-%d", os.Getuid()) }
+
 // waitForEmptyTrash waits until the background delete has finished.
 func waitForEmptyTrash(t *testing.T, parent string) {
 	t.Helper()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		assert.Empty(c, dirNames(c, filepath.Join(parent, trashDirName)))
+		assert.Empty(c, dirNames(c, filepath.Join(parent, trashName())))
 	}, 20*time.Second, 20*time.Millisecond)
 }
 
@@ -105,15 +111,15 @@ func TestTrash_RemovesTheDirectoryAndNothingElse(t *testing.T) {
 				require.NoError(t, os.Mkdir(filepath.Join(parent, "sibling"), 0o755))
 
 				require.NoError(t, moveToTrash(conn, parent, "current", name))
-				assert.Equal(t, []string{trashDirName, "current", "sibling"}, dirNames(t, parent))
-				trashed := dirNames(t, filepath.Join(parent, trashDirName))
+				assert.Equal(t, []string{trashName(), "current", "sibling"}, dirNames(t, parent))
+				trashed := dirNames(t, filepath.Join(parent, trashName()))
 				require.Len(t, trashed, 1)
 				age := newTrashEntry(trashed[0], time.Now()).age
 				assert.Less(t, age.Abs(), time.Minute, "%s should say when it was moved", trashed[0])
 
 				require.NoError(t, emptyTrash(conn, parent))
 				waitForEmptyTrash(t, parent)
-				assert.Equal(t, []string{trashDirName, "current", "sibling"}, dirNames(t, parent))
+				assert.Equal(t, []string{trashName(), "current", "sibling"}, dirNames(t, parent))
 			})
 		}
 	})
@@ -157,16 +163,69 @@ func TestTrash_DoesNotFollowSymlinks(t *testing.T) {
 		conn := shellHostConn(t, "sh", "current")
 		parent := filepath.Dir(conn.Host.Dir)
 		outside := t.TempDir()
-		require.NoError(t, os.Symlink(outside, filepath.Join(parent, trashDirName)))
+		require.NoError(t, os.Symlink(outside, filepath.Join(parent, trashName())))
 		require.NoError(t, os.Mkdir(filepath.Join(parent, "app"), 0o755))
 
 		err := moveToTrash(conn, parent, "current", "app")
 		require.Error(t, err)
 		assert.True(t, errors.IsCode(err, errors.ErrSync))
-		assert.Contains(t, err.Error(), ".rr-trash is a symlink")
+		assert.Contains(t, err.Error(), trashName()+" is a symlink")
 		assert.DirExists(t, filepath.Join(parent, "app"))
 		assert.Empty(t, dirNames(t, outside))
 	})
+}
+
+// The delete has to outlive the SSH session that started it, and the session
+// must not wait for it. A stand-in for rm holds the delete up until the test
+// lets it go, and gets the hangup a closing session can send.
+func TestTrash_DeletesInTheBackground(t *testing.T) {
+	bin := t.TempDir()
+	started, release := filepath.Join(bin, "started"), filepath.Join(bin, "release")
+	// It gives up without deleting when nobody releases it.
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), fmt.Appendf(nil, `#!/bin/sh
+echo $$ >%[1]q.tmp && mv %[1]q.tmp %[1]q
+tries=0
+while [ ! -e %[2]q ]; do
+  tries=$((tries + 1))
+  [ -d %[3]q ] && [ "$tries" -lt 600 ] || exit 1
+  sleep 0.05
+done
+exec /bin/rm "$@"
+`, started, release, bin), 0o755))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	conn := shellHostConn(t, "sh", "current")
+	parent := filepath.Dir(conn.Host.Dir)
+	makeTree(t, filepath.Join(parent, "app"))
+	require.NoError(t, moveToTrash(conn, parent, "current", "app"))
+
+	returned := make(chan error, 1)
+	go func() { returned <- emptyTrash(conn, parent) }()
+	select {
+	case err := <-returned:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Error("emptyTrash waits for the delete to finish")
+		require.NoError(t, os.WriteFile(release, nil, 0o644))
+		<-returned
+		return
+	}
+	assert.Len(t, dirNames(t, filepath.Join(parent, trashName())), 1, "still there when emptyTrash returns")
+
+	var pid int
+	require.Eventually(t, func() bool {
+		text, err := os.ReadFile(started)
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(text)))
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	hungUp, err := os.FindProcess(pid)
+	require.NoError(t, err)
+	require.NoError(t, hungUp.Signal(syscall.SIGHUP))
+
+	require.NoError(t, os.WriteFile(release, nil, 0o644))
+	waitForEmptyTrash(t, parent)
 }
 
 func TestTrash_RefusesAnythingButASibling(t *testing.T) {
@@ -177,7 +236,7 @@ func TestTrash_RefusesAnythingButASibling(t *testing.T) {
 		{"the parent itself", "", "."},
 		{"above the parent", "", ".."},
 		{"a hidden directory", "", ".ssh"},
-		{"the trash", "", trashDirName},
+		{"the trash", "", trashName()},
 		{"a deeper path", "", "app/node_modules"},
 		{"a path out of the parent", "", "app/../../x"},
 		{"the filesystem root as parent", "/", "app"},
@@ -209,19 +268,19 @@ func TestTrash_RefusesAnythingButASibling(t *testing.T) {
 func TestOverdueTrashError(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	entry := func(name string, age time.Duration) trashEntry {
-		return newTrashEntry(fmt.Sprintf("%s-%d.77", name, now.Add(-age).Unix()), now)
+		return newTrashEntry(fmt.Sprintf(".rr-trash-501/%s-%d.77", name, now.Add(-age).Unix()), now)
 	}
 
 	assert.NoError(t, overdueTrashError("~/rr", nil))
 	assert.NoError(t, overdueTrashError("~/rr", []trashEntry{
 		entry("fresh", time.Minute),
 		entry("a-day", 24*time.Hour),
-		newTrashEntry("no-time-in-it", now),
+		newTrashEntry(".rr-trash-501/no-time-in-it", now),
 	}))
 
 	err := overdueTrashError("~/rr", []trashEntry{entry("my-app", 25*time.Hour), entry("fresh", time.Minute)})
 	require.Error(t, err)
 	assert.True(t, errors.IsCode(err, errors.ErrSync))
-	assert.Contains(t, err.Error(), "~/rr/.rr-trash/my-app-1799910000.77")
+	assert.Contains(t, err.Error(), "~/rr/.rr-trash-501/my-app-1799910000.77")
 	assert.NotContains(t, err.Error(), "fresh")
 }

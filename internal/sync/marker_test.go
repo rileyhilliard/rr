@@ -59,9 +59,9 @@ func TestWriteSourceMarker(t *testing.T) {
 	assert.False(t, marker.SyncedAt.IsZero())
 }
 
-// Another project's prune pass reads this to know whether it may remove the
-// directory, so "off" has to be written out rather than left unset.
-func TestWriteSourceMarker_RecordsPruneSetting(t *testing.T) {
+// Another project's prune pass goes by these. "Off" has to be written out: left
+// unset, it would read as an older rr's marker.
+func TestWriteSourceMarker_RecordsWhatPruningNeeds(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
 		mock := sshtesting.NewMockClient("test-host")
 		writeSourceMarker(markerTestConn(mock), t.TempDir(), allowed)
@@ -71,6 +71,7 @@ func TestWriteSourceMarker_RecordsPruneSetting(t *testing.T) {
 		var fields map[string]any
 		require.NoError(t, json.Unmarshal(data, &fields))
 		assert.Equal(t, allowed, fields["auto_prune"])
+		assert.Equal(t, "myapp", fields["remote_dir"])
 	}
 }
 

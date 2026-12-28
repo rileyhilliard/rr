@@ -2,6 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +13,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
 
@@ -35,6 +42,10 @@ func TestPrintPruneOutcome(t *testing.T) {
 	}{
 		{"removed", hostPruneOutcome{Host: "mini", Status: "pruned", Removed: all}, false, "mini: removed 4 synced dir(s)\n" + list},
 		{"dry run", hostPruneOutcome{Host: "mini", Status: "pruned", Removed: all}, true, "mini: would remove 4 synced dir(s)\n" + list},
+		{
+			"busy", hostPruneOutcome{Host: "mini", Status: "busy", Reason: "'test' held by me@laptop (pid 1)"}, false,
+			"mini: busy, not pruned: 'test' held by me@laptop (pid 1)\n",
+		},
 		{"nothing to do", hostPruneOutcome{Host: "mini", Status: "clean"}, false, "mini: nothing to remove\n"},
 		{
 			"some failed", hostPruneOutcome{Host: "mini", Status: "failed", Error: "stuck", Removed: []rrsync.PrunedDir{prunedNoMark}}, false,
@@ -48,6 +59,123 @@ func TestPrintPruneOutcome(t *testing.T) {
 			assert.Equal(t, tt.want, afterSymbol)
 		})
 	}
+}
+
+// prunableHost is a host, run by this machine's shell in a temp dir, with a
+// directory for a worktree that's gone.
+type prunableHost struct {
+	conn     *host.Connection
+	lockCfg  config.LockConfig
+	localDir string
+	gone     string // the directory to prune
+}
+
+func newPrunableHost(t *testing.T) prunableHost {
+	t.Helper()
+	localDir := t.TempDir()
+	out, err := exec.Command("git", "-C", localDir, "init", "-q").CombinedOutput()
+	require.NoError(t, err, string(out))
+	parent := t.TempDir()
+	h := prunableHost{
+		conn: &host.Connection{
+			Name:   "mini",
+			Client: host.NewLocalClient(),
+			Host:   config.Host{Dir: filepath.Join(parent, config.ProjectName())},
+		},
+		lockCfg:  config.LockConfig{Enabled: true, Stale: time.Minute, Dir: filepath.Join(t.TempDir(), "locks")},
+		localDir: localDir,
+		gone:     filepath.Join(parent, config.ProjectBaseName()+"@gone"),
+	}
+	require.NoError(t, os.MkdirAll(h.conn.Host.Dir, 0o755))
+	require.NoError(t, os.Mkdir(h.gone, 0o755))
+	// The delete runs in the background; let it finish before the temp dir goes.
+	t.Cleanup(func() {
+		trash := filepath.Join(parent, fmt.Sprintf(".rr-trash-%d", os.Getuid()))
+		assert.Eventually(t, func() bool {
+			entries, err := os.ReadDir(trash)
+			return len(entries) == 0 && (err == nil || os.IsNotExist(err))
+		}, 10*time.Second, 20*time.Millisecond)
+	})
+	return h
+}
+
+func (h prunableHost) prune(opts rrsync.PruneOptions) hostPruneOutcome {
+	return pruneConnectedHost(h.conn, h.localDir, h.lockCfg, opts)
+}
+
+// Only the host's lock says that a run is using its directory: the marker is
+// written after a sync, and rr exec doesn't write one at all.
+func TestPruneHost_TakesTheHostLock(t *testing.T) {
+	removed := func(h prunableHost) []rrsync.PrunedDir {
+		return []rrsync.PrunedDir{{Dir: h.gone, Reason: rrsync.PruneWorktreeGone}}
+	}
+	holdLock := func(t *testing.T, h prunableHost) {
+		t.Helper()
+		held, err := lock.TryAcquire(h.conn, h.lockCfg, "test")
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, held.Release()) })
+	}
+
+	t.Run("holds it while pruning and gives it back", func(t *testing.T) {
+		h := newPrunableHost(t)
+		var holder *lock.LockInfo
+		outcome := h.prune(rrsync.PruneOptions{Pruned: func(rrsync.PrunedDir) { holder = lock.GetLockInfo(h.conn, h.lockCfg) }})
+		assert.Equal(t, hostPruneOutcome{Host: "mini", Status: "pruned", Removed: removed(h)}, outcome)
+		require.NotNil(t, holder, "not locked during the prune")
+		assert.Equal(t, "prune", holder.Command)
+		assert.False(t, lock.IsLocked(h.conn, h.lockCfg))
+	})
+
+	t.Run("leaves a busy host alone", func(t *testing.T) {
+		h := newPrunableHost(t)
+		holdLock(t, h)
+		outcome := h.prune(rrsync.PruneOptions{})
+		assert.Equal(t, "busy", outcome.Status)
+		assert.Contains(t, outcome.Reason, "'test' held by ")
+		assert.Empty(t, outcome.Removed)
+		assert.Empty(t, outcome.Error)
+		assert.DirExists(t, h.gone)
+		assert.True(t, lock.IsLocked(h.conn, h.lockCfg), "the other run still has its lock")
+	})
+
+	t.Run("a dry run doesn't need it", func(t *testing.T) {
+		h := newPrunableHost(t)
+		holdLock(t, h)
+		outcome := h.prune(rrsync.PruneOptions{DryRun: true})
+		assert.Equal(t, hostPruneOutcome{Host: "mini", Status: "pruned", Removed: removed(h)}, outcome)
+		assert.DirExists(t, h.gone)
+	})
+
+	t.Run("no lock when locking is off", func(t *testing.T) {
+		h := newPrunableHost(t)
+		holdLock(t, h)
+		off := h.lockCfg
+		off.Enabled = false
+		outcome := pruneConnectedHost(h.conn, h.localDir, off, rrsync.PruneOptions{})
+		assert.Equal(t, hostPruneOutcome{Host: "mini", Status: "pruned", Removed: removed(h)}, outcome)
+	})
+
+	t.Run("a lock that can't be taken is a failure", func(t *testing.T) {
+		h := newPrunableHost(t)
+		require.NoError(t, os.WriteFile(h.lockCfg.Dir, nil, 0o644))
+		outcome := h.prune(rrsync.PruneOptions{})
+		assert.Equal(t, "failed", outcome.Status)
+		assert.Contains(t, outcome.Error, "lock directory")
+		assert.DirExists(t, h.gone)
+	})
+}
+
+func TestPruneCommand_ErrorForUnprunedHosts(t *testing.T) {
+	assert.NoError(t, unprunedHostsError(nil, nil))
+
+	err := unprunedHostsError([]string{"a", "b"}, nil)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+	assert.ErrorContains(t, err, "another run is using it: a, b")
+	assert.ErrorContains(t, err, "Run rr prune again later.")
+
+	err = unprunedHostsError([]string{"a"}, []string{"c"})
+	assert.True(t, errors.IsCode(err, errors.ErrSync), "got %v", err)
+	assert.ErrorContains(t, err, "Could not be pruned: c. Not pruned because another run is using it: a")
 }
 
 func TestPruneOutcomeJSON(t *testing.T) {

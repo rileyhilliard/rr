@@ -511,16 +511,22 @@ var pruneCmd = &cobra.Command{
 rr looks at the directories beside the project's own on each host and removes:
 
   worktree_gone  "<repo>@<worktree>" directories of this project whose git
-                 worktree no longer exists
+                 worktree no longer exists, in this clone or another one
   source_gone    directories synced from this machine more than an hour ago
-                 whose local directory no longer exists
+                 whose local directory no longer exists. One that several
+                 worktrees share (sync.worktree_isolation: false) also has to
+                 be idle
   idle           directories synced from this machine and not synced again for
                  14 days (defaults.prune_idle_days in ~/.rr/config.yaml, 0 to
                  keep them)
 
 The last two cover every project on this machine that syncs to the same parent
 directory, except projects with sync.prune_worktrees: false. Directories synced
-from other machines stay, and so does the current project's own.
+from other machines stay, as do copies made on the host and the current
+project's own.
+
+A host that is running something is left alone and reported as busy, and the
+command exits 1. Run it again later. --dry-run works on busy hosts too.
 
 Every sync does this by itself for the host it uses, unless the project sets
 sync.prune_worktrees: false. Run this for hosts no sync has reached lately, for

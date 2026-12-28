@@ -9,7 +9,7 @@ import (
 )
 
 // This file decides which synced directories on a host are garbage. It works
-// on what prune.go listed and reads the local disk only through localTree, so
+// on what remote_dirs.go listed and reads the local disk only through localTree, so
 // every rule can be tested without a host. When a rule can't tell, it keeps
 // the directory: a kept directory costs disk space, a wrong removal costs
 // somebody's installed dependencies in the middle of their work.
@@ -23,25 +23,6 @@ const sourceGoneGrace = time.Hour
 // Anything else after "<repo>@" is not ours to judge by its name.
 var worktreeSuffixRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
-// syncedDir is one directory beside the project's own on the host.
-type syncedDir struct {
-	name string
-	// marker is the provenance marker found inside, nil when there is none.
-	marker *SourceMarker
-	// markerBroken means there is a marker but it couldn't be read, so nobody
-	// can say whose directory it is.
-	markerBroken bool
-}
-
-// pruneSetting is what a project's own config says about pruning.
-type pruneSetting int
-
-const (
-	pruneUnknown  pruneSetting = iota // the project has no config file
-	pruneAllowed                      // prune_worktrees is true or not set
-	pruneRejected                     // prune_worktrees is false, or the file can't be read
-)
-
 // localTree answers questions about this machine's disk.
 type localTree interface {
 	// exists reports whether path itself is there, not following a symlink.
@@ -51,8 +32,9 @@ type localTree interface {
 	resolve(path string) (string, error)
 	// isEmptyDir reports whether the directory has no entries.
 	isEmptyDir(path string) (bool, error)
-	// pruneSetting reads the config of the project at source.
-	pruneSetting(source string) pruneSetting
+	// allowsPrune reports whether the project at source lets rr remove its
+	// directories. A config that can't be read is a no.
+	allowsPrune(source string) bool
 }
 
 // cleanupRules is what one prune pass knows when it judges directories.
@@ -64,7 +46,7 @@ type cleanupRules struct {
 	now           time.Time
 	idleAfter     time.Duration // 0 = idle directories stay
 	// requested means the user asked for this pass. A pass that runs by itself
-	// also leaves alone what no project setting vouches for.
+	// leaves alone what an older rr synced.
 	requested bool
 	local     localTree
 }
@@ -88,8 +70,10 @@ func (r cleanupRules) garbageReason(dir syncedDir) (reason PruneReason, ok bool)
 
 // isWorktreeGone reports whether dir is this project's "<repo>@<worktree>" for
 // a worktree git doesn't list any more. A marker from another machine protects
-// it, since that machine's worktrees aren't in our list. A directory without a
-// marker was synced by an rr that predates them and counts as ours.
+// it, since that machine's worktrees aren't in our list. So does a source that
+// is still there: another clone of the repository has its own worktrees, and
+// git doesn't list those here. A directory without a marker was synced by an rr
+// that predates them and counts as ours.
 func (r cleanupRules) isWorktreeGone(dir syncedDir) bool {
 	if r.liveWorktrees == nil || r.project == "" {
 		return false
@@ -105,57 +89,63 @@ func (r cleanupRules) isWorktreeGone(dir syncedDir) bool {
 	if !r.requested && optedOut(*dir.marker) {
 		return false
 	}
-	return dir.marker.syncedBy(r.self)
+	if !dir.marker.syncedBy(r.self) {
+		return false
+	}
+	return !filepath.IsAbs(dir.marker.SourcePath) || r.isDeleted(dir.marker.SourcePath)
 }
 
 // isSourceGone reports whether dir was synced from a local directory that has
-// been deleted. A marker without auto_prune comes from an older rr, so only a
-// pass the user asked for removes that one.
+// been deleted.
 func (r cleanupRules) isSourceGone(dir syncedDir) bool {
-	if !r.isTrustworthy(dir.marker) || optedOut(*dir.marker) {
+	if !r.canJudge(dir) {
 		return false
 	}
-	if dir.marker.AutoPrune == nil && !r.requested {
+	age := r.now.Sub(dir.marker.SyncedAt)
+	if age <= sourceGoneGrace || !r.isDeleted(dir.marker.SourcePath) {
 		return false
 	}
-	if r.now.Sub(dir.marker.SyncedAt) <= sourceGoneGrace {
-		return false
+	// With worktree_isolation off, the main checkout and every worktree sync to
+	// one directory, and the marker only names the last one. That worktree
+	// being gone doesn't mean the others are done with it.
+	if dir.marker.Worktree != "" && !strings.Contains(dir.name, "@") {
+		return r.isPastIdleLimit(age)
 	}
-	source := filepath.Clean(dir.marker.SourcePath)
-	exists, err := r.local.exists(source)
-	return err == nil && !exists && !r.mayBeUnmounted(source)
+	return true
 }
 
 // isIdle reports whether dir's source is still here but hasn't been synced for
 // longer than the limit. The project's config today counts as well as the
 // setting its last sync recorded.
 func (r cleanupRules) isIdle(dir syncedDir) bool {
-	if r.idleAfter <= 0 || !r.isTrustworthy(dir.marker) || optedOut(*dir.marker) {
+	if !r.canJudge(dir) || !r.isPastIdleLimit(r.now.Sub(dir.marker.SyncedAt)) {
 		return false
 	}
-	if r.now.Sub(dir.marker.SyncedAt) <= r.idleAfter {
-		return false
-	}
-	source := filepath.Clean(dir.marker.SourcePath)
-	if exists, err := r.local.exists(source); err != nil || !exists {
-		return false
-	}
-	switch r.local.pruneSetting(source) {
-	case pruneAllowed:
-		return true
-	case pruneUnknown:
-		return dir.marker.AutoPrune != nil || r.requested
-	default:
-		return false
-	}
+	exists, err := r.local.exists(dir.marker.SourcePath)
+	return err == nil && exists && r.local.allowsPrune(dir.marker.SourcePath)
 }
 
-// isTrustworthy reports whether a marker is good enough to delete by: written
-// by this machine, with a full source path and a sync time. A sync time in the
-// future needs no check: its age is negative, which no limit lets through.
-func (r cleanupRules) isTrustworthy(marker *SourceMarker) bool {
-	return marker != nil &&
-		marker.provablySyncedBy(r.self) &&
+// isPastIdleLimit reports whether a directory last synced that long ago is
+// idle. None is when the limit is off.
+func (r cleanupRules) isPastIdleLimit(age time.Duration) bool {
+	return r.idleAfter > 0 && age > r.idleAfter
+}
+
+// canJudge reports whether dir's marker is good enough to delete by: written by
+// this machine for this very directory, with a full source path and a sync
+// time, and by a project that allows it. A marker without a directory name
+// comes from an older rr, which recorded neither that nor the project's choice,
+// so only a pass the user asked for goes by one. A sync time in the future
+// needs no check: its age is negative, which no limit lets through.
+func (r cleanupRules) canJudge(dir syncedDir) bool {
+	marker := dir.marker
+	if marker == nil || optedOut(*marker) {
+		return false
+	}
+	if marker.RemoteDir != dir.name && (marker.RemoteDir != "" || !r.requested) {
+		return false
+	}
+	return marker.provablySyncedBy(r.self) &&
 		filepath.IsAbs(marker.SourcePath) &&
 		!marker.SyncedAt.IsZero()
 }
@@ -163,6 +153,13 @@ func (r cleanupRules) isTrustworthy(marker *SourceMarker) bool {
 // optedOut reports whether the project had pruning turned off when it synced.
 func optedOut(marker SourceMarker) bool {
 	return marker.AutoPrune != nil && !*marker.AutoPrune
+}
+
+// isDeleted reports whether the local path is gone for good. Not being able to
+// tell counts as no.
+func (r cleanupRules) isDeleted(path string) bool {
+	exists, err := r.local.exists(path)
+	return err == nil && !exists && !r.mayBeUnmounted(path)
 }
 
 // mayBeUnmounted reports whether a missing path could be on a disk that isn't

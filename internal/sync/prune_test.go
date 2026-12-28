@@ -77,7 +77,7 @@ func TestPrune_RemovesAndReports(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, pruned)
 	assert.Equal(t, want, reported)
-	assert.ElementsMatch(t, []string{trashDirName, config.ProjectName(), "unrelated"}, dirNames(t, f.parent))
+	assert.ElementsMatch(t, []string{trashName(), config.ProjectName(), "unrelated"}, dirNames(t, f.parent))
 	waitForEmptyTrash(t, f.parent)
 }
 
@@ -103,7 +103,7 @@ func TestPrune_OneFailureDoesNotStopTheRest(t *testing.T) {
 // been there for over a day.
 func TestPrune_FinishesEarlierRemovals(t *testing.T) {
 	f := newPruneHost(t)
-	trash := filepath.Join(f.parent, trashDirName)
+	trash := filepath.Join(f.parent, trashName())
 	fresh := fmt.Sprintf("app-%d.1", time.Now().Add(-time.Hour).Unix())
 	makeTree(t, filepath.Join(trash, fresh))
 
@@ -199,7 +199,7 @@ func TestListRemoteDirs(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "a file"), nil, 0o644))
 		require.NoError(t, os.Symlink(filepath.Join(parent, "with marker"), filepath.Join(parent, "a link")))
 		trashed := fmt.Sprintf("old app-%d.9", time.Now().Add(-2*time.Hour).Unix())
-		require.NoError(t, os.MkdirAll(filepath.Join(parent, trashDirName, trashed), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(parent, trashName(), trashed), 0o755))
 
 		dirs, trash, err := listRemoteDirs(conn, parent)
 		require.NoError(t, err)
@@ -211,7 +211,7 @@ func TestListRemoteDirs(t *testing.T) {
 			{name: "nul", markerBroken: true},
 		}, dirs)
 		require.Len(t, trash, 1)
-		assert.Equal(t, trashed, trash[0].name)
+		assert.Equal(t, trashName()+"/"+trashed, trash[0].path)
 		assert.InDelta(t, 2*time.Hour, trash[0].age, float64(time.Minute))
 	})
 
@@ -258,23 +258,22 @@ func TestDiskTree(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("reads the project's choice without applying its config", func(t *testing.T) {
-		t.Cleanup(func() { config.SetWorktreeIsolation(true) })
-		before := config.ProjectName()
-		for content, want := range map[string]pruneSetting{
-			"version: 1\n": pruneAllowed,
-			"":             pruneAllowed,
-			"version: 1\nsync:\n  prune_worktrees: true\n":                               pruneAllowed,
-			"version: 1\nsync:\n  prune_worktrees: false\n":                              pruneRejected,
-			"version: 1\nsync:\n  worktree_isolation: false\n  prune_worktrees: false\n": pruneRejected,
-			"sync: [not, a, mapping]\n":                                                  pruneRejected,
-			"sync:\n\tprune_worktrees: true\n":                                           pruneRejected,
+	t.Run("reads the project's choice", func(t *testing.T) {
+		for content, want := range map[string]bool{
+			"version: 1\n": true,
+			"":             true,
+			"version: 1\nsync:\n  prune_worktrees: true\n":  true,
+			"version: 1\nsync:\n  prune_worktrees: false\n": false,
+			"sync: [not, a, mapping]\n":                     false,
+			"sync:\n\tprune_worktrees: true\n":              false,
 		} {
 			source := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(source, config.ConfigFileName), []byte(content), 0o644))
-			assert.Equal(t, want, disk.pruneSetting(source), content)
+			assert.Equal(t, want, disk.allowsPrune(source), content)
 		}
-		assert.Equal(t, before, config.ProjectName(), "another project's worktree_isolation must not reach this run")
-		assert.Equal(t, pruneUnknown, disk.pruneSetting(t.TempDir()))
+		assert.True(t, disk.allowsPrune(t.TempDir()), "no config file, so the default")
+		unreadable := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(unreadable, config.ConfigFileName), 0o755))
+		assert.False(t, disk.allowsPrune(unreadable))
 	})
 }

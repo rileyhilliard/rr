@@ -16,8 +16,10 @@ import (
 // it, which is instant, and the trash is deleted in the background. Whatever a
 // background delete didn't finish is still in the trash for the next pass.
 
-// trashDirName is the trash directory in the parent of the synced directories.
-const trashDirName = ".rr-trash"
+// trashDir is the name of the trash directory in the parent of the synced
+// directories, for use inside double quotes in a script. Each user has their
+// own, because users who share a parent can't delete each other's files.
+const trashDir = `.rr-trash-$(id -u)`
 
 // trashOverdue is how long an entry may sit in the trash before it counts as
 // one that can't be deleted.
@@ -28,13 +30,14 @@ const trashOverdue = 24 * time.Hour
 // when it was moved. Moving a directory needs write permission on the
 // directory itself. A symlinked trash would have rr delete what's behind it.
 const moveToTrashScript = `CDPATH= cd "$1" || exit 1
-if [ -L ` + trashDirName + ` ]; then
-  echo "` + trashDirName + ` is a symlink" >&2
+trash="` + trashDir + `"
+if [ -L "$trash" ]; then
+  echo "$trash is a symlink" >&2
   exit 1
 fi
-mkdir -p ` + trashDirName + ` || exit 1
+mkdir -p "$trash" || exit 1
 chmod u+rwx "./$2" 2>/dev/null
-mv "./$2" "` + trashDirName + `/$2-$(date +%s).$$"`
+mv "./$2" "$trash/$2-$(date +%s).$$"`
 
 // emptyTrashScript deletes everything in the trash of $1. It ignores the
 // hangup at the end of the SSH session and holds none of its streams, so the
@@ -43,11 +46,12 @@ mv "./$2" "` + trashDirName + `/$2-$(date +%s).$$"`
 // left alone: rm doesn't need them, and package managers hard-link files from
 // a shared store whose modes would change too.
 const emptyTrashScript = `CDPATH= cd "$1" || exit 1
-[ -d ` + trashDirName + ` ] && [ ! -L ` + trashDirName + ` ] || exit 0
+trash="` + trashDir + `"
+[ -d "$trash" ] && [ ! -L "$trash" ] || exit 0
 (
   trap '' HUP
-  find ` + trashDirName + ` -type d ! -perm -700 -exec chmod u+rwx {} \;
-  rm -rf ` + trashDirName + `/*
+  find "$trash" -type d ! -perm -700 -exec chmod u+rwx {} \;
+  rm -rf "$trash"/*
 ) </dev/null >/dev/null 2>&1 &`
 
 // moveToTrash moves the directory called name in parent into the trash. When
@@ -73,7 +77,7 @@ func moveToTrash(conn *host.Connection, parent, currentDir, name string) error {
 func emptyTrash(conn *host.Connection, parent string) error {
 	if _, err := runScript(conn, emptyTrashScript, parent); err != nil {
 		return errors.WrapWithCode(err, errors.ErrSync,
-			fmt.Sprintf("Couldn't start deleting %s/%s", parent, trashDirName),
+			fmt.Sprintf("Couldn't start emptying the trash in %s", parent),
 			"Check the SSH connection. The next sync to this host tries again.")
 	}
 	return nil
@@ -98,20 +102,20 @@ func checkRemovable(parent, currentDir, name string) error {
 
 // trashEntry is something in the trash that isn't deleted yet.
 type trashEntry struct {
-	name string
+	path string        // relative to the parent, trash directory included
 	age  time.Duration // by the host's clock; 0 when the name has no time in it
 }
 
 // newTrashEntry reads an entry's age from its name. hostNow is the host's
 // clock, the one that wrote the name.
-func newTrashEntry(name string, hostNow time.Time) trashEntry {
-	stamp := name[strings.LastIndex(name, "-")+1:]
+func newTrashEntry(path string, hostNow time.Time) trashEntry {
+	stamp := path[strings.LastIndex(path, "-")+1:]
 	seconds, _, _ := strings.Cut(stamp, ".")
 	movedAt, err := strconv.ParseInt(seconds, 10, 64)
 	if err != nil {
-		return trashEntry{name: name}
+		return trashEntry{path: path}
 	}
-	return trashEntry{name: name, age: hostNow.Sub(time.Unix(movedAt, 0))}
+	return trashEntry{path: path, age: hostNow.Sub(time.Unix(movedAt, 0))}
 }
 
 // overdueTrashError returns an ErrSync error naming the entries earlier passes
@@ -120,7 +124,7 @@ func overdueTrashError(parent string, trash []trashEntry) error {
 	var overdue []string
 	for _, entry := range trash {
 		if entry.age > trashOverdue {
-			overdue = append(overdue, parent+"/"+trashDirName+"/"+entry.name)
+			overdue = append(overdue, parent+"/"+entry.path)
 		}
 	}
 	if len(overdue) == 0 {
