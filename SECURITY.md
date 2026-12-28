@@ -6,11 +6,7 @@ If you discover a security vulnerability in Road Runner, please report it respon
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Instead, please email security concerns to the maintainer or open a private security advisory:
-
-1. Go to the [Security Advisories](https://github.com/rileyhilliard/rr/security/advisories) page
-2. Click "New draft security advisory"
-3. Fill in the details of the vulnerability
+Instead, [report it privately on GitHub](https://github.com/rileyhilliard/rr/security/advisories/new). Only you and the maintainers can see the report. Include the steps to reproduce it and the output of `rr version`.
 
 You can expect an initial response within 48 hours. We'll work with you to understand the issue and coordinate a fix.
 
@@ -25,8 +21,4 @@ Security issues we care about:
 
 ## Supported versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 0.1.x   | Yes                |
-
-We only provide security fixes for the latest minor version.
+Only the [latest release](https://github.com/rileyhilliard/rr/releases/latest) gets security fixes. Upgrade to it before reporting, in case the problem is already fixed.
