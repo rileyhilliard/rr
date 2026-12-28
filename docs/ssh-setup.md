@@ -194,7 +194,7 @@ rr runs commands over its own SSH client, not `ssh` (sync uses rsync, which does
 
 | Option | Supported |
 |--------|-----------|
-| `HostName`, `Port`, `User` | Yes |
+| `HostName`, `Port`, `User` | Yes. A user or port in the host's `ssh` entry (`alice@10.0.0.5:2222`) wins over `User` and `Port`, as on `ssh`'s command line |
 | `IdentityFile` | Yes, including several `IdentityFile` lines for one host |
 | `IdentityAgent` (1Password, Secretive, YubiKey agents) | Yes |
 | `IdentitiesOnly` | Yes. Only the agent keys matching the host's `IdentityFile`s (or the default key files, when none is set) are offered, and other default key files are skipped |
@@ -202,7 +202,7 @@ rr runs commands over its own SSH client, not `ssh` (sync uses rsync, which does
 | `ProxyJump` | Yes. rr runs `ssh -W` to the jump host, as OpenSSH does, so the jump host is resolved through your config and your `ssh`. Chains (`a,b`) and `ProxyJump none` work. A `ProxyCommand` on the same host wins, where OpenSSH takes whichever comes first |
 | `StrictHostKeyChecking` | Yes: `yes`, `ask`, `accept-new`, `no`/`off`. See [Host keys](#host-keys) |
 | `UserKnownHostsFile`, `GlobalKnownHostsFile` | Yes, including several paths, `~`, `${VAR}`, `none` and `/dev/null`. Paths rr can't use are skipped with a warning: ones with `%` tokens, ones naming an unset variable, and relative paths. See [Host keys](#host-keys) |
-| `HostKeyAlias` | No. rr checks and records host keys under the `HostName` (and `[host]:port` for a non-default port), so a key `ssh` stored under the alias isn't found |
+| `HostKeyAlias` | Yes, for a plain name: rr checks and records the host's key under the alias, without the port, as `ssh` does. An alias with a port or an IPv6 address in it (`localhost:2222`, `[box]:2200`, `fe80::1`) is ignored with a warning, and the key is checked under the host's address |
 | `Match` blocks | No. Host entries after the first `Match` line aren't seen, so put the hosts rr uses above it |
 
 For authentication, rr tries the SSH agent first, then each `IdentityFile` from your config that the agent doesn't already hold, then `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, and `~/.ssh/id_ecdsa`. It can't prompt for a passphrase, so passphrase-protected keys have to be loaded in the agent.
@@ -286,7 +286,7 @@ ssh -o StrictHostKeyChecking=accept-new your-remote-machine exit
 
 Or set `StrictHostKeyChecking accept-new` for the host in `~/.ssh/config`, and rr records the key itself on the next connection. If the host has `UserKnownHostsFile /dev/null`, accepting the key with `ssh` records it nowhere; use `StrictHostKeyChecking no` for a host like that (a local VM), or point `UserKnownHostsFile` at a real file.
 
-If the key changed and you trust the change, remove the old entry from the file the error names, then connect once to accept the new key. For a port other than 22 the entry is `[host]:port`:
+If the key changed and you trust the change, remove the old entry from the file the error names, then connect once to accept the new key. For a port other than 22 the entry is `[host]:port`, and for a host with a `HostKeyAlias` it's the alias:
 ```bash
 ssh-keygen -R your-remote-machine -f ~/.ssh/known_hosts
 ssh-keygen -R '[your-remote-machine]:2222' -f ~/.ssh/known_hosts
