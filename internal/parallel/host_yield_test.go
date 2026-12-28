@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
@@ -43,10 +44,12 @@ func (f *lockFleet) queueUp(name, dir string, use func()) {
 	h.Dir = dir
 	conn, err := f.connect(name, h)
 	require.NoError(f.t, err)
+	cfg := f.lockCfg
+	cfg.Timeout = time.Hour
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		held, err := lock.Acquire(conn, f.lockCfg, "short run", lock.WithContext(f.t.Context()))
+		held, err := lock.Acquire(conn, cfg, "short run", lock.WithContext(f.t.Context()))
 		if err != nil {
 			return // the test is over
 		}
@@ -59,6 +62,11 @@ func (f *lockFleet) queueUp(name, dir string, use func()) {
 // untilQueued is the shell command that ends once a run waits for a host.
 func (f *lockFleet) untilQueued(name string) string {
 	return "until ls '" + filepath.Join(f.roots[name], "locks", "rr.queue") + "' 2>/dev/null | grep -q .; do sleep 0.02; done"
+}
+
+func (f *lockFleet) queueLength(name string) int {
+	tickets, _ := os.ReadDir(filepath.Join(f.roots[name], "locks", "rr.queue"))
+	return len(tickets)
 }
 
 // firstTask runs one task that starts another run behind itself and ends when
@@ -192,11 +200,7 @@ func TestYield_AfterARefusedTask(t *testing.T) {
 			return nil
 		}
 		f.queueUp("a", t.TempDir(), func() { appendTo(t, j, "short") })
-		queue := filepath.Join(f.roots["a"], "locks", "rr.queue")
-		f.until("the other run is in line", func() bool {
-			tickets, _ := os.ReadDir(queue)
-			return len(tickets) > 0
-		})
+		f.until("the other run is in line", func() bool { return f.queueLength("a") > 0 })
 		return noTool("a")
 	}
 	result := f.run(context.Background(), Config{CheckTask: check}, []string{"a"},
@@ -220,4 +224,93 @@ func TestYield_CtrlCWhileOtherRunsHaveTheHost(t *testing.T) {
 	assert.False(t, two.Ran)
 	assert.True(t, f.isLocked("a"), "the other run keeps the host")
 	close(runIsOver)
+}
+
+// With max_parallel a host can be out of work for a while and come back to
+// find another run on it. This run had the host before, so it waits for it
+// longer than lock.timeout, which is for getting a host in the first place.
+func TestYield_HostThatHadTheLockWaitsLongerThanTheTimeout(t *testing.T) {
+	f := newLockFleet(t, 100*time.Millisecond, "a", "b")
+	dir := t.TempDir()
+	bStarted, bMayEnd := filepath.Join(dir, "started"), filepath.Join(dir, "end")
+	exists := func(file string) func() bool {
+		return func() bool { _, err := os.Stat(file); return err == nil }
+	}
+	// While the first run has a, b takes the only slot, so a has nothing to do
+	// when it comes back and gives up its lock. The second run then gets a, and
+	// keeps it for longer than the timeout once a has work again.
+	one, startOther := f.firstTask("a", t.TempDir(), newJournal(t), func() { f.until("b has the slot", exists(bStarted)) })
+	outOfWork := func() bool { // the order matters: a holds its place in line until it has the lock
+		return exists(bStarted)() && f.queueLength("a") == 0 && !f.isLocked("a")
+	}
+	f.when(outOfWork, func() {
+		f.queueUp("a", t.TempDir(), func() {
+			assert.NoError(t, os.WriteFile(bMayEnd, nil, 0o600))
+			f.until("a waits", f.waiting("a"))
+			time.Sleep(3 * f.lockCfg.Timeout)
+		})
+	})
+	one.AllowedHosts = []string{"a"}
+	f.dialing["b"] = func() { f.until("a goes to the first run", f.yielded("a")) }
+	check := func(conn *host.Connection, task TaskInfo) error {
+		if conn.Name == "a" {
+			return startOther(conn, task)
+		}
+		return nil
+	}
+	result := f.run(context.Background(), Config{MaxParallel: 1, CheckTask: check}, []string{"a", "b"}, one,
+		TaskInfo{Name: "two", Command: "touch '" + bStarted + "'; until [ -e '" + bMayEnd + "' ]; do sleep 0.02; done", AllowedHosts: []string{"b"}},
+		TaskInfo{Name: "three", Command: "true", AllowedHosts: []string{"a"}})
+
+	assert.Equal(t, []string{"one@a", "three@a", "two@b"}, ranOn(result))
+	assert.Empty(t, f.warnings)
+}
+
+// The next task syncs and sets up again after a yield, unless the sync marker
+// shows that nobody else synced to the directory.
+func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
+	marker := func(content string) func(*testing.T, *lockFleet, string) {
+		return func(t *testing.T, _ *lockFleet, file string) {
+			if content != "" {
+				require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+			}
+		}
+	}
+	tests := []struct {
+		name  string
+		ours  string // the marker our sync left
+		found func(t *testing.T, f *lockFleet, file string)
+		keeps bool
+	}{
+		{"same", "mine", marker("mine"), true},
+		{"another sync", "mine", marker("theirs"), false},
+		{"can't be read", "mine", func(t *testing.T, f *lockFleet, file string) {
+			marker("mine")(t, f, file)
+			f.refuse["a"] = func(cmd string) bool { return strings.Contains(cmd, ".rr-source") }
+		}, false},
+		{"none, before and after", "", marker(""), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLockFleet(t, time.Hour, "a")
+			f.noSync["a"] = true // a host with a synced directory
+			tt.found(t, f, filepath.Join(f.hosts["a"].Dir, ".rr-source"))
+			orch := NewOrchestrator(nil, f.hosts, []string{"a"}, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, Config{})
+			orch.connect = f.connect
+			w := &hostWorker{orchestrator: orch, hostName: "a", host: f.hosts["a"]}
+			defer w.close()
+			require.NoError(t, w.ensureConnection())
+			require.NoError(t, w.acquireLock(t.Context(), func() {}))
+			w.synced, w.marker, w.setUp = true, tt.ours, true
+
+			f.queueUp("a", t.TempDir(), func() {})
+			f.until("the other run is in line", func() bool { return f.queueLength("a") > 0 })
+			yielded := false
+			require.NoError(t, w.yieldLock(t.Context(), func() { yielded = true }))
+
+			require.True(t, yielded)
+			assert.Equal(t, tt.keeps, w.synced)
+			assert.Equal(t, tt.keeps, w.setUp)
+		})
+	}
 }

@@ -174,7 +174,7 @@ Setup commands run after the `cd` into the remote project dir, so relative paths
 | `flags` | `[]` | Extra rsync flags (e.g. `--compress`) |
 | `invalidations` | JS and Python lockfiles | Delete a preserved remote dir (e.g. `node_modules/`) when its lockfile changes locally |
 | `worktree_isolation` | `true` | Give each linked git worktree its own remote dir (`<repo>@<worktree>`) |
-| `prune_worktrees` | `true` | After a sync, remove remote dirs nothing needs any more: deleted worktrees, deleted checkouts, and ones not synced for `defaults.prune_idle_days` (global config, 14 by default, `0` keeps them). See `rr prune` in [commands.md](commands.md) |
+| `prune_worktrees` | `true` | After a sync, remove remote dirs nothing needs any more: deleted worktrees, deleted checkouts, and ones not used for `defaults.prune_idle_days` (global config, 14 by default, `0` keeps them). See `rr prune` in [commands.md](commands.md) |
 
 Default excludes: `.git`, `.venv`, `node_modules` (bare patterns, so they match files and symlinks too), `__pycache__/`, `*.pyc`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/`, `.DS_Store`, `*.log`, `.claude/`, `.cursor/`, `.aider/`, `.copilot/`.
 

@@ -31,6 +31,7 @@ type hostWorker struct {
 	// hostLock is nil while the host isn't locked, or locking is off. After a
 	// release that failed it's still set, for the next one to try again.
 	hostLock *lock.Lock
+	hadLock  bool // whether it ever got the host's lock in this run
 
 	// What's done on the host under the lock it holds now (see release).
 	synced   bool
@@ -105,20 +106,24 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 	}
 	w.hostLock = nil
 
-	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
-	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...",
+	opts := []lock.AcquireOption{
 		lock.WithContext(ctx),
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
 			w.reportLockWait(holder)
 			onWait()
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
-	)
+	}
+	if w.hadLock {
+		opts = append(opts, lock.WithReturn())
+	}
+	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
+	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", opts...)
 	if err != nil {
 		return err
 	}
 	hostLock.StartHeartbeat()
-	w.hostLock = hostLock
+	w.hostLock, w.hadLock = hostLock, true
 	w.recordLocalJobs(hostLock)
 	return nil
 }

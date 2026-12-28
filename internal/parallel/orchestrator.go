@@ -205,8 +205,8 @@ func (o *Orchestrator) markReached() {
 
 // reportUnavailable tells the user a host left the run because of cause. A
 // connection that turns out to be dead is the reason, whatever step it broke.
-// task
-// is the one that moves to another host because of it, nil when there is none.
+// task is the one that moves to another host because of it, nil when there is
+// none.
 func (o *Orchestrator) reportUnavailable(hostName string, reason RequeueReason, cause error, task *TaskInfo) {
 	if sshutil.IsConnectionLost(cause) {
 		reason = ConnectionLost

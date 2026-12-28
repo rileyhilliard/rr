@@ -347,6 +347,17 @@ func TestHostLoop_ReportsWhyATaskMoves(t *testing.T) {
 		{want: LockFailed, disable: func(t *testing.T, f *lockFleet) {
 			require.NoError(t, os.WriteFile(filepath.Join(f.roots["a"], "locks"), nil, 0o600)) // so it can't be a directory
 		}},
+		{want: LockLost, disable: func(t *testing.T, f *lockFleet) {
+			info, file := otherRunsLockInfo(t), filepath.Join(f.lockDir("a"), "info.json")
+			taken := false
+			f.refuse["a"] = func(string) bool { // another run takes the lock over right after a got it
+				if _, err := os.Stat(file); err == nil && !taken {
+					taken = true
+					assert.NoError(t, os.WriteFile(file, info, 0o600))
+				}
+				return false
+			}
+		}},
 		{want: SyncFailed, disable: func(_ *testing.T, f *lockFleet) { f.noSync["a"] = true }},
 		{want: MissingRequirements, cfg: Config{CheckTask: refuseOn("a")}, disable: func(*testing.T, *lockFleet) {}},
 	}
@@ -400,4 +411,17 @@ func TestHostLoop_FailedReleaseIsTriedAgain(t *testing.T) {
 	assert.Contains(t, f.warnings["b"], "couldn't release the lock on b")
 	assert.Empty(t, f.waits)
 	assert.False(t, f.isLocked("b"))
+}
+
+// A host that turns out to be down after fail-fast stopped the run takes no
+// task with it, so there's none to report as moved.
+func TestHostLoop_ConnectFailingAfterFailFastMovesNothing(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a", "b")
+	f.down["b"] = true
+	f.dialing["b"] = func() { f.until("a stopped the run", func() bool { return f.ended(1) && !f.isLocked("a") }) }
+	result := f.run(context.Background(), Config{FailFast: true}, []string{"a", "b"},
+		TaskInfo{Name: "one", Command: "exit 3"}, TaskInfo{Name: "two", Command: "true"}, TaskInfo{Name: "three", Command: "true"})
+
+	assert.Equal(t, []string{"one@a!"}, ranOn(result))
+	assert.Empty(t, f.reasons)
 }

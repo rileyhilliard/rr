@@ -38,7 +38,7 @@ rr is pre-1.0, so breaking changes ship in minor releases. [CHANGELOG.md](../CHA
 
 ## Upgrading to v0.31.0 (host cleanup, LOCK_FAILED, reserved names)
 
-**Syncs clean up more on your hosts.** After a sync, rr used to remove the directories of this project's deleted worktrees. It now also removes directories synced from this machine whose local directory is gone, and ones you haven't synced for 14 days, for every project beside this one on the host. An idle project gets a full sync the next time you run it. If you keep something in a synced directory that exists only on the host (a database, build output, a downloaded model), do one of these before you upgrade:
+**Syncs clean up more on your hosts.** After a sync, rr used to remove the directories of this project's deleted worktrees. It now also removes directories synced from this machine whose local directory is gone, and ones you haven't used for 14 days, for every project beside this one on the host. An idle project gets a full sync the next time you run it. If you keep something in a synced directory that exists only on the host (a database, build output, a downloaded model), do one of these before you upgrade:
 
 - Set `sync.prune_worktrees: false` in that project's `.rr.yaml`.
 - Set `defaults.prune_idle_days: 0` in `~/.rr/config.yaml` to keep idle directories of every project.

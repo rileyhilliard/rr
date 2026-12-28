@@ -292,7 +292,7 @@ rr prune                 # Every project host
 rr prune --host m4-mini  # One host
 ```
 
-`removed[].reason` is `worktree_gone` (its git worktree is deleted), `source_gone` (its local directory is deleted) or `idle` (not synced for `defaults.prune_idle_days`, 14 by default). The last two cover every project synced from this machine to the same parent directory. A host that's running something is left alone, reported as `busy`, and rr exits 1. Run `--dry-run` and show the user the list before a real `rr prune`: it deletes installed dependencies along with the synced files.
+`removed[].reason` is `worktree_gone` (its git worktree is deleted), `source_gone` (its local directory is deleted) or `idle` (not used by a sync or `rr exec` for `defaults.prune_idle_days`, 14 by default). The last two cover every project synced from this machine to the same parent directory. A host that's running something is left alone, reported as `busy`, and rr exits 1. Run `--dry-run` and show the user the list before a real `rr prune`: it deletes installed dependencies along with the synced files.
 
 ### `rr hook`
 

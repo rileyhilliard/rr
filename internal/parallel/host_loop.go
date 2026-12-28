@@ -64,8 +64,13 @@ func (w *hostWorker) connected(ctx context.Context) bool {
 }
 
 // leaveUnavailable takes a host that can't run anything out of the run. It has
-// no task in hand, so the report names the one it would have run next.
+// no task in hand, so the report names the one it would have run next. After a
+// stop no task moves anywhere, so there's nothing to report.
 func (w *hostWorker) leaveUnavailable(ctx context.Context, reason RequeueReason, err error) {
+	if ctx.Err() != nil {
+		w.orchestrator.schedule.markDown(w.hostName, err)
+		return
+	}
 	var next *TaskInfo
 	if task, ok := w.orchestrator.schedule.nextPending(w.hostName); ok {
 		next = &task
@@ -166,7 +171,11 @@ func (w *hostWorker) leaveUnlocked(ctx context.Context, err error) {
 		// Nothing to report, but the tasks that waited for this host get err.
 		w.orchestrator.schedule.markDown(w.hostName, err)
 	case errors.IsCode(err, errors.ErrLock): // another run still has the host
-		w.reportLockWarning(fmt.Sprintf("Warning: %s takes no subtasks in this run: %s", w.hostName, errorMessage(err)))
+		subtasks := "no subtasks"
+		if w.hadLock {
+			subtasks = "no more subtasks"
+		}
+		w.reportLockWarning(fmt.Sprintf("Warning: %s takes %s in this run: %s", w.hostName, subtasks, errorMessage(err)))
 		w.orchestrator.schedule.markDown(w.hostName, err)
 		w.settleFault(ctx)
 	default: // the host can't be locked at all, so it's no more use than one that can't be reached
