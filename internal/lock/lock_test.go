@@ -690,8 +690,7 @@ func TestAcquire_MkdirFailsWithoutParent(t *testing.T) {
 	// With /tmp removed, mkdir /tmp/rr.lock should fail
 	_, err := Acquire(conn, cfg, "")
 	require.Error(t, err)
-	// Should timeout because mkdir keeps failing
-	assert.Contains(t, err.Error(), "Lock timeout")
+	assert.Contains(t, err.Error(), "No such file or directory", "the host's own message, not a lock timeout")
 }
 
 // TestAcquire_LockLifecycle tests the complete lock lifecycle:

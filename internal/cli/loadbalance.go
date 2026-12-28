@@ -143,6 +143,25 @@ func lockStealWarn(msg string) {
 	})
 }
 
+// warnHostSkipped says on stderr that the run goes on without hostName,
+// because its lock failed for a reason other than being held.
+func warnHostSkipped(hostName string, err error) {
+	cause := ErrorToJSON(err)
+	msg := fmt.Sprintf("Skipping %s, its lock can't be taken: %s. %s",
+		hostName, strings.TrimSuffix(cause.Message, "."), cause.Suggestion)
+	if PrettyMode() {
+		ui.PrintWarning(msg)
+		return
+	}
+	WritePhaseEvent(PhaseEvent{
+		Type:    "phase",
+		Phase:   "connect",
+		Status:  "warn",
+		Host:    hostName,
+		Details: map[string]interface{}{"message": msg, "error": cause},
+	})
+}
+
 // emitFallbackWarning makes a local fallback unmissable in both output modes.
 // hostName is where the run falls back to: the local host, or "local".
 func emitFallbackWarning(fb fallbackDetail, hostName string) {
@@ -268,7 +287,11 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 
 		// Other lock error (permission denied on lock.dir, SSH failure
 		// mid-acquire, etc.). The host connected, so this is not
-		// unreachability; it's reported below if no host works out.
+		// unreachability; it's reported below if no host works out. A lone
+		// host isn't skipped for another, so its error is the only report.
+		if len(hostNames) > 1 {
+			warnHostSkipped(hostName, err)
+		}
 		conn.Close()
 		attempt.lockErr = err
 		attempts = append(attempts, attempt)
@@ -323,10 +346,8 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 
 	// A host connected but its lock failed: return that error, as the
 	// single-host path does, rather than calling the hosts unreachable.
-	for _, a := range attempts {
-		if a.lockErr != nil {
-			return nil, a.lockErr
-		}
+	if err := firstLockErr(attempts); err != nil {
+		return nil, err
 	}
 
 	// No hosts could be connected to at all. Both non-never local_fallback
@@ -335,6 +356,17 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 		return fallBackLocally(ctx, fallbackDetail{Reason: host.LocalReasonHostsUnreachable}, attempts), nil
 	}
 	return nil, buildConnectionError(attempts)
+}
+
+// firstLockErr returns the first lock failure among attempts that wasn't a
+// held lock, or nil.
+func firstLockErr(attempts []hostAttempt) error {
+	for _, a := range attempts {
+		if a.lockErr != nil {
+			return a.lockErr
+		}
+	}
+	return nil
 }
 
 // ttyCandidates drops local: true hosts from a --tty run's candidates when
@@ -380,8 +412,10 @@ func fallBackLocally(ctx *WorkflowContext, fb fallbackDetail, attempts []hostAtt
 }
 
 // roundRobinWait cycles through locked hosts until one becomes available or
-// timeout. It stops with an ErrInterrupted error when the workflow's context
-// is cancelled (Ctrl+C, SIGTERM).
+// timeout. A host whose lock fails for another reason than being held drops
+// out with a warning; with none left, it returns the lock error a host gave,
+// or ErrSSH if every connection was lost. It stops with an ErrInterrupted
+// error when the workflow's context is cancelled (Ctrl+C, SIGTERM).
 func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg config.LockConfig, command string, allAttempts []hostAttempt, holders []lockHolderDetail) (*findAvailableHostResult, error) {
 	waitTimeout := lockCfg.WaitTimeout
 	if waitTimeout <= 0 {
@@ -442,7 +476,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 		elapsed := time.Since(startTime)
 		if elapsed >= waitTimeout {
 			stop()
-			return nil, buildAllHostsLockedError(lockedHosts, waitTimeout)
+			return nil, buildAllHostsLockedError(stillWaitedOn(lockedHosts), waitTimeout)
 		}
 
 		for i, attempt := range lockedHosts {
@@ -471,21 +505,27 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 			}
 
 			if !errors.Is(err, lock.ErrLocked) {
+				warnHostSkipped(attempt.hostName, err)
 				tickets[i].Leave()
+				// On a dead connection every lock command fails, which says
+				// nothing about the host's lock.
+				if attempt.conn.Alive() {
+					lockedHosts[i].lockErr = err
+				}
 				attempt.conn.Close()
 				lockedHosts[i].conn = nil
 			}
 		}
 
-		aliveCount := 0
-		for _, a := range lockedHosts {
-			if a.conn != nil {
-				aliveCount++
-			}
-		}
-		if aliveCount == 0 {
+		if len(stillWaitedOn(lockedHosts)) == 0 {
 			if spinner != nil {
 				spinner.Fail()
+			}
+			if err := firstLockErr(lockedHosts); err != nil {
+				return nil, err
+			}
+			if err := firstLockErr(allAttempts); err != nil {
+				return nil, err
 			}
 			return nil, rrerrors.New(rrerrors.ErrSSH,
 				"All host connections lost while waiting",
@@ -499,6 +539,17 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 		case <-timer.C:
 		}
 	}
+}
+
+// stillWaitedOn returns the hosts that haven't dropped out of the wait.
+func stillWaitedOn(lockedHosts []hostAttempt) []hostAttempt {
+	waiting := make([]hostAttempt, 0, len(lockedHosts))
+	for _, a := range lockedHosts {
+		if a.conn != nil {
+			waiting = append(waiting, a)
+		}
+	}
+	return waiting
 }
 
 // lockedHostNames lists the hosts a wait is on, for messages.

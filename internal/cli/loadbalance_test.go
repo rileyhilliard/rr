@@ -2,12 +2,19 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -179,4 +186,197 @@ func TestBuildAllHostsLockedError_NoForceUnlockMention(t *testing.T) {
 	assert.Contains(t, err.Error(), "rr unlock --all")
 	assert.Contains(t, err.Error(), "rr test-backend")
 	assert.NotContains(t, err.Error(), "--force-unlock")
+}
+
+// mockLockDir is where the mock hosts below keep their locks, in each mock's
+// own in-memory filesystem.
+const mockLockDir = "/mock-locks"
+
+// waitedOnHost is a host the first pass found locked, as roundRobinWait gets
+// it. state is what the wait then finds there: "free", "held", "full disk"
+// (its lock directory can't be made) or "disconnected".
+func waitedOnHost(t *testing.T, name, state string) hostAttempt {
+	t.Helper()
+	client := sshtesting.NewMockClient(name)
+	switch state {
+	case "free":
+	case "held":
+		require.NoError(t, client.GetFS().MkdirAll(mockLockDir+"/rr.lock"))
+	case "full disk":
+		client.SetCommandResponse(fmt.Sprintf("mkdir %q", mockLockDir+"/rr.lock"), sshtesting.CommandResponse{
+			Stderr:   []byte("mkdir: No space left on device"),
+			ExitCode: 1,
+		})
+	case "disconnected":
+		require.NoError(t, client.Close())
+	default:
+		t.Fatalf("unknown host state %q", state)
+	}
+	return hostAttempt{hostName: name, conn: &host.Connection{Name: name, Alias: name, Client: client}}
+}
+
+// A host whose lock directory can't be made drops out of the wait with a
+// warning. The others are still waited on, and with none left the run fails
+// for the reason the hosts gave.
+func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
+	diskFull := errors.New(errors.ErrLock, "Couldn't create the lock directory on zero: No space left on device", "Free some space.")
+	tests := []struct {
+		name        string
+		states      []string // of hosts "one", "two"
+		firstPass   []hostAttempt
+		wantHost    string
+		wantCode    string
+		wantErr     string
+		notInErr    string
+		wantSkipped []string
+	}{
+		{
+			name:        "another host frees up",
+			states:      []string{"full disk", "free"},
+			wantHost:    "two",
+			wantSkipped: []string{"one"},
+		},
+		{
+			name:        "the other host stays held",
+			states:      []string{"full disk", "held"},
+			wantCode:    errors.ErrLock,
+			wantErr:     "two (held by",
+			notInErr:    "one (held by",
+			wantSkipped: []string{"one"},
+		},
+		{
+			name:        "no host left",
+			states:      []string{"full disk", "full disk"},
+			wantCode:    errors.ErrLock,
+			wantErr:     "No space left on device",
+			notInErr:    "connections lost",
+			wantSkipped: []string{"one", "two"},
+		},
+		{
+			name:        "the other host disconnects",
+			states:      []string{"disconnected", "full disk"},
+			wantCode:    errors.ErrLock,
+			wantErr:     "on two: mkdir: No space left on device",
+			wantSkipped: []string{"one", "two"},
+		},
+		{
+			name:        "every host disconnects",
+			states:      []string{"disconnected", "disconnected"},
+			wantCode:    errors.ErrSSH,
+			wantErr:     "All host connections lost while waiting",
+			wantSkipped: []string{"one", "two"},
+		},
+		{
+			name:        "every host waited on disconnects, one failed before the wait",
+			states:      []string{"disconnected", "disconnected"},
+			firstPass:   []hostAttempt{{hostName: "zero", lockErr: diskFull}},
+			wantCode:    errors.ErrLock,
+			wantErr:     "on zero: No space left on device",
+			wantSkipped: []string{"one", "two"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			lockCfg := config.LockConfig{Enabled: true, WaitTimeout: time.Second, Stale: time.Minute, Dir: mockLockDir}
+			locked := []hostAttempt{waitedOnHost(t, "one", tt.states[0]), waitedOnHost(t, "two", tt.states[1])}
+			attempts := slices.Concat(tt.firstPass, locked)
+
+			var result *findAvailableHostResult
+			var err error
+			stderr := captureStderr(t, func() {
+				result, err = roundRobinWait(&WorkflowContext{}, locked, lockCfg, "rr test", attempts, nil)
+			})
+
+			if tt.wantHost != "" {
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantHost, result.conn.Name)
+				require.NoError(t, result.lock.Release())
+			} else {
+				require.Error(t, err)
+				assert.True(t, errors.IsCode(err, tt.wantCode), "want %s, got %v", tt.wantCode, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				if tt.notInErr != "" {
+					assert.NotContains(t, err.Error(), tt.notInErr)
+				}
+			}
+			var skipped []string
+			for _, ev := range eventsWith(parseEvents(t, stderr), "connect", "warn") {
+				skipped = append(skipped, ev.Host)
+			}
+			assert.Equal(t, tt.wantSkipped, skipped)
+		})
+	}
+}
+
+// firstHostCannotLock makes mkdir fail for the first host that tries to take
+// a lock, and calls real mkdir from the second host on. onSecondHost is shell
+// run as that host starts. Local hosts share one lock dir, so which host is
+// asking shows only in the order: each starts with one mkdir -p.
+func firstHostCannotLock(t *testing.T, onSecondHost string) {
+	t.Helper()
+	realPath, err := exec.LookPath("mkdir")
+	require.NoError(t, err)
+	bin, hostsSeen := t.TempDir(), filepath.Join(t.TempDir(), "hosts")
+	script := fmt.Sprintf(`#!/bin/sh
+REAL=%q
+SEEN=%q
+if [ "$1" = -p ]; then
+  echo x >> "$SEEN"
+  if [ "$(grep -c x "$SEEN")" = 2 ]; then %s; fi
+elif [ "$(grep -c x "$SEEN")" = 1 ]; then
+  echo "mkdir: No space left on device" >&2
+  exit 1
+fi
+exec "$REAL" "$@"
+`, realPath, hostsSeen, onSecondHost)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "mkdir"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// One host whose lock directory can't be made doesn't stop the run from
+// taking, or waiting on, the next host, and stderr says it was skipped and
+// why.
+func TestFindAvailableHost_SkipsHostThatCannotBeLocked(t *testing.T) {
+	tests := []struct {
+		name       string
+		secondHeld bool
+	}{
+		{"next host is free", false},
+		{"next host is held", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			hosts := map[string]config.Host{
+				"one": {Local: true, Dir: t.TempDir()},
+				"two": {Local: true, Dir: t.TempDir()},
+			}
+			ctx, lockCfg := localHostWorkflow(t, hosts, []string{"one", "two"}, config.LocalFallbackNever)
+			onSecondHost := ":"
+			if tt.secondHeld {
+				onSecondHost = fmt.Sprintf(`"$REAL" %q`, lock.LockDir(lockCfg))
+			}
+			firstHostCannotLock(t, onSecondHost)
+
+			var result *findAvailableHostResult
+			var err error
+			stderr := captureStderr(t, func() {
+				result, err = findAvailableHost(ctx, WorkflowOptions{Command: "rr test"})
+			})
+
+			if tt.secondHeld {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "All hosts are locked", "it waited on the held host")
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, "two", result.conn.Name)
+				require.NoError(t, result.lock.Release())
+			}
+			warned := eventsWith(parseEvents(t, stderr), "connect", "warn")
+			require.Len(t, warned, 1)
+			assert.Equal(t, "one", warned[0].Host)
+			assert.Contains(t, warned[0].Details["message"], "No space left on device")
+		})
+	}
 }

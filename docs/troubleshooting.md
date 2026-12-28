@@ -392,6 +392,14 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 2. **A holder hung without exiting** - Its heartbeat keeps the lock fresh; release it by hand
 3. **A killed rr's job is still running on a local host** - If rr was SIGKILLed during a run on a `local: true` host, the job it started keeps running, and its lock stays held until the job exits, even though rr's pid is dead and the heartbeat stopped. The group is `job_pgid` in `<lock.dir>/rr.lock/info.json`: list it with `pgrep -l -g <job_pgid>` and stop it with `kill -- -<job_pgid>`, or wait for it
 
+### "Couldn't create the lock directory"
+
+**Symptom:** The command fails at once with `LOCK_HELD` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When `lock.dir` itself is missing and can't be made, the message is `Couldn't create lock directory at <lock.dir>`.
+
+No other run holds the lock, so waiting or `rr unlock` won't help. The host refused to create the directory, and the message ends with its own reason. Make `lock.dir` writable for the user rr connects as, free some disk space, or set `lock.dir` to another directory. Everyone who shares the host needs the same `lock.dir`, or their runs won't see each other's locks.
+
+With several hosts, rr skips a host like this with a `connect` `warn` event and uses the others. It fails with this error only when no other host is left.
+
 ### "Stopped waiting for the lock on X"
 
 **Symptom:** rr exits 130 with `INTERRUPTED` and "Stopped waiting for the lock on dev" (or a list of hosts).
