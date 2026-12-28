@@ -62,7 +62,6 @@ tasks:
   test-race:
     description: Run tests with race detector
     run: go test -race {args:-./...}
-    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   test-integration:
     description: Run integration tests (requires SSH)
@@ -71,12 +70,10 @@ tasks:
   coverage:
     description: Generate test coverage report (unit tests only)
     run: go test -race -coverprofile=coverage.out -covermode=atomic ./... && go tool cover -func=coverage.out
-    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   coverage-merged:
     description: Generate merged coverage report (unit + integration, mirrors CI)
     run: make coverage-merged
-    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   lint:
     description: Run golangci-lint
@@ -102,7 +99,6 @@ tasks:
   ci:
     description: Run full CI suite locally
     run: make ci
-    hosts: [m4-mini, mbp, m1-mini] # -race needs a C compiler, which prod lacks
 
   clean:
     description: Remove build artifacts
