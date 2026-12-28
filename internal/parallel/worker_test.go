@@ -2,6 +2,7 @@ package parallel
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -367,6 +368,29 @@ func TestHostWorker_DeadConnectionRequeues(t *testing.T) {
 	result, requeue := worker.executeTaskWithRequeue(context.Background(), TaskInfo{Name: "test-task", Command: "echo hello"})
 	assert.True(t, requeue, "a task for a dead connection goes back to the queue")
 	assert.True(t, sshutil.IsConnectionLost(result.Error), "the re-queue notice gets the cause")
+}
+
+// A host that accepts connections but never answers is given up on after the
+// configured probe_timeout, as in a single run.
+func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { silent.Close() })
+	box := config.Host{SSH: []string{silent.Addr().String()}}
+	resolved := &config.ResolvedConfig{Global: &config.GlobalConfig{
+		Defaults: config.GlobalDefaults{ProbeTimeout: 300 * time.Millisecond},
+	}}
+	worker := &hostWorker{
+		orchestrator: NewOrchestrator(nil, map[string]config.Host{"box": box}, nil, resolved, Config{}),
+		hostName:     "box",
+		host:         box,
+	}
+
+	err = worker.ensureConnection(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "within 300ms")
 }
 
 // TestHostWorker_FullCommand_MergesEnvAndSetup checks that parallel subtasks

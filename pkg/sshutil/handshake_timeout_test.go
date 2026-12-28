@@ -272,7 +272,7 @@ func TestDial_AgentThatNeverListsItsKeysIsSkipped(t *testing.T) {
 			}
 
 			assert.Equal(t, []string{
-				"The SSH agent at " + socket + " didn't list its keys within 300ms; trying key files only",
+				"The SSH agent at " + socket + " didn't list its keys within 300ms, maybe because it's waiting for you to approve something; trying key files only",
 			}, warnings())
 		})
 	}

@@ -723,7 +723,7 @@ func openAgent(identityAgent string) *agentSession {
 	signers, err := session.signers()
 	if !limit.Stop() {
 		warnOnce("agent-list:"+socket, fmt.Sprintf(
-			"The SSH agent at %s didn't list its keys within %s; trying key files only", socket, agentListTimeout))
+			"The SSH agent at %s didn't list its keys within %s, maybe because it's waiting for you to approve something; trying key files only", socket, agentListTimeout))
 		session.close()
 		return nil
 	}
