@@ -34,21 +34,24 @@ func TestBuildSnapshotCommand_Linux(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(cmd, "df -P -k /"))
 
 	// The lock read is still the final section.
-	assert.True(t, strings.HasSuffix(cmd, `cat '/tmp/rr.lock/info.json' 2>/dev/null || true`),
+	assert.True(t, strings.HasSuffix(cmd, buildLockSection("/tmp/rr.lock")),
 		"lock section must stay last, got: %s", cmd)
 }
 
 func TestBuildSnapshotCommand_Darwin(t *testing.T) {
 	cmd := BuildSnapshotCommand(PlatformDarwin, "/tmp/rr.lock")
 
-	// Only netstat needs priming on macOS: top -l 1 is already instantaneous.
+	// Only netstat needs priming on macOS: top takes its own two samples.
 	assert.Equal(t, 2, strings.Count(cmd, "netstat -ibn"),
 		"netstat must be sampled twice so network rates have a delta")
-	assert.Equal(t, 1, strings.Count(cmd, "top -l 1"))
-	assert.Equal(t, 1, strings.Count(cmd, "sleep 1"))
-	assert.Less(t, strings.Index(cmd, "sleep 1"), strings.LastIndex(cmd, "netstat -ibn"))
+	// top's one-second gap sits between the two netstat samples, so no sleep.
+	assert.NotContains(t, cmd, "sleep")
+	assert.Equal(t, 1, strings.Count(cmd, "top -l 2 -s 1"))
+	assert.Less(t, strings.Index(cmd, "netstat -ibn"), strings.Index(cmd, "top -l 2 -s 1"))
+	assert.Less(t, strings.Index(cmd, "top -l 2 -s 1"), strings.LastIndex(cmd, "netstat -ibn"))
+	assert.Equal(t, 2, strings.Count(cmd, darwinClockCommand), "each netstat sample is timed")
 
-	assert.True(t, strings.HasSuffix(cmd, `cat '/tmp/rr.lock/info.json' 2>/dev/null || true`),
+	assert.True(t, strings.HasSuffix(cmd, buildLockSection("/tmp/rr.lock")),
 		"lock section must stay last, got: %s", cmd)
 }
 
@@ -194,7 +197,35 @@ func TestParseSnapshotOutput_LinuxRatesAreRealOnFirstRound(t *testing.T) {
 	assert.Equal(t, "go test ./...", lockInfo.Command)
 }
 
+// macOS network rates divide by the time measured between the two netstat
+// samples: top runs in between and takes longer than its one-second gap.
 func TestParseSnapshotOutput_DarwinNetRates(t *testing.T) {
+	const firstClock = "\nkern.monotonicclock_usecs: 9911803164581 34930939425201"
+	tests := []struct {
+		name          string
+		first, second string
+		wantRx        float64
+		wantTx        float64
+	}{
+		{name: "measured gap", first: firstClock,
+			second: "\nkern.monotonicclock_usecs: 9911805664581 34930999425201", wantRx: 2_000, wantTx: 1_000},
+		{name: "no clock", wantRx: 5_000, wantTx: 2_500},
+		{name: "clock missing from the second sample", first: firstClock, wantRx: 5_000, wantTx: 2_500},
+		{name: "clock didn't move", first: firstClock, second: firstClock, wantRx: 5_000, wantTx: 2_500},
+		{name: "clock went backwards", first: firstClock,
+			second: "\nkern.monotonicclock_usecs: 9911801164581 34930939425201", wantRx: 5_000, wantTx: 2_500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDarwinSnapshot(t, tt.first, tt.second, tt.wantRx, tt.wantTx)
+		})
+	}
+}
+
+// testDarwinSnapshot parses a macOS snapshot whose netstat samples end with
+// the given clock lines and checks its metrics and network rates.
+func testDarwinSnapshot(t *testing.T, firstClock, secondClock string, wantRx, wantTx float64) {
+	t.Helper()
 	c := NewCollector(map[string]config.Host{})
 	sep := "\n" + OutputSeparator + "\n"
 
@@ -203,10 +234,10 @@ func TestParseSnapshotOutput_DarwinNetRates(t *testing.T) {
 			"en0   1500  <Link#4>    aa:bb:cc:dd:ee:ff      100     0 " + itoa(ibytes) + "      200     0 " + itoa(obytes) + "     0"
 	}
 
-	payload := netstat(1_000_000, 2_000_000) + sep + strings.Join([]string{
-		"CPU usage: 10.0% user, 5.0% sys, 85.0% idle\nLoad Avg: 1.50, 1.20, 1.00",
+	payload := netstat(1_000_000, 2_000_000) + firstClock + sep + strings.Join([]string{
+		"Load Avg: 1.50, 1.20, 1.00\nCPU usage: 40.0% user, 20.0% sys, 40.0% idle\n\nLoad Avg: 1.50, 1.20, 1.00\nCPU usage: 10.0% user, 5.0% sys, 85.0% idle",
 		"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages active:  100000.\nPages wired down: 50000.\nPages free: 20000.\nhw.memsize: 17179869184",
-		netstat(1_005_000, 2_002_500),
+		netstat(1_005_000, 2_002_500) + secondClock,
 		"", // no GPU
 		"USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND\nroot 1 0.1 0.2 100 200 ? Ss 10:00 0:01 /sbin/launchd",
 		"Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/disk3s1   970000000 300000000 670000000      31% /",
@@ -219,13 +250,14 @@ func TestParseSnapshotOutput_DarwinNetRates(t *testing.T) {
 	require.NotNil(t, metrics)
 	assert.Nil(t, lockInfo)
 
-	// macOS CPU is not delta-based, so it is real from the single top sample.
+	// top's second sample, not the first, which includes its own start-up.
 	assert.InDelta(t, 15.0, metrics.CPU.Percent, 0.01)
 	assert.Equal(t, 10, metrics.CPU.Cores)
 
 	require.NotNil(t, rates)
-	assert.InDelta(t, 5_000.0, rates.RxBytesPerSec, 0.01)
-	assert.InDelta(t, 2_500.0, rates.TxBytesPerSec, 0.01)
+	assert.InDelta(t, wantRx, rates.RxBytesPerSec, 0.01)
+	assert.InDelta(t, wantTx, rates.TxBytesPerSec, 0.01)
+	assert.Len(t, metrics.Network, 1, "the clock line isn't an interface")
 }
 
 func TestParseSnapshotOutput_TruncatedFallsBackToSingleSample(t *testing.T) {
