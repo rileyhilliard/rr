@@ -24,6 +24,8 @@ func TestSubdirCheck(t *testing.T) {
 		{projectDir: "~", path: "..", wantErr: true},
 		{projectDir: "~/app", path: "sub"},
 		{projectDir: "~/app", path: "..", wantErr: true},
+		{projectDir: "~/app", path: "../../~/app", wantErr: true},
+		{projectDir: "~", path: "../~", wantErr: true},
 		{projectDir: "~/../shared", path: "sub"},
 		{projectDir: "~/../shared", path: "..", wantErr: true},
 		{projectDir: ".", path: "sub"},
@@ -56,11 +58,13 @@ func TestSubdirEnter_StartsFromTheProjectRoot(t *testing.T) {
 		"~/app":       "cd ~/'app/sub' && ",
 		"~/../shared": "cd ~/'../shared/sub' && ",
 		"app":         "cd ~/'app/sub' && ",
-		".":           "cd ~/'./sub' && ",
+		".":           "cd ~/'sub' && ",
 	} {
 		t.Run(projectDir, func(t *testing.T) {
-			got := Subdir{Path: "sub", Explicit: true}.Enter(projectDir, "make")
-			assert.Equal(t, want+ShellGroup("make"), got)
+			for _, path := range []string{"sub", "gone/../sub"} {
+				got := Subdir{Path: path, Explicit: true}.Enter(projectDir, "make")
+				assert.Equal(t, want+ShellGroup("make"), got, path)
+			}
 		})
 	}
 }

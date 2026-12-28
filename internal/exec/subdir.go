@@ -2,6 +2,7 @@ package exec
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -20,8 +21,8 @@ type Subdir struct {
 // Check rejects a subdirectory that isn't under projectDir, the project root
 // on the machine the command runs on.
 func (s Subdir) Check(projectDir string) error {
-	root := fromHome(projectDir)
-	if rel, err := filepath.Rel(root, s.in(root)); err == nil && filepath.IsLocal(rel) {
+	_, root := splitHome(projectDir)
+	if rel, err := filepath.Rel(root, path.Join(root, s.Path)); err == nil && filepath.IsLocal(rel) {
 		return nil
 	}
 	if s.Explicit {
@@ -47,12 +48,12 @@ func (s Subdir) Enter(projectDir, cmd string) string {
 	if s.Path == "" {
 		return cmd
 	}
-	root := fromHome(projectDir)
-	cd := "cd " + util.ShellQuotePreserveTilde(s.in(root))
+	home, root := splitHome(projectDir)
+	cd := "cd " + util.ShellQuotePreserveTilde(home+path.Join(root, s.Path))
 	if !s.Explicit {
 		// Braces keep the fallback confined to this cd.
 		cd = fmt.Sprintf("{ %s 2>/dev/null || { cd %s && echo %s >&2; }; }",
-			cd, util.ShellQuotePreserveTilde(root), util.ShellQuote(s.MissingWarning()))
+			cd, util.ShellQuotePreserveTilde(home+root), util.ShellQuote(s.MissingWarning()))
 	}
 	return cd + " && " + ShellGroup(cmd)
 }
@@ -63,17 +64,17 @@ func (s Subdir) MissingWarning() string {
 	return fmt.Sprintf("rr: warning: %s/ isn't on the remote (excluded from sync?), so this ran at the project root", s.Path)
 }
 
-// in joins the subdirectory to root. It doesn't clean the result: that would
-// turn ~/../shared into shared.
-func (s Subdir) in(root string) string {
-	return strings.TrimRight(root, "/") + "/" + s.Path
-}
-
-// fromHome anchors a relative project dir to the home directory it's relative
-// to, so a cd to it works from anywhere.
-func fromHome(projectDir string) string {
-	if strings.HasPrefix(projectDir, "/") || projectDir == "~" || strings.HasPrefix(projectDir, "~/") {
-		return projectDir
+// splitHome splits a project dir into "~/" and the path under it, or "" and
+// the path when it's absolute. A relative dir is relative to home too, so
+// anchoring it there makes a cd to it work from anywhere. The ~ is kept apart
+// because to the path functions it's an ordinary name: they'd turn ~/../shared
+// into shared.
+func splitHome(projectDir string) (home, rest string) {
+	if strings.HasPrefix(projectDir, "/") || filepath.IsAbs(projectDir) {
+		return "", projectDir
 	}
-	return "~/" + projectDir
+	if projectDir == "~" {
+		return "~/", ""
+	}
+	return "~/", strings.TrimPrefix(projectDir, "~/")
 }
