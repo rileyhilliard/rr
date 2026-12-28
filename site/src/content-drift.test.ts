@@ -67,12 +67,12 @@ describe("copy matches the Go source", () => {
     expect(read("internal/cli/json.go")).toContain(`"${code}"`);
   });
 
-  it("uses rr's wait message and its default one-minute wait", () => {
+  it("uses rr's wait message and its default five-minute wait", () => {
     const loadbalance = read("internal/cli/loadbalance.go");
     expect(loadbalance).toContain('"All hosts locked by your own runs (%s); waiting up to %s"');
     expect(loadbalance).toContain('desc = fmt.Sprintf("pid %d: %s", h.Pid, h.Command)');
-    expect(loadbalance).toContain("waitTimeout = 1 * time.Minute");
-    expect(WAIT_TIMEOUT).toBe("1m0s");
+    expect(loadbalance).toContain("waitTimeout = 5 * time.Minute");
+    expect(WAIT_TIMEOUT).toBe("5m0s");
     expect(waitMessage({ id: 1, pid: 7, command: "x" })).toContain("(pid 7: x)");
   });
 

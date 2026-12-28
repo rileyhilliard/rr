@@ -12,7 +12,7 @@ export type QueueState = {
   waiting: Agent[];
 };
 
-export const WAIT_TIMEOUT = "1m0s";
+export const WAIT_TIMEOUT = "5m0s";
 
 export function emptyQueue(hosts: string[]): QueueState {
   return { hosts, holders: {}, waiting: [] };
