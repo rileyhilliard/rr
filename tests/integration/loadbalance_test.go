@@ -363,7 +363,7 @@ lock:
 	_, err := cli.Run(cli.RunOptions{Command: "touch " + marker, Quiet: true})
 
 	require.Error(t, err)
-	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "want a lock error, got: %v", err)
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "want a lock error, got: %v", err)
 	assert.NoFileExists(t, marker, "a lock failure must not fall back to local execution")
 }
 

@@ -1120,7 +1120,7 @@ The same `DialAliases` path backs the monitor's connection pool, so failover beh
 
 ### Lock Management
 
-Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
+Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. Both commands report by exit code whether another run holds the lock or the host refused, so no second round trip can see a lock that has since been released. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
 
 ```mermaid
 stateDiagram-v2
@@ -1135,7 +1135,9 @@ stateDiagram-v2
     RemoveLock --> CheckDeadHolder: Lock removed (warning emitted)
 
     CreateLock --> LockAcquired: mkdir succeeds
-    CreateLock --> Wait: mkdir fails (held)
+    CreateLock --> Wait: mkdir fails, lock dir exists (held)
+    CreateLock --> CreateLock: mkdir fails, no lock dir (just released), up to 3 tries
+    CreateLock --> Failed: still no lock dir, or info.json can't be written
 
     Wait --> CheckDeadHolder: 2s elapsed
     Wait --> Timeout: lock.timeout exceeded
@@ -1146,10 +1148,14 @@ stateDiagram-v2
     Heartbeat --> [*]: Release() stops heartbeat, rm -rf lock dir
     Timeout --> [*]: Error names the holder and suggests rr unlock
     Interrupted --> [*]: ErrInterrupted, nothing ran
+    Failed --> [*]: ErrLockFailed with the host's own message
 
     style LockAcquired fill:#dcfce7,stroke:#10b981,stroke-width:2px
     style Timeout fill:#fee2e2,stroke:#ef4444,stroke-width:2px
+    style Failed fill:#fee2e2,stroke:#ef4444,stroke-width:2px
 ```
+
+A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. A lock the host can't create, write or remove is `ErrLockFailed` (`LOCK_FAILED`), where waiting doesn't help. A lock command that never ran because the connection dropped is `ErrSSH`. In a pool, a host with either of the last two drops out like one that can't be reached: the load-balanced workflow tries the others, and a parallel worker hands its subtask back to the queue. With no host left, the run or its subtasks fail with the lock error.
 
 **Lock file structure:**
 

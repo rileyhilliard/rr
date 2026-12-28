@@ -20,6 +20,7 @@ func TestErrorCodes(t *testing.T) {
 		ErrConfigNotFound,
 		ErrHostNotFound,
 		ErrDependency,
+		ErrLockFailed,
 	}
 
 	for _, code := range codes {

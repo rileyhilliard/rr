@@ -121,22 +121,31 @@ EOF`
 	assert.Equal(t, "hello world", string(content))
 }
 
-// With set -C (noclobber) the write only happens when the file is new, as a
-// shell does it.
-func TestMockClient_Exec_CatWriteNoClobber(t *testing.T) {
+// The two commands that take rr's lock check for themselves why they failed,
+// with an exit code for each reason.
+func TestMockClient_Exec_LockCommands(t *testing.T) {
 	client := NewMockClient("testhost")
-	write := func(content string) int {
-		_, _, code, err := client.Exec("set -C; cat > \"/tmp/file.txt\" << 'EOF'\n" + content + "\nEOF")
+	run := func(cmd string) int {
+		_, _, code, err := client.Exec(cmd)
 		require.NoError(t, err)
 		return code
 	}
+	mkdir := func(dir string) int {
+		return run(`mkdir "` + dir + `" || { [ -d "` + dir + `" ] && exit 73; exit 74; }`)
+	}
+	claim := func(content string) int {
+		return run(`f="/tmp/rr.lock/info.json"; set -C; true > "$f" || { [ -f "$f" ] && exit 73; exit 74; }; set +C; printf '%s\n' '` + content + `' > "$f" || exit 74`)
+	}
 
-	assert.Equal(t, 0, write("first"), "a new file is written")
-	assert.NotEqual(t, 0, write("second"), "an existing file is refused")
+	assert.Equal(t, 0, mkdir("/tmp/rr.lock"), "a new directory is created")
+	assert.Equal(t, 73, mkdir("/tmp/rr.lock"), "an existing one is held")
+	assert.Equal(t, 74, mkdir("/missing/rr.lock"), "one without a parent can't be created")
+	assert.Equal(t, 0, claim(`{"user":"first"}`), "a new file is written")
+	assert.Equal(t, 73, claim(`{"user":"second"}`), "an existing file is held")
 
-	content, err := client.GetFS().ReadFile("/tmp/file.txt")
+	content, err := client.GetFS().ReadFile("/tmp/rr.lock/info.json")
 	require.NoError(t, err)
-	assert.Equal(t, "first", string(content))
+	assert.Equal(t, `{"user":"first"}`, string(content))
 }
 
 func TestMockClient_Exec_CatRead(t *testing.T) {
