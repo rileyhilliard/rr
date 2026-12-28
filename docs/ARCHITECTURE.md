@@ -1341,6 +1341,7 @@ rr/
 │   │   ├── orchestrator.go      # Work-stealing queue, host workers, requeue
 │   │   ├── worker.go            # Per-host connect, lock, sync, setup, exec
 │   │   ├── output.go            # Progress/stream/verbose/quiet output modes
+│   │   ├── stream_writer.go     # Passes a running task's output on line by line
 │   │   ├── summary.go           # Result summary rendering
 │   │   ├── types.go
 │   │   └── logs/                # Run log directories and retention (all runs)
