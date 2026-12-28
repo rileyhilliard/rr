@@ -2,6 +2,7 @@ package formatters
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/output"
@@ -26,49 +27,43 @@ type TestSummary struct {
 
 // intentionalZeroFlags are runner flags whose whole purpose is to produce zero
 // executed tests. A run using one of these collected nothing by design, so
-// reporting it as "ran no tests" would be noise.
+// reporting it as "ran no tests" would be noise. --passWithNoTests isn't one:
+// it only tolerates a run without tests, and a filter that matched nothing is
+// still worth reporting (rr reports it without changing the exit code).
 var intentionalZeroFlags = []string{
 	"--collect-only",
 	"--co",
 	"--fixtures",
 	"--markers",
-	"--passwithnotests",
-	"--pass-with-no-tests",
 	"--listtests",
 }
 
 // hasIntentionalZeroFlag reports whether the command opted into a zero-test run.
-//
-// Matches whole tokens, not substrings: "--co" is a prefix of "--cov",
-// "--color", "--config", and "--continue-on-collection-errors", so a substring
-// check would silently disable no-tests detection for `pytest --cov=app -k typo`
-// and most other real CI commands. A flag written as "--flag=value" still
-// matches, since only the part before "=" is compared.
 func hasIntentionalZeroFlag(command string) bool {
-	for _, field := range strings.Fields(strings.ToLower(command)) {
-		name, _, _ := strings.Cut(field, "=")
-		for _, flag := range intentionalZeroFlags {
-			if name == flag {
-				return true
-			}
-		}
-	}
-	return false
+	return hasAnyFlag(command, intentionalZeroFlags)
 }
 
 // nameFilterFlags select tests by name. A run using one where every test was
 // skipped ran nothing the user asked for: the filter matched nothing.
 var nameFilterFlags = []string{"-t", "--testnamepattern", "--test-name-pattern"}
 
-// hasNameFilterFlag reports whether command passes a test-name filter, as a
-// whole token ("-t", "--testNamePattern" or "--testNamePattern=x").
+// hasNameFilterFlag reports whether command passes a test-name filter.
 func hasNameFilterFlag(command string) bool {
+	return hasAnyFlag(command, nameFilterFlags)
+}
+
+// hasAnyFlag reports whether command has one of flags, which are lowercase, in
+// any case, quoted or not, and written as "--flag" or "--flag=value".
+//
+// Matches whole tokens, not substrings: "--co" is a prefix of "--cov",
+// "--color", "--config", and "--continue-on-collection-errors", so a substring
+// check would silently disable no-tests detection for `pytest --cov=app -k typo`
+// and most other real CI commands.
+func hasAnyFlag(command string, flags []string) bool {
 	for _, field := range strings.Fields(strings.ToLower(command)) {
-		name, _, _ := strings.Cut(field, "=")
-		for _, flag := range nameFilterFlags {
-			if name == flag {
-				return true
-			}
+		name, _, _ := strings.Cut(strings.Trim(field, `'"`), "=")
+		if slices.Contains(flags, name) {
+			return true
 		}
 	}
 	return false

@@ -163,10 +163,10 @@ func TestBunTest_Outcome(t *testing.T) {
 			want:    Outcome{Summary: &TestSummary{Skipped: 9, NoTests: true}, NoTests: true},
 		},
 		{
-			name:    "--pass-with-no-tests asks for this",
+			name:    "--pass-with-no-tests tolerates it, and it's still reported",
 			command: "bun test --pass-with-no-tests typo",
 			log:     "bun test v1.4.2 (744846f84)\nThe following filters did not match any test files in --cwd=\"/home/dev/shop\":\n typo\n",
-			want:    Outcome{},
+			want:    noTests,
 		},
 	}
 

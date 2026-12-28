@@ -29,6 +29,28 @@ type Outcome struct {
 	PipedExitCode bool
 }
 
+// TotalSummary adds up the test counts of several runs. ok is false when none
+// of them had any. NoTests is set only when no run ran a test.
+func TotalSummary(outcomes []Outcome) (total TestSummary, ok bool) {
+	total.NoTests = true
+	for i := range outcomes {
+		s := outcomes[i].Summary
+		if s == nil {
+			continue
+		}
+		ok = true
+		total.Passed += s.Passed
+		total.Failed += s.Failed
+		total.Skipped += s.Skipped
+		total.Errors += s.Errors
+		total.NoTests = total.NoTests && s.NoTests
+	}
+	if !ok {
+		return TestSummary{}, false
+	}
+	return total, true
+}
+
 // ansiEscapePattern matches ANSI CSI escape sequences (colors, cursor moves):
 // ESC [, parameter bytes (0x30-0x3F, which includes the ":" in
 // "38:2::255:0:0"), intermediate bytes (0x20-0x2F), a final byte (0x40-0x7E).

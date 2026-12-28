@@ -25,7 +25,7 @@ func TestHasIntentionalZeroFlag(t *testing.T) {
 		{"co abbreviation", "pytest --co tests/", true},
 		{"fixtures", "pytest --fixtures", true},
 		{"markers", "pytest --markers", true},
-		{"passWithNoTests", "jest --passWithNoTests", true},
+		{"passWithNoTests", "jest --passWithNoTests", false},
 		{"listTests", "jest --listTests", true},
 
 		// Flags that merely start with an opt-out flag's name.
@@ -38,7 +38,8 @@ func TestHasIntentionalZeroFlag(t *testing.T) {
 		{"vitest coverage", "vitest run --coverage", false},
 
 		{"flag with = value still matches", "pytest --collect-only=x tests/", true},
-		{"case insensitive", "jest --PASSWITHNOTESTS", true},
+		{"case insensitive", "jest --LISTTESTS", true},
+		{"quoted", "pytest '--collect-only' tests/", true},
 		{"flag name inside a path is not a flag", "pytest tests/--collect-only-fixture", false},
 	}
 

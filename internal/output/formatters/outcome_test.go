@@ -247,9 +247,39 @@ func TestParseRunOutcome_NoTests(t *testing.T) {
 			want:    false,
 		},
 		{
-			name:    "jest passWithNoTests opts into zero tests",
+			name:    "jest passWithNoTests tolerates zero tests, and they're still reported",
 			command: "jest --passWithNoTests",
 			output:  "No tests found, exiting with code 0",
+			want:    true,
+		},
+		{
+			name:    "vitest behind npm test finds no test file",
+			command: "npm test -- 'test/missing.test.js'",
+			output:  "No test files found, exiting with code 1\n\nfilter: test/missing.test.js\n",
+			want:    true,
+		},
+		{
+			name:    "vitest behind npm test finds no test file and passes",
+			command: "npm test -- 'test/missing.test.js' '--passWithNoTests'",
+			output:  " RUN  v3.2.7 /home/dev/shop\n\nNo test files found, exiting with code 0\n",
+			want:    true,
+		},
+		{
+			name:    "a quoted name filter matches no vitest test",
+			command: "npm test -- '-t' 'ZZnone'",
+			output:  " Test Files  3 skipped (3)\n      Tests  12 skipped (12)\n",
+			want:    true,
+		},
+		{
+			name:    "a quoted name filter matches no node test",
+			command: "node --test '--test-name-pattern=ZZnone'",
+			output:  "✔ test/cart.test.js (41.2ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 48.1\n",
+			want:    true,
+		},
+		{
+			name:    "a script that mentions missing tests is not a test run",
+			command: "make report",
+			output:  "docs: No tests found, see README\n",
 			want:    false,
 		},
 		{
@@ -739,4 +769,19 @@ func TestParseRunOutcome_StartMissing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTotalSummary(t *testing.T) {
+	ran := Outcome{Summary: &TestSummary{Passed: 3, Failed: 1, Skipped: 2, Errors: 1}}
+	empty := Outcome{Summary: &TestSummary{NoTests: true}, NoTests: true}
+
+	_, ok := TotalSummary([]Outcome{{}, {}})
+	assert.False(t, ok, "no run had counts")
+
+	total, ok := TotalSummary([]Outcome{ran, {}, empty, ran})
+	assert.True(t, ok)
+	assert.Equal(t, TestSummary{Passed: 6, Failed: 2, Skipped: 4, Errors: 2}, total)
+
+	total, _ = TotalSummary([]Outcome{empty, empty})
+	assert.Equal(t, TestSummary{NoTests: true}, total)
 }
