@@ -3,6 +3,7 @@ package monitor
 import (
 	"bufio"
 	"context"
+	stderrors "errors"
 	"fmt"
 	"regexp"
 	"runtime"
@@ -12,9 +13,11 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
+	"golang.org/x/crypto/ssh"
 )
 
 // cpuJiffies stores CPU jiffies for delta calculation.
@@ -104,6 +107,9 @@ func (c *Collector) CollectStreaming(ctx context.Context) <-chan HostResult {
 
 // CollectStreamingHosts collects metrics from only the specified hosts.
 // This is useful for implementing backoff - skip hosts that are in backoff period.
+// Rounds may overlap and share a host's connection. When it dies, only the
+// first round to notice sends a result for that host, so one lost connection
+// doesn't count as several failures.
 func (c *Collector) CollectStreamingHosts(ctx context.Context, hostList []string) <-chan HostResult {
 	results := make(chan HostResult, len(hostList))
 
@@ -127,6 +133,9 @@ func (c *Collector) CollectStreamingHosts(ctx context.Context, hostList []string
 			defer cancel()
 
 			metrics, hostLock, latency, err := c.collectOneWithContext(hostCtx, alias)
+			if stderrors.Is(err, errAlreadyReported) {
+				return
+			}
 
 			result := HostResult{
 				Alias:   alias,
@@ -170,10 +179,11 @@ func (c *Collector) lockDir() string {
 	return baseDir + "/rr.lock"
 }
 
-// parseLockSection parses the lock info.json payload from the batched metrics
-// output. Returns lock info if locked, nil otherwise (empty section = unlocked).
+// parseLockSection parses the lock section of the batched metrics output (see
+// buildLockSection). Returns lock info if locked, nil otherwise (empty section
+// = unlocked).
 func (c *Collector) parseLockSection(section string) *HostLockInfo {
-	section = strings.TrimSpace(section)
+	heartbeatAge, hasHeartbeat, section := cutHeartbeat(strings.TrimSpace(section))
 	if section == "" {
 		// No lock held
 		return nil
@@ -190,8 +200,14 @@ func (c *Collector) parseLockSection(section string) *HostLockInfo {
 	if c.lockConfig != nil && c.lockConfig.Stale > 0 {
 		staleThreshold = c.lockConfig.Stale
 	}
+	// Judge by the heartbeat, as in lock.Acquire: a long run is still live.
+	// Started is the fallback when the host couldn't stat the file.
+	age := info.Age()
+	if hasHeartbeat {
+		age = heartbeatAge
+	}
 	// A job still running on this machine keeps its lock, as in lock.Acquire.
-	if info.Age() > staleThreshold && !info.HasLiveLocalJob() {
+	if age > staleThreshold && !info.HasLiveLocalJob() {
 		return nil // Stale locks don't count
 	}
 
@@ -201,6 +217,29 @@ func (c *Collector) parseLockSection(section string) *HostLockInfo {
 		Started:  info.Started,
 		Command:  info.Command,
 	}
+}
+
+// cutHeartbeat splits the heartbeat line off a lock section. It returns how
+// long ago the holder last touched info.json, whether the line was there, and
+// the rest of the section. Both times on the line are from the host's clock,
+// so a clock that differs from this machine's doesn't matter.
+func cutHeartbeat(section string) (age time.Duration, ok bool, rest string) {
+	line, found := strings.CutPrefix(section, heartbeatPrefix)
+	if !found {
+		return 0, false, section
+	}
+	line, rest, _ = strings.Cut(line, "\n")
+
+	fields := strings.Fields(line)
+	if len(fields) != 2 {
+		return 0, false, rest
+	}
+	touched, touchedErr := strconv.ParseInt(fields[0], 10, 64)
+	now, nowErr := strconv.ParseInt(fields[1], 10, 64)
+	if touchedErr != nil || nowErr != nil {
+		return 0, false, rest
+	}
+	return time.Duration(now-touched) * time.Second, true, rest
 }
 
 // collectOneWithContext gathers metrics from a single host with context for timeout.
@@ -218,54 +257,92 @@ func (c *Collector) collectOneWithContext(ctx context.Context, alias string) (*H
 		return c.collectLocal(ctx, alias)
 	}
 
-	// Get connection with platform detection
-	client, platform, err := c.pool.GetWithPlatform(alias)
+	run, err := c.runRemote(ctx, alias, BuildMetricsCommand)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, run.latency, err
 	}
+	metrics, lockInfo := c.parseOutput(alias, run.platform, run.output)
+	return metrics, lockInfo, run.latency, nil
+}
 
-	// First, measure actual SSH latency with a lightweight probe command.
-	// This gives us real network latency, not metrics collection time.
-	probeLatency, err := c.probeLatency(ctx, client)
+// errAlreadyReported is a round that lost a connection another round has
+// already reported as lost.
+var errAlreadyReported = stderrors.New("connection loss already reported by another round")
+
+// remoteRun is what a round got from a remote host. After an error it holds
+// what was learned before it.
+type remoteRun struct {
+	platform Platform
+	latency  time.Duration // zero when the latency probe failed
+	output   string        // combined output of the metrics command
+}
+
+// runRemote runs the command build returns for the host's platform (given the
+// lock dir) over its pooled connection, after measuring latency. The SSH
+// library takes no context: on a connection whose traffic is silently dropped,
+// opening a session or running a command blocks until the OS gives up. So
+// when ctx ends the connection is closed, which fails whichever step is
+// waiting, and the next round dials a new one.
+func (c *Collector) runRemote(ctx context.Context, alias string, build func(Platform, string) string) (remoteRun, error) {
+	var run remoteRun
+
+	client, err := c.pool.Get(ctx, alias)
 	if err != nil {
-		// Probe failed, but we can still try to collect metrics
-		probeLatency = 0
+		return run, err
 	}
+	stopWatching := context.AfterFunc(ctx, func() { c.pool.CloseClient(alias, client) })
+	defer stopWatching()
 
-	// Build and execute the batched metrics command (includes lock status)
-	cmd := BuildMetricsCommand(platform, c.lockDir())
+	run.platform = c.pool.Platform(alias, client)
+
+	// Latency comes from its own lightweight command, so it's network time
+	// and not collection time. Without it we can still try for the metrics.
+	if latency, probeErr := probeLatency(client); probeErr == nil {
+		run.latency = latency
+	}
 
 	// Use embedded ssh.Client's NewSession directly for full session capabilities
 	session, err := client.Client.NewSession()
 	if err != nil {
-		c.pool.CloseOne(alias)
-		return nil, nil, probeLatency, err
+		return run, c.lostConnection(ctx, alias, client, err)
 	}
 	defer session.Close()
 
-	// Run metrics command with timeout (we don't track this time since it's not network latency)
-	type result struct {
-		output []byte
-		err    error
+	out, err := session.CombinedOutput(build(run.platform, c.lockDir()))
+	var exitErr *ssh.ExitError
+	if stderrors.As(err, &exitErr) && ctx.Err() == nil {
+		// The command failed; the connection is fine.
+		return run, err
 	}
-	resultCh := make(chan result, 1)
-
-	go func() {
-		out, err := session.CombinedOutput(cmd)
-		resultCh <- result{out, err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		_ = session.Close()
-		return nil, nil, probeLatency, ctx.Err()
-	case r := <-resultCh:
-		if r.err != nil {
-			return nil, nil, probeLatency, r.err
-		}
-		metrics, lockInfo := c.parseOutput(alias, platform, string(r.output))
-		return metrics, lockInfo, probeLatency, nil
+	if err != nil {
+		return run, c.lostConnection(ctx, alias, client, err)
 	}
+	run.output = string(out)
+	return run, nil
+}
+
+// lostConnection closes a connection that failed with err and returns the
+// error to report: a timeout if ctx ended, errAlreadyReported if another round
+// sharing the connection closed it first, or err.
+func (c *Collector) lostConnection(ctx context.Context, alias string, client *sshutil.Client, err error) error {
+	first := c.pool.CloseClient(alias, client)
+	if ctx.Err() != nil {
+		return endedError(ctx, fmt.Sprintf("Collecting metrics from '%s' timed out", alias))
+	}
+	if !first {
+		return fmt.Errorf("%w: %w", errAlreadyReported, err)
+	}
+	return err
+}
+
+// endedError explains a round whose ctx ended: message and advice when it ran
+// out of time, or ctx's own error when it was canceled. It wraps ctx's error.
+func endedError(ctx context.Context, message string) error {
+	if !stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ctx.Err()
+	}
+	return errors.WrapWithCode(ctx.Err(), errors.ErrSSH, message,
+		"Check that the host is awake and reachable: rr doctor. If it's only slow, raise monitor.timeout in .rr.yaml.")
 }
 
 // collectLocal gathers metrics for a host with local: true by running the
@@ -296,35 +373,20 @@ func (c *Collector) runLocal(ctx context.Context, build func(Platform, string) s
 
 // probeLatency measures the actual SSH round-trip latency using a lightweight command.
 // This is separate from metrics collection time, giving users accurate network latency.
-func (c *Collector) probeLatency(ctx context.Context, client *sshutil.Client) (time.Duration, error) {
+// It blocks until the host answers or client is closed.
+func probeLatency(client *sshutil.Client) (time.Duration, error) {
 	session, err := client.Client.NewSession()
 	if err != nil {
 		return 0, err
 	}
 	defer session.Close()
 
-	// Use a minimal command that completes instantly on the remote
-	type result struct {
-		latency time.Duration
-		err     error
+	start := time.Now()
+	// "echo 1" is fast and reliable across all platforms
+	if _, err := session.Output("echo 1"); err != nil {
+		return 0, err
 	}
-	resultCh := make(chan result, 1)
-
-	go func() {
-		start := time.Now()
-		// "echo 1" is fast and reliable across all platforms
-		_, err := session.Output("echo 1")
-		latency := time.Since(start)
-		resultCh <- result{latency, err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		_ = session.Close()
-		return 0, ctx.Err()
-	case r := <-resultCh:
-		return r.latency, r.err
-	}
+	return time.Since(start), nil
 }
 
 // parseOutput parses the batched command output into HostMetrics and lock status.
@@ -1093,7 +1155,9 @@ func extractAppleGPUStatInt(stats string, re *regexp.Regexp) int64 {
 	return -1
 }
 
-// parseDarwinCPU parses CPU metrics from macOS top command output.
+// parseDarwinCPU parses CPU metrics from macOS top command output. top prints
+// one block per sample and the last one wins, because the first includes top's
+// own start-up.
 func parseDarwinCPU(topOutput string) (*CPUMetrics, error) {
 	metrics := &CPUMetrics{}
 	scanner := bufio.NewScanner(strings.NewReader(topOutput))

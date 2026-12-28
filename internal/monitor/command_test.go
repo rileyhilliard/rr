@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBuildMetricsCommand_Linux(t *testing.T) {
@@ -31,7 +32,7 @@ func TestBuildMetricsCommand_Darwin(t *testing.T) {
 	cmd := BuildMetricsCommand(PlatformDarwin, "/tmp/rr.lock")
 
 	// Should contain macOS-specific commands
-	assert.Contains(t, cmd, "top -l 1")
+	assert.Contains(t, cmd, "top -l 2 -s 1 -n 0")
 	assert.Contains(t, cmd, "vm_stat")
 	assert.Contains(t, cmd, "sysctl hw.memsize")
 	assert.Contains(t, cmd, "netstat -ibn", "-n: resolving addresses to names takes seconds on some networks")
@@ -69,13 +70,14 @@ func TestBuildMetricsCommand_LockSection(t *testing.T) {
 			cmd := BuildMetricsCommand(tt.platform, tt.lockDir)
 
 			// The lock read must be the last section
-			lockSection := `cat '` + tt.lockDir + `/info.json' 2>/dev/null || true`
-			assert.True(t, strings.HasSuffix(cmd, lockSection),
-				"lock section should be the final command, got: %s", cmd)
+			_, lockSection, found := strings.Cut(cmd, `f='`+tt.lockDir+`/info.json'; `)
+			require.True(t, found, "no lock section for the lock dir in: %s", cmd)
+			assert.NotContains(t, lockSection, OutputSeparator)
 
 			// The lock read must be guarded so a missing lock (cat exits nonzero)
 			// cannot abort the whole batched command
-			assert.Contains(t, cmd, lockSection)
+			assert.True(t, strings.HasSuffix(lockSection, `cat "$f" 2>/dev/null || true`),
+				"lock section should be the final command, got: %s", cmd)
 		})
 	}
 }
