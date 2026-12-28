@@ -91,7 +91,7 @@ logs:
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
 | `logs.max_size_mb` | int | `0` | Delete the oldest logs to stay under this total size. `0` disables it. |
 
-Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes everything, `--older 7d` deletes by age). Cleanup only touches directories rr created (named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`). Other folders in `logs.dir`, and symlinks, are left alone, even with `--all`.
+Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`. Cleanup leaves other folders and symlinks alone, so don't keep folders with names like that in `logs.dir`.
 
 ### Host fields
 
