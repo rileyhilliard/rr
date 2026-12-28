@@ -188,7 +188,7 @@ The `dir` field supports these variables:
 
 | Variable | Expands to | Example |
 |----------|------------|---------|
-| `${PROJECT}` | Git repo name (from the `origin` URL, else the repo root's directory name), or the current directory name outside a repo | `myapp` |
+| `${PROJECT}` | Git repo name (from the `origin` URL, else the repo root's directory name). Outside a repo, the name of the directory holding `.rr.yaml`, or the current directory's name when there's no `.rr.yaml` | `myapp` |
 | `${USER}` | Local username | `riley` |
 | `${HOME}` | Remote user's home directory (sent as `~` for the remote shell to expand) | `/home/riley` |
 
@@ -197,6 +197,8 @@ The `dir` field supports these variables:
 dir: ~/projects/${PROJECT}
 # Expands to: ~/projects/myapp
 ```
+
+`${PROJECT}` is the same from every directory of a project. With `--config`, it names the project that file belongs to, not the directory you're in.
 
 **Git worktrees:** in a linked worktree, `${PROJECT}` expands to
 `<repo>@<worktree-name>` (e.g. `myapp@myapp-featurex`), so each worktree
