@@ -349,7 +349,7 @@ func TestExtractTaskFailures_EmptyOutput(t *testing.T) {
 	assert.False(t, hasTail)
 }
 
-// A subtask's error is the same {code, message, suggestion} object as
+// A subtask's error is the same {code, message, cause, suggestion} object as
 // details.error elsewhere, not the pretty-printed text.
 func TestExtractTaskFailures_StructuredError(t *testing.T) {
 	cause := errors.WrapWithCode(&ssh.ExitMissingError{}, errors.ErrSSH,
@@ -364,6 +364,7 @@ func TestExtractTaskFailures_StructuredError(t *testing.T) {
 	assert.Equal(t, &JSONError{
 		Code:       "SSH_CONNECTION_FAILED",
 		Message:    "Lost the connection before the command finished",
+		Cause:      "wait: remote command exited without exit status or exit signal",
 		Suggestion: "Run the command again.",
 	}, failures[0]["error"])
 }
@@ -459,7 +460,7 @@ func TestRenderParallelResult_MachineMode_IncludesFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "")
+		renderParallelResult(result, nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -499,7 +500,7 @@ func TestRenderParallelResult_MachineMode_SuccessHasNoFailures(t *testing.T) {
 	}
 
 	output := captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "")
+		renderParallelResult(result, nil, "test", "", false)
 	})
 
 	var event PhaseEvent
@@ -526,7 +527,7 @@ func TestRenderParallelResult_MachineMode_NoTests(t *testing.T) {
 	}
 
 	event := resultEvent(t, parseEvents(t, captureStderr(t, func() {
-		renderParallelResult(result, nil, "test", "")
+		renderParallelResult(result, nil, "test", "", false)
 	})))
 
 	assert.Equal(t, true, event.Details["no_tests"])

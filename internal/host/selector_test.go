@@ -793,6 +793,19 @@ func TestSelector_LocalFallback_Disabled(t *testing.T) {
 	}
 }
 
+// The local_fallback advice is on its own line, because the advice for the
+// failure can end in a command to copy.
+func TestSelector_LocalFallback_AdviceIsOnItsOwnLine(t *testing.T) {
+	selector := NewSelector(map[string]config.Host{"test": {SSH: []string{closedLocalAddr(t)}, Dir: "/tmp/test"}})
+	defer selector.Close()
+
+	_, err := selector.Select("test")
+
+	var structured *errors.Error
+	require.ErrorAs(t, err, &structured)
+	assert.Regexp(t, `\S\nYou can also set 'local_fallback: true' in \.rr\.yaml`, structured.Suggestion)
+}
+
 func TestSelector_LocalFallback_CachesConnection(t *testing.T) {
 	hosts := map[string]config.Host{
 		"test": {
@@ -1015,6 +1028,9 @@ func TestSelector_SelectByTag_NoTagsConfigured(t *testing.T) {
 	_, err := selector.SelectByTag("any")
 	if err == nil {
 		t.Fatal("SelectByTag should fail when no hosts have tags configured")
+	}
+	if !containsString(err.Error(), "Add tags to your hosts in ~/.rr/config.yaml.") {
+		t.Errorf("error should name the file that has the hosts: %v", err)
 	}
 }
 
