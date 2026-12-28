@@ -1158,7 +1158,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 	if config.HasDependencies(task) {
 		return 1, errors.New(errors.ErrConfig,
 			"Can't use --repeat with tasks that have dependencies",
-			"Define a parallel task that runs it several times instead, or drop --repeat.")
+			"Run its dependencies first, then repeat a task that has no 'depends'.")
 	}
 
 	// Create N synthetic tasks with the same command
