@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -87,7 +88,7 @@ func TestPullSubtaskFiles_LocalHostCopiesPerSubtask(t *testing.T) {
 
 	called := false
 	captureStderr(t, func() {
-		pullSubtaskFiles(tasks, result, hosts, projectDir, func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+		pullSubtaskFiles(tasks, result, hosts, projectDir, func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 			called = true
 			return nil
 		})

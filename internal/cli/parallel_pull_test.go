@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -108,7 +109,7 @@ func TestPullSubtaskFiles_Dirs(t *testing.T) {
 
 	var dests []string
 	captureStderr(t, func() {
-		pullSubtaskFiles(tasks, result, hosts, "", func(_ *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
+		pullSubtaskFiles(tasks, result, hosts, "", func(_ context.Context, _ *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
 			for _, p := range opts.Patterns {
 				dests = append(dests, p.Dest)
 			}
@@ -156,7 +157,7 @@ func TestPullSubtaskFiles(t *testing.T) {
 	}}
 
 	var calls []pullCall
-	pull := func(conn *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
+	pull := func(_ context.Context, conn *host.Connection, opts rrsync.PullOptions, _ io.Writer) error {
 		calls = append(calls, pullCall{name: conn.Name, alias: conn.Alias, dir: conn.Host.Dir, patterns: opts.Patterns})
 		if conn.Name == "box-b" {
 			return fmt.Errorf("rsync: no such file junit.xml")
@@ -202,7 +203,7 @@ func TestPullAndReport_SingleRunShape(t *testing.T) {
 
 	for _, fail := range []bool{false, true} {
 		stderr := captureStderr(t, func() {
-			pullAndReport(conn, rrsync.PullOptions{}, func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+			pullAndReport(context.Background(), conn, rrsync.PullOptions{}, func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 				if fail {
 					return fmt.Errorf("rsync: no such file")
 				}
@@ -238,7 +239,7 @@ func TestPullSubtaskFiles_LocalRunCopiesInPlace(t *testing.T) {
 	result := &parallel.Result{TaskResults: []parallel.TaskResult{{TaskName: "a", Host: "local"}}}
 	called := false
 	captureStderr(t, func() {
-		pullSubtaskFiles(tasks, result, nil, projectDir, func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+		pullSubtaskFiles(tasks, result, nil, projectDir, func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 			called = true
 			return nil
 		})
@@ -257,7 +258,7 @@ func TestPullSubtaskFiles_NeverConnectedSkips(t *testing.T) {
 	tasks := []parallel.TaskInfo{{Name: "a", Pull: []config.PullItem{{Src: "x"}}}}
 	result := &parallel.Result{TaskResults: []parallel.TaskResult{{TaskName: "a", Host: "box-a", ExitCode: 1}}}
 	called := false
-	pullSubtaskFiles(tasks, result, hosts, "", func(*host.Connection, rrsync.PullOptions, io.Writer) error {
+	pullSubtaskFiles(tasks, result, hosts, "", func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 		called = true
 		return nil
 	})
