@@ -876,6 +876,15 @@ func ensureRemoteDir(conn *host.Connection) error {
 			"No SSH connection available",
 			"Connect to the remote host first.")
 	}
-	return runRemoteDirScript(conn.Client, conn.Name, config.ExpandRemote(conn.Host.Dir),
+	remoteDir := config.ExpandRemote(conn.Host.Dir)
+
+	// Some rsync builds before 3.2.4 don't escape these, so the remote shell
+	// cuts the path rsync sends there and rsync writes to the first part.
+	if end := strings.IndexAny(remoteDir, " ;&|<>()"); end > 0 {
+		if err := CheckRemoteDir(conn.Client, conn.Name, remoteDir[:end]); err != nil {
+			return err
+		}
+	}
+	return runRemoteDirScript(conn.Client, conn.Name, remoteDir,
 		"create", createRemoteDirScript+checkRemoteDirScript)
 }

@@ -174,6 +174,33 @@ func TestEnsureRemoteDir_RefusesHomeAndItsParents(t *testing.T) {
 	})
 }
 
+// Some rsync builds before 3.2.4 don't escape these characters, so rsync writes
+// to the part of the path before the first one.
+func TestEnsureRemoteDir_RefusesDirWhoseFirstPartIsHome(t *testing.T) {
+	tests := []struct{ name, dir, refused string }{
+		{name: "tilde and a space", dir: "~ ", refused: "~"},
+		{name: "absolute home and a space", dir: "ROOT/home/me backup/app", refused: "ROOT/home/me"},
+		{name: "parent of home and a space", dir: "ROOT/home old", refused: "ROOT/home"},
+		{name: "absolute home and a separator", dir: "ROOT/home/me;x", refused: "ROOT/home/me"},
+	}
+
+	forEachShell(t, func(t *testing.T, shell, binDir string) {
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				root := remoteTree(t)
+				home := filepath.Join(root, "home", "me")
+				client := &shellClient{shell: shell, binDir: binDir, home: home, startDir: home}
+				before := listTree(t, root)
+
+				err := ensureRemoteDir(shellConn(client, strings.ReplaceAll(tt.dir, "ROOT", root)))
+
+				requireRefused(t, err, strings.ReplaceAll(tt.refused, "ROOT", root))
+				assert.Equal(t, before, listTree(t, root), "a refusal must not create anything")
+			})
+		}
+	})
+}
+
 func TestEnsureRemoteDir_CreatesOtherDirs(t *testing.T) {
 	tests := []struct {
 		name string
