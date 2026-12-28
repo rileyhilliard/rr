@@ -24,6 +24,7 @@ const snapshotInterval = SnapshotSleepSeconds * time.Second
 // deltas), this issues a single SSH command per host that samples the
 // delta-based sources twice, at least a second apart. CPU%, per-core usage,
 // disk I/O rates and network rates are therefore real on the very first call.
+// Each host gets the gap between samples on top of the collection timeout.
 func (c *Collector) CollectSnapshot(ctx context.Context) []HostResult {
 	aliases := c.Hosts()
 	results := make([]HostResult, len(aliases))
@@ -34,7 +35,7 @@ func (c *Collector) CollectSnapshot(ctx context.Context) []HostResult {
 		go func(idx int, alias string) {
 			defer wg.Done()
 
-			hostCtx, cancel := context.WithTimeout(ctx, c.timeout)
+			hostCtx, cancel := context.WithTimeout(ctx, c.timeout+snapshotInterval)
 			defer cancel()
 
 			results[idx] = c.snapshotOne(hostCtx, alias)

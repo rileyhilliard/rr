@@ -1675,7 +1675,7 @@ flowchart TB
 
 **Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool dials all of them in parallel through `host.DialAliases` and keeps the winner, with a short preference grace period so an earlier-listed alias (LAN) can beat a later one (VPN) that answered first. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both. Collection rounds can overlap, so only one dial per host runs at a time and later rounds wait for it.
 
-When a round times out, the pool closes the connection it used and the next round dials a new one. A host that loses power leaves a connection that looks open, and SSH calls on it would block until the OS gives up. Overlapping rounds that shared the connection report the loss once, so it counts as one failure toward the backoff.
+When a round times out, the pool closes the connection it used and the next round dials a new one. A host that loses power leaves a connection that looks open, and SSH calls on it would block until the OS gives up. If another round has finished on the connection in the meantime, only the slow round's session is closed. Overlapping rounds that share a failed dial or a lost connection report it once, so it counts as one failure toward the backoff.
 
 **Streaming results:** `Collector.CollectStreaming` returns a channel. The model consumes one `hostResultMsg` at a time and re-renders, so a fast host shows up immediately instead of waiting on the slowest host in the fleet.
 
@@ -1883,7 +1883,7 @@ The dashboard re-renders on every result, so rendering cost is in the hot path.
 
 **Host unreachable:** the card shows the error and a suggestion, other hosts keep updating, and the host enters backoff after 3 consecutive failures.
 
-**Collection timeout:** bounded by `monitor.timeout` (default 8s) per host. `--once` extends its context by the snapshot's remote sleep on top of that.
+**Collection timeout:** bounded by `monitor.timeout` (default 8s) per host. `--once` gives each host one more second for the gap between the snapshot's two samples.
 
 **Missing GPU tooling:** the GPU section of the batched command is `|| true` guarded, so a host without `nvidia-smi` just has no GPU section. Same for hwmon, diskstats and `df`.
 

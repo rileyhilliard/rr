@@ -83,17 +83,21 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// buildLockSection returns the trailing lock-check fragment of the batched command.
-// It prints a heartbeat line (see heartbeatPrefix), then info.json. The holder
-// touches info.json while it's alive, so its mtime against the host's own clock
-// says whether the lock is live. The line is left out when stat fails.
-// GNU stat takes -c and BSD stat takes -f.
+// lockScript prints a heartbeat line (see heartbeatPrefix) for the info.json at
+// $1, then the file. The holder touches info.json while it's alive, so its
+// mtime against the host's own clock says whether the lock is live. The line
+// is left out when stat fails. GNU stat takes -c and BSD stat takes -f.
 // The "|| true" guard is required: with no lock held, cat fails, and a nonzero
-// exit would abort the whole batched command.
+// exit would fail the whole batched command.
+const lockScript = `m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) && echo "` +
+	heartbeatPrefix + `$m $(date +%s)"; cat "$1" 2>/dev/null || true`
+
+// buildLockSection returns the trailing lock-check fragment of the batched
+// command. The host's login shell runs that command and can be fish, which has
+// no VAR=value assignment, so the script gets its own sh. The path is an
+// argument because fish reads quotes nested inside a quoted script differently.
 func buildLockSection(lockDir string) string {
-	return fmt.Sprintf(
-		`f=%s; m=$(stat -c %%Y "$f" 2>/dev/null || stat -f %%m "$f" 2>/dev/null) && echo "%s$m $(date +%%s)"; cat "$f" 2>/dev/null || true`,
-		shellQuote(lockDir+"/info.json"), heartbeatPrefix)
+	return fmt.Sprintf("sh -c %s sh %s", shellQuote(lockScript), shellQuote(lockDir+"/info.json"))
 }
 
 // buildLinuxCommand returns the batched metrics command for Linux hosts.

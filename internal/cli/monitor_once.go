@@ -129,13 +129,8 @@ func monitorOnceCommand(hostsFilter string, asJSON bool) error {
 	collector.SetTimeout(scope.timeout)
 	defer collector.Close()
 
-	// The snapshot command sleeps 1s on the remote, so the per-host timeout
-	// must cover that on top of connect and collect time.
-	ctx, cancel := context.WithTimeout(context.Background(),
-		scope.timeout+monitor.SnapshotSleepSeconds*time.Second)
-	defer cancel()
-
-	results := collector.CollectSnapshot(ctx)
+	// CollectSnapshot bounds each host by the timeout plus its own sampling gap.
+	results := collector.CollectSnapshot(context.Background())
 	output := buildMonitorOutput(results, time.Now())
 
 	if asJSON {

@@ -1,11 +1,11 @@
 package monitor
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestBuildMetricsCommand_Linux(t *testing.T) {
@@ -70,15 +70,27 @@ func TestBuildMetricsCommand_LockSection(t *testing.T) {
 			cmd := BuildMetricsCommand(tt.platform, tt.lockDir)
 
 			// The lock read must be the last section
-			_, lockSection, found := strings.Cut(cmd, `f='`+tt.lockDir+`/info.json'; `)
-			require.True(t, found, "no lock section for the lock dir in: %s", cmd)
-			assert.NotContains(t, lockSection, OutputSeparator)
-
-			// The lock read must be guarded so a missing lock (cat exits nonzero)
-			// cannot abort the whole batched command
-			assert.True(t, strings.HasSuffix(lockSection, `cat "$f" 2>/dev/null || true`),
-				"lock section should be the final command, got: %s", cmd)
+			// The lock read is the last section. local_host_test.go runs it.
+			lastSection := cmd[strings.LastIndex(cmd, `echo "---"; `):]
+			assert.Contains(t, lastSection, "'"+tt.lockDir+"/info.json'")
 		})
+	}
+}
+
+// quotedRe matches single-quoted strings, which reach the login shell's
+// commands as plain arguments whatever the shell.
+var quotedRe = regexp.MustCompile(`'[^']*'`)
+
+// The login shell runs the batched command, and on a Mac it can be fish, which
+// has no VAR=value assignment. fish rejects the whole command line for one.
+func TestBuildDarwinCommand_LoginShellNeedsNoPOSIXSyntax(t *testing.T) {
+	for _, cmd := range []string{
+		BuildMetricsCommand(PlatformDarwin, "/tmp/rr.lock"),
+		BuildSnapshotCommand(PlatformDarwin, "/tmp/rr.lock"),
+	} {
+		unquoted := quotedRe.ReplaceAllString(cmd, "''")
+		assert.NotRegexp(t, `(^|[;&|(]\s*)\w+=`, unquoted, "a variable assignment")
+		assert.NotContains(t, unquoted, "$(")
 	}
 }
 

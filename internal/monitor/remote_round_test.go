@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -61,9 +62,16 @@ type fakeHost struct {
 	addr   string
 	config *ssh.ServerConfig
 
-	mu     sync.Mutex
-	conns  []*droppableConn // the client side of every connection dialed
-	dropOn string           // drop all traffic on the next command containing this
+	refuse atomic.Bool   // refuse new sessions, as sshd does at MaxSessions
+	fail   atomic.Bool   // the metrics command exits 1
+	hold   atomic.Int32  // how many more metrics commands never finish
+	held   atomic.Int32  // metrics commands that are being held
+	ended  chan struct{} // gets a value when a held command's session ends
+
+	mu          sync.Mutex
+	conns       []*droppableConn // the client side of every connection dialed
+	serverConns []net.Conn       // the server side of the same
+	dropOn      string           // drop all traffic on the next command containing this
 }
 
 func startFakeHost(t *testing.T) *fakeHost {
@@ -77,7 +85,7 @@ func startFakeHost(t *testing.T) *fakeHost {
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	h := &fakeHost{addr: listener.Addr().String(), config: serverConfig}
+	h := &fakeHost{addr: listener.Addr().String(), config: serverConfig, ended: make(chan struct{}, 8)}
 	t.Cleanup(func() {
 		listener.Close()
 		for _, conn := range h.dialed() {
@@ -99,12 +107,19 @@ func startFakeHost(t *testing.T) *fakeHost {
 
 func (h *fakeHost) serve(conn net.Conn) {
 	defer conn.Close()
+	h.mu.Lock()
+	h.serverConns = append(h.serverConns, conn)
+	h.mu.Unlock()
 	_, channels, requests, err := ssh.NewServerConn(conn, h.config)
 	if err != nil {
 		return
 	}
 	go ssh.DiscardRequests(requests)
 	for newChannel := range channels {
+		if h.refuse.Load() {
+			_ = newChannel.Reject(ssh.Prohibited, "open failed")
+			continue
+		}
 		channel, channelRequests, err := newChannel.Accept()
 		if err != nil {
 			return
@@ -126,9 +141,29 @@ func (h *fakeHost) serveSession(channel ssh.Channel, requests <-chan *ssh.Reques
 		}
 		h.dropIfArmed(exec.Command)
 		_ = request.Reply(true, nil)
+		isMetrics := strings.Contains(exec.Command, selfProcessMarker)
+		if isMetrics && h.hold.Add(-1) >= 0 {
+			h.held.Add(1)
+			ssh.DiscardRequests(requests) // returns once the session ends
+			h.ended <- struct{}{}
+			return
+		}
+		var status uint32
+		if isMetrics && h.fail.Load() {
+			status = 1
+		}
 		_, _ = channel.Write([]byte(fakeHostOutput(exec.Command)))
-		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
+	}
+}
+
+// hangUp closes the server's side of every connection.
+func (h *fakeHost) hangUp() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, conn := range h.serverConns {
+		conn.Close()
 	}
 }
 
@@ -336,14 +371,220 @@ func TestCollectStreaming_OverlappingRoundsReportALostConnectionOnce(t *testing.
 		"every round should be waiting on the dropped connection")
 	endFirst()
 
+	results := drain(streams)
+	require.Len(t, results, 1)
+	assert.ErrorIs(t, results[0].Error, context.Canceled)
+}
+
+// startRounds starts n overlapping dashboard rounds.
+func startRounds(ctx context.Context, c *Collector, n int) []<-chan HostResult {
+	streams := make([]<-chan HostResult, n)
+	for i := range streams {
+		streams[i] = c.CollectStreaming(ctx)
+	}
+	return streams
+}
+
+func drain(streams []<-chan HostResult) []HostResult {
 	var results []HostResult
 	for _, stream := range streams {
 		for r := range stream {
 			results = append(results, r)
 		}
 	}
+	return results
+}
+
+// The host closing the connection under several waiting rounds is one failure,
+// reported with what SSH said, and the next round reconnects.
+func TestCollectStreaming_ClosedConnectionIsReportedOnce(t *testing.T) {
+	t.Parallel()
+	c, h := newFakeHostCollector(t)
+	requireCollected(t, collect(t, rounds[0], c, roundDeadline))
+
+	h.hold.Store(3)
+	streams := startRounds(t.Context(), c, 3)
+	require.Eventually(t, func() bool { return h.held.Load() == 3 }, roundDeadline, 5*time.Millisecond,
+		"every round should be waiting on its metrics command")
+	h.hangUp()
+
+	results := drain(streams)
 	require.Len(t, results, 1)
-	assert.ErrorIs(t, results[0].Error, context.Canceled)
+	var lost *ssh.ExitMissingError
+	require.ErrorAs(t, results[0].Error, &lost)
+
+	requireCollected(t, collect(t, rounds[0], c, roundDeadline))
+	assert.Len(t, h.dialed(), 2, "one reconnect")
+}
+
+// A metrics command that fails is the host's answer, so the connection stays.
+func TestRemoteRound_FailedCommandKeepsTheConnection(t *testing.T) {
+	for _, r := range rounds {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			c, h := newFakeHostCollector(t)
+			h.fail.Store(true)
+
+			results := collect(t, r, c, roundDeadline)
+			require.Len(t, results, 1)
+			var exitErr *ssh.ExitError
+			require.ErrorAs(t, results[0].Error, &exitErr)
+			assert.Equal(t, 1, exitErr.ExitStatus())
+			assert.Nil(t, results[0].Metrics)
+
+			h.fail.Store(false)
+			requireCollected(t, collect(t, r, c, roundDeadline))
+			assert.Len(t, h.dialed(), 1)
+		})
+	}
+}
+
+// A host at its session limit refuses this round's session. The connection
+// still works for the rounds that got one, so it stays.
+func TestRemoteRound_RefusedSessionKeepsTheConnection(t *testing.T) {
+	for _, r := range rounds {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			c, h := newFakeHostCollector(t)
+			requireCollected(t, collect(t, r, c, roundDeadline))
+
+			h.refuse.Store(true)
+			results := collect(t, r, c, roundDeadline)
+			require.Len(t, results, 1)
+			var refused *ssh.OpenChannelError
+			require.ErrorAs(t, results[0].Error, &refused)
+
+			h.refuse.Store(false)
+			requireCollected(t, collect(t, r, c, roundDeadline))
+			assert.Len(t, h.dialed(), 1)
+		})
+	}
+}
+
+// Commands that hang can hold every session a connection may have. When the
+// host refuses more and no round has finished for a whole timeout, the next
+// round gets a new connection.
+func TestRemoteRound_RefusedSessionReconnectsWhenNothingFinishes(t *testing.T) {
+	t.Parallel()
+	c, h := newFakeHostCollector(t)
+	requireCollected(t, collect(t, rounds[0], c, roundDeadline))
+	c.pool.mu.Lock()
+	c.pool.connections["box"].lastReply = time.Now().Add(-2 * c.timeout)
+	c.pool.mu.Unlock()
+
+	h.refuse.Store(true)
+	results := collect(t, rounds[0], c, roundDeadline)
+	require.Len(t, results, 1)
+	var refused *ssh.OpenChannelError
+	require.ErrorAs(t, results[0].Error, &refused)
+
+	h.refuse.Store(false)
+	requireCollected(t, collect(t, rounds[0], c, roundDeadline))
+	assert.Len(t, h.dialed(), 2)
+}
+
+// A round whose command hangs ends alone when a later round has completed on
+// the same connection: its session closes and the connection stays.
+func TestCollectStreaming_SlowRoundLeavesAWorkingConnection(t *testing.T) {
+	t.Parallel()
+	c, h := newFakeHostCollector(t)
+
+	h.hold.Store(1)
+	slow, endSlow := context.WithCancel(t.Context())
+	defer endSlow()
+	streams := startRounds(slow, c, 1)
+	require.Eventually(t, func() bool { return h.held.Load() == 1 }, roundDeadline, 5*time.Millisecond)
+	requireCollected(t, collect(t, rounds[0], c, roundDeadline))
+	endSlow()
+
+	results := drain(streams)
+	require.Len(t, results, 1)
+	require.ErrorIs(t, results[0].Error, context.Canceled)
+	select {
+	case <-h.ended:
+	case <-time.After(roundDeadline):
+		require.FailNow(t, "the slow round's session was left open")
+	}
+	requireCollected(t, collect(t, rounds[0], c, roundDeadline))
+	conns := h.dialed()
+	require.Len(t, conns, 1)
+	assert.False(t, conns[0].closed.Load())
+}
+
+// Rounds that wait on the same dial report its failure once, or one slow dial
+// would put the host in its 30s backoff. Runs on a fake clock.
+func TestCollectStreaming_FailedDialIsReportedOnce(t *testing.T) {
+	refused := errors.New("connection refused")
+	tests := []struct {
+		name    string
+		dial    time.Duration // how long the dial takes to fail
+		wantErr error
+	}{
+		{name: "the dial fails", dial: 3 * time.Second, wantErr: refused},
+		{name: "the rounds time out first", dial: 20 * time.Second, wantErr: context.DeadlineExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := NewCollector(map[string]config.Host{"box": {SSH: []string{"box"}}})
+				c.SetTimeout(8 * time.Second)
+				defer time.Sleep(time.Minute) // every dial has to end before the fake clock stops
+				c.pool.dial = func(string) (*sshutil.Client, string, error) {
+					time.Sleep(tt.dial)
+					return nil, "", refused
+				}
+				// startOverlapping starts three rounds a second apart.
+				startOverlapping := func() []<-chan HostResult {
+					var streams []<-chan HostResult
+					for range 3 {
+						streams = append(streams, c.CollectStreaming(t.Context()))
+						time.Sleep(time.Second)
+					}
+					return streams
+				}
+
+				results := drain(startOverlapping())
+				require.Len(t, results, 1)
+				require.ErrorIs(t, results[0].Error, tt.wantErr)
+
+				time.Sleep(tt.dial)
+				assert.Len(t, drain(startOverlapping()), 1, "the next dial's failure is reported too")
+			})
+		})
+	}
+}
+
+// A dial that finishes after the pool is closed doesn't leave a connection
+// open, and a closed pool doesn't dial.
+func TestPool_ClosedDuringADial(t *testing.T) {
+	t.Parallel()
+	c, h := newFakeHostCollector(t)
+	answer := make(chan struct{})
+	var dials atomic.Int32
+	c.pool.dial = func(alias string) (*sshutil.Client, string, error) {
+		dials.Add(1)
+		select {
+		case <-answer:
+		case <-t.Context().Done():
+			return nil, "", t.Context().Err()
+		}
+		return h.dial(alias)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := c.pool.Get(ctx, "box")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	c.pool.Close()
+	close(answer)
+
+	require.Eventually(t, func() bool {
+		conns := h.dialed()
+		return len(conns) == 1 && conns[0].closed.Load()
+	}, 3*time.Second, 5*time.Millisecond, "the late connection stays open")
+	_, err = c.pool.Get(t.Context(), "box")
+	require.ErrorContains(t, err, "pool is closed")
+	assert.Equal(t, int32(1), dials.Load())
 }
 
 // A host that never finishes connecting ends the round at its timeout. When
@@ -461,12 +702,16 @@ func TestPool_StoreConnectionKeepsThePooledOne(t *testing.T) {
 	pooled, err := c.pool.Get(t.Context(), "box")
 	require.NoError(t, err)
 
-	assert.Same(t, pooled, c.pool.storeConnection("box", pooled, "via-box"))
+	stored, err := c.pool.storeConnection("box", pooled, "via-box")
+	require.NoError(t, err)
+	assert.Same(t, pooled, stored)
 	assert.False(t, h.dialed()[0].closed.Load(), "storing the same connection again leaves it open")
 
 	extra, via, err := h.dial("box")
 	require.NoError(t, err)
-	assert.Same(t, pooled, c.pool.storeConnection("box", extra, via))
+	stored, err = c.pool.storeConnection("box", extra, via)
+	require.NoError(t, err)
+	assert.Same(t, pooled, stored)
 	assert.False(t, h.dialed()[0].closed.Load())
 	assert.True(t, h.dialed()[1].closed.Load())
 }

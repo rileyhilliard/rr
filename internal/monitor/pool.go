@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"sync"
 	"time"
@@ -11,6 +12,9 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
+// errPoolClosed is a connection asked for, or dialed, after Pool.Close.
+var errPoolClosed = stderrors.New("the monitor's connection pool is closed")
+
 // Pool manages a pool of SSH connections for reuse between refresh cycles.
 // It keeps connections alive to avoid the overhead of reconnecting on each metrics collection.
 type Pool struct {
@@ -19,6 +23,7 @@ type Pool struct {
 	dials       map[string]*pendingDial // the dial in progress for each alias
 	hosts       map[string]config.Host
 	timeout     time.Duration
+	closed      bool // set by Close; nothing is dialed or stored after it
 
 	// dial connects to a host and returns the SSH address that answered.
 	// Tests swap it for an in-process server.
@@ -30,14 +35,16 @@ type poolEntry struct {
 	client       *sshutil.Client
 	platform     Platform
 	lastUsed     time.Time
-	connectedVia string // SSH alias that successfully connected (e.g., "m4-tailscale")
+	lastReply    time.Time // when the host last connected or finished a round's metrics command
+	connectedVia string    // SSH alias that successfully connected (e.g., "m4-tailscale")
 }
 
 // pendingDial is a dial in progress. client and err are set before done closes.
 type pendingDial struct {
-	done   chan struct{}
-	client *sshutil.Client
-	err    error
+	done     chan struct{}
+	client   *sshutil.Client
+	err      error
+	reported bool // a round has reported this dial's failure; guarded by Pool.mu
 }
 
 // NewPool creates a new SSH connection pool with host configurations.
@@ -64,8 +71,15 @@ func NewPool(hosts map[string]config.Host, timeout time.Duration) *Pool {
 // that needs it waits for its result. When ctx ends first, Get returns without
 // that result. The dial runs on, and a connection it still makes goes to the
 // pool for a later round.
+//
+// A dial that fails, or outlasts the rounds waiting for it, is one failure: the
+// first round to give up gets the reason and the others get errAlreadyReported.
 func (p *Pool) Get(ctx context.Context, alias string) (*sshutil.Client, error) {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, errPoolClosed
+	}
 	if entry, ok := p.connections[alias]; ok && entry.client != nil {
 		entry.lastUsed = time.Now()
 		p.mu.Unlock()
@@ -81,21 +95,35 @@ func (p *Pool) Get(ctx context.Context, alias string) (*sshutil.Client, error) {
 
 	select {
 	case <-ctx.Done():
-		return nil, endedError(ctx, fmt.Sprintf("Connecting to '%s' timed out", alias))
+		return nil, p.dialFailure(pending, endedError(ctx, fmt.Sprintf("Connecting to '%s' timed out", alias)))
 	case <-pending.done:
-		return pending.client, pending.err
+		if pending.err != nil {
+			return nil, p.dialFailure(pending, pending.err)
+		}
+		return pending.client, nil
 	}
+}
+
+// dialFailure returns err for the first round that gives up on pending, and
+// err marked as errAlreadyReported for the rest.
+func (p *Pool) dialFailure(pending *pendingDial, err error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pending.reported {
+		return fmt.Errorf("%w: %w", errAlreadyReported, err)
+	}
+	pending.reported = true
+	return err
 }
 
 // runDial dials alias, pools the connection and hands the result to every
 // round waiting on pending.
 func (p *Pool) runDial(alias string, pending *pendingDial) {
 	client, sshAddr, err := p.dial(alias)
-	if err != nil {
-		pending.err = err
-	} else {
-		pending.client = p.storeConnection(alias, client, sshAddr)
+	if err == nil {
+		client, err = p.storeConnection(alias, client, sshAddr)
 	}
+	pending.client, pending.err = client, err
 
 	// The connection is pooled by now, so a round that finds no dial in
 	// progress finds the connection instead of dialing again.
@@ -147,25 +175,54 @@ func (p *Pool) dialParallel(alias string, addresses []string) (*sshutil.Client, 
 
 // storeConnection adds a new connection to the pool and returns the pooled
 // one. If the alias already has another connection, that one stays, because a
-// round may be using it, and the new one is closed so it doesn't leak.
-func (p *Pool) storeConnection(alias string, client *sshutil.Client, sshAddr string) *sshutil.Client {
-	p.mu.Lock()
-	pooled := client
-	if entry, ok := p.connections[alias]; ok && entry.client != nil {
-		pooled = entry.client
-	} else {
-		p.connections[alias] = &poolEntry{
-			client:       client,
-			lastUsed:     time.Now(),
-			connectedVia: sshAddr,
-		}
-	}
-	p.mu.Unlock()
-
+// round may be using it. A connection that isn't pooled is closed, or it would
+// leak: the new one in that case, or any that arrives after Close.
+func (p *Pool) storeConnection(alias string, client *sshutil.Client, sshAddr string) (*sshutil.Client, error) {
+	pooled, err := p.addConnection(alias, client, sshAddr)
 	if pooled != client {
 		_ = client.Close()
 	}
-	return pooled
+	return pooled, err
+}
+
+// addConnection puts client in the pool unless the alias already has a
+// connection, and returns the one that's pooled. A closed pool takes none.
+func (p *Pool) addConnection(alias string, client *sshutil.Client, sshAddr string) (*sshutil.Client, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, errPoolClosed
+	}
+	if entry, ok := p.connections[alias]; ok && entry.client != nil {
+		return entry.client, nil
+	}
+	now := time.Now()
+	p.connections[alias] = &poolEntry{
+		client:       client,
+		lastUsed:     now,
+		lastReply:    now,
+		connectedVia: sshAddr,
+	}
+	return client, nil
+}
+
+// markReply records that the host just finished a round's metrics command on
+// client.
+func (p *Pool) markReply(alias string, client *sshutil.Client) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry, ok := p.connections[alias]; ok && entry.client == client {
+		entry.lastReply = time.Now()
+	}
+}
+
+// repliedSince reports whether client is still pooled and has connected or
+// finished a round's metrics command after t.
+func (p *Pool) repliedSince(alias string, client *sshutil.Client, t time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry, ok := p.connections[alias]
+	return ok && entry.client == client && entry.lastReply.After(t)
 }
 
 // Platform returns the platform of the host client is connected to. It's
@@ -201,10 +258,12 @@ func (p *Pool) cachedPlatform(alias string, client *sshutil.Client) Platform {
 	return ""
 }
 
-// Close closes all connections in the pool and clears it.
+// Close closes all connections in the pool and clears it. A dial still running
+// closes its own connection when it finishes.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
 
 	for alias, entry := range p.connections {
 		if entry.client != nil {

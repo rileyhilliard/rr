@@ -107,9 +107,9 @@ func (c *Collector) CollectStreaming(ctx context.Context) <-chan HostResult {
 
 // CollectStreamingHosts collects metrics from only the specified hosts.
 // This is useful for implementing backoff - skip hosts that are in backoff period.
-// Rounds may overlap and share a host's connection. When it dies, only the
-// first round to notice sends a result for that host, so one lost connection
-// doesn't count as several failures.
+// Rounds may overlap and share a host's dial and connection. When either
+// fails, only the first round to notice sends a result for that host, so one
+// failure doesn't count as several.
 func (c *Collector) CollectStreamingHosts(ctx context.Context, hostList []string) <-chan HostResult {
 	results := make(chan HostResult, len(hostList))
 
@@ -265,9 +265,9 @@ func (c *Collector) collectOneWithContext(ctx context.Context, alias string) (*H
 	return metrics, lockInfo, run.latency, nil
 }
 
-// errAlreadyReported is a round that lost a connection another round has
-// already reported as lost.
-var errAlreadyReported = stderrors.New("connection loss already reported by another round")
+// errAlreadyReported is a round that failed with a dial or connection whose
+// failure another round has already reported.
+var errAlreadyReported = stderrors.New("connection failure already reported by another round")
 
 // remoteRun is what a round got from a remote host. After an error it holds
 // what was learned before it.
@@ -282,7 +282,8 @@ type remoteRun struct {
 // library takes no context: on a connection whose traffic is silently dropped,
 // opening a session or running a command blocks until the OS gives up. So
 // when ctx ends the connection is closed, which fails whichever step is
-// waiting, and the next round dials a new one.
+// waiting, and the next round dials a new one. It stays open when only the
+// metrics command is slow and another round has finished on it since.
 func (c *Collector) runRemote(ctx context.Context, alias string, build func(Platform, string) string) (remoteRun, error) {
 	var run remoteRun
 
@@ -290,6 +291,7 @@ func (c *Collector) runRemote(ctx context.Context, alias string, build func(Plat
 	if err != nil {
 		return run, err
 	}
+	joined := time.Now()
 	stopWatching := context.AfterFunc(ctx, func() { c.pool.CloseClient(alias, client) })
 	defer stopWatching()
 
@@ -304,21 +306,64 @@ func (c *Collector) runRemote(ctx context.Context, alias string, build func(Plat
 	// Use embedded ssh.Client's NewSession directly for full session capabilities
 	session, err := client.Client.NewSession()
 	if err != nil {
-		return run, c.lostConnection(ctx, alias, client, err)
+		return run, c.sessionFailure(ctx, alias, client, err)
 	}
 	defer session.Close()
 
-	out, err := session.CombinedOutput(build(run.platform, c.lockDir()))
+	// runCommand returns when ctx ends, so whether to close the connection can
+	// be decided after it.
+	stopWatching()
+	out, err := runCommand(ctx, session, build(run.platform, c.lockDir()))
 	var exitErr *ssh.ExitError
-	if stderrors.As(err, &exitErr) && ctx.Err() == nil {
-		// The command failed; the connection is fine.
+	if err == nil || stderrors.As(err, &exitErr) {
+		c.pool.markReply(alias, client)
+		run.output = out
 		return run, err
 	}
-	if err != nil {
-		return run, c.lostConnection(ctx, alias, client, err)
+	if ctx.Err() != nil && c.pool.repliedSince(alias, client, joined) {
+		return run, collectionEnded(ctx, alias)
 	}
-	run.output = string(out)
-	return run, nil
+	return run, c.lostConnection(ctx, alias, client, err)
+}
+
+// runCommand runs cmd in session and returns its combined output. When ctx
+// ends first it returns ctx's error and leaves the command running until the
+// session or its connection is closed.
+func runCommand(ctx context.Context, session *ssh.Session, cmd string) (string, error) {
+	type result struct {
+		output []byte
+		err    error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		output, err := session.CombinedOutput(cmd)
+		resultCh <- result{output, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case r := <-resultCh:
+		return string(r.output), r.err
+	}
+}
+
+// sessionFailure returns the error to report when the metrics session couldn't
+// be opened. A host that refuses it (sshd allows MaxSessions per connection)
+// has answered, so a connection other rounds are using stays open. If none has
+// finished for a whole timeout, hung commands hold every session and only a
+// new connection helps.
+func (c *Collector) sessionFailure(ctx context.Context, alias string, client *sshutil.Client, err error) error {
+	var refused *ssh.OpenChannelError
+	if !stderrors.As(err, &refused) {
+		return c.lostConnection(ctx, alias, client, err)
+	}
+	err = errors.WrapWithCode(err, errors.ErrSSH, fmt.Sprintf("'%s' refused to open an SSH session", alias),
+		"It may be at its session limit (MaxSessions in sshd_config). Raise that, or set a longer monitor.interval in .rr.yaml.")
+	if ctx.Err() == nil && c.pool.repliedSince(alias, client, time.Now().Add(-c.timeout)) {
+		return err
+	}
+	return c.lostConnection(ctx, alias, client, err)
 }
 
 // lostConnection closes a connection that failed with err and returns the
@@ -327,12 +372,17 @@ func (c *Collector) runRemote(ctx context.Context, alias string, build func(Plat
 func (c *Collector) lostConnection(ctx context.Context, alias string, client *sshutil.Client, err error) error {
 	first := c.pool.CloseClient(alias, client)
 	if ctx.Err() != nil {
-		return endedError(ctx, fmt.Sprintf("Collecting metrics from '%s' timed out", alias))
+		return collectionEnded(ctx, alias)
 	}
 	if !first {
 		return fmt.Errorf("%w: %w", errAlreadyReported, err)
 	}
 	return err
+}
+
+// collectionEnded explains a round whose ctx ended after it connected.
+func collectionEnded(ctx context.Context, alias string) error {
+	return endedError(ctx, fmt.Sprintf("Collecting metrics from '%s' timed out", alias))
 }
 
 // endedError explains a round whose ctx ended: message and advice when it ran

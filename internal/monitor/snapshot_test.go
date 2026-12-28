@@ -211,6 +211,9 @@ func TestParseSnapshotOutput_DarwinNetRates(t *testing.T) {
 			second: "\nkern.monotonicclock_usecs: 9911805664581 34930999425201", wantRx: 2_000, wantTx: 1_000},
 		{name: "no clock", wantRx: 5_000, wantTx: 2_500},
 		{name: "clock missing from the second sample", first: firstClock, wantRx: 5_000, wantTx: 2_500},
+		{name: "clock didn't move", first: firstClock, second: firstClock, wantRx: 5_000, wantTx: 2_500},
+		{name: "clock went backwards", first: firstClock,
+			second: "\nkern.monotonicclock_usecs: 9911801164581 34930939425201", wantRx: 5_000, wantTx: 2_500},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
