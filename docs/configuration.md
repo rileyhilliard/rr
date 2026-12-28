@@ -442,6 +442,15 @@ Use `--tail N` instead of an external pager when you only want the end of the ou
 rr test --tail 20
 ```
 
+## When rr is killed or the connection drops
+
+A command on a remote host stops with the `rr` that started it. If `rr` is killed (`kill -9`, a crash, a second Ctrl+C) or the connection drops while the command runs, the host sends the command and everything running under it SIGTERM, then SIGKILL 3 seconds later. A first Ctrl+C is different: `rr` interrupts the command and leaves it to finish its cleanup.
+
+- **A silent network drop takes longer.** If the network goes away without closing the connection (a laptop goes to sleep, a VPN drops), the host can't tell until its SSH server notices, which can take from minutes to hours. `ClientAliveInterval` in the host's `sshd_config` shortens that.
+- **Background processes of a finished command are left alone**, as in `rr run "server >server.log 2>&1 </dev/null &"`. While the command runs, everything still under its shell is stopped, `setsid` or not; only a process that has left the shell's process tree (`setsid -f`, a double fork) is spared.
+- **To keep a command running without `rr`**, start it in `tmux`, or with `nohup <command> >out.log 2>&1 </dev/null &`. Without the redirects the job holds the run's output open, and the run doesn't finish.
+- **It's best effort.** It takes `ps` and `awk` on the host to find background jobs that have a process group of their own, and one SSH session next to the command's. If the host has no session to spare (`MaxSessions`), the command runs without this; `RR_DEBUG=1` says when. Tools installed by `rr provision` finish installing either way.
+
 ## Sync
 
 Controls file synchronization behavior using rsync.

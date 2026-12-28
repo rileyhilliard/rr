@@ -64,6 +64,7 @@ Sync:
 SSH:
 
 - rr and rsync could reach different machines or users for one host. A user or port in the host's `ssh` entry now wins over `~/.ssh/config` for both, and `HostKeyAlias` is read. (#288, #299, #311)
+- A remote command kept running after rr was killed or lost its connection. rr now stops the command and what it started, within about 3 seconds of the host noticing. (#235)
 - A server that accepted the connection but never answered as SSH held rr forever. rr now gives up after `probe_timeout` and moves on to the next host. (#312)
 - Parallel tasks ignored `probe_timeout` and always waited 5 seconds.
 
