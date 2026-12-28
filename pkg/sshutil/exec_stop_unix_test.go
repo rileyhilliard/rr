@@ -55,7 +55,7 @@ func startExecServer(t *testing.T) *Client {
 // A command whose deadline passes leaves nothing running on the host, even
 // when it ignores SIGINT or left a process in the background, which a shell
 // starts with SIGINT ignored. A cancel (Ctrl+C) only interrupts the command,
-// so its cleanup can finish, but clears what it left behind once it exits.
+// so its cleanup can finish, but clears what it left behind if it exits in time.
 func TestExecStreamContext_StopsCommand(t *testing.T) {
 	old := interruptGrace
 	interruptGrace = 500 * time.Millisecond

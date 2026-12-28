@@ -62,12 +62,13 @@ func (c *Client) ExecStream(cmd string, stdout, stderr io.Writer) (exitCode int,
 var interruptGrace = 3 * time.Second
 
 // ExecStreamContext runs a command with context cancellation support.
-// When the context is cancelled, SIGINT is sent to the remote process. One
-// that's still running after a grace period is left to finish its cleanup,
-// but once it has exited, whatever it left in the background is killed. When
-// the context's deadline passed, the command and everything running under it
-// are killed after the grace period either way: closing a session without a
-// PTY doesn't stop them. Other commands on the connection are left alone.
+// When the context is cancelled, SIGINT is sent to the remote process. If it
+// exits within a grace period, whatever it left in the background is killed.
+// If not, it's left to finish its cleanup, and its background processes are
+// left too. When the context's deadline passed, the command and everything
+// running under it are killed after the grace period either way: closing a
+// session without a PTY doesn't stop them. Other commands on the connection
+// are left alone.
 // Returns the exit code and any error. A command that ran and exited non-zero
 // is not an error. The exit code is -1 with an error if the command couldn't
 // start, the connection dropped before it finished (IsConnectionLost), or its
