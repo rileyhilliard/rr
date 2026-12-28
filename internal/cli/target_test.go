@@ -350,7 +350,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		var exitCode int
 		var runErr error
 		stdout, stderr := runCaptured(t, func() {
-			exitCode, runErr = runRepeated("true", 2, "", "", true)
+			exitCode, runErr = runRepeated("true", 2, "", "", true, "")
 		})
 		require.NoError(t, runErr)
 		assert.Equal(t, 0, exitCode)
@@ -389,7 +389,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 
 		var runErr error
 		stdout, _ := runCaptured(t, func() {
-			_, runErr = runRepeated("true", 2, "", "", true)
+			_, runErr = runRepeated("true", 2, "", "", true, "")
 		})
 		require.NoError(t, runErr)
 		assert.Contains(t, stdout, "Parallel Execution Summary")

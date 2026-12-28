@@ -139,11 +139,11 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true)
 
 	// Build the command
-	cmd := task.Command
 	workDir := task.WorkDir
 	if workDir == "" && w.host.Dir != "" {
 		workDir = config.ExpandRemote(w.host.Dir)
 	}
+	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
 
 	// Execute the command
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
@@ -439,7 +439,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	output := newStreamWriter(w.orchestrator.outputMgr, task, false)
 
 	// Run the command locally
-	cmd := w.command(task.Command, task.Env)
+	cmd := w.command(w.orchestrator.config.Subdir.Enter(task.WorkDir, task.Command), task.Env)
 	cmd.Stdout = output
 	cmd.Stderr = output
 

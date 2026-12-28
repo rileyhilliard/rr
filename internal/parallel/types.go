@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
@@ -36,6 +37,10 @@ type Config struct {
 	SaveLogs    bool          // Write output to log files
 	LogDir      string        // Directory for log files
 	Setup       string        // Command to run once per host before subtasks
+
+	// Subdir is where under its working directory every task's command runs,
+	// once setup has run. The caller has Checked it against every host's dir.
+	Subdir rrexec.Subdir
 
 	// SyncOptions returns the sync options for a host's one sync (nil
 	// callback or nil result: sync's defaults). The CLI supplies it so
