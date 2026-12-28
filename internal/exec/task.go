@@ -229,6 +229,8 @@ func executeCommand(ctx context.Context, conn *host.Connection, cmd string, env 
 // with util.ShellDoubleQuote, so the shell expands $VAR references in them
 // (e.g. PATH: "$HOME/.local/bin:$PATH") while quotes and backticks stay
 // literal, except inside a $(...), which runs as written.
+//
+// The chain follows zshInterruptTrap.
 func BuildCommand(cmd string, env map[string]string, workDir string, setupCommands []string) string {
 	var parts []string
 	if workDir != "" {
@@ -242,8 +244,16 @@ func BuildCommand(cmd string, env map[string]string, workDir string, setupComman
 	}
 	parts = append(parts, ShellGroup(cmd))
 
-	return strings.Join(parts, " && ")
+	return zshInterruptTrap + strings.Join(parts, " && ")
 }
+
+// zshInterruptTrap makes zsh wait for the whole command when it's interrupted.
+// Without a trap, zsh exits as soon as the last process of a pipeline dies, so
+// in `pytest 2>&1 | tee log` rr took the command to be done and killed pytest
+// during its teardown. Other shells wait, and may run what follows the command,
+// so they get no trap. Neither does a terminal (--tty), where a program can
+// handle Ctrl+C and carry on. The syntax has to parse in fish too.
+const zshInterruptTrap = `[ -z "$ZSH_VERSION" ] || [ -t 0 ] || trap 'exit 130' INT; `
 
 // ShellGroup wraps user shell text in a brace group so it acts as a single
 // command in an && chain. The } goes on its own line because a closing
@@ -323,9 +333,9 @@ func BuildRemoteCommand(cmd string, host *config.Host) string {
 	// The rc source command ends with semicolons and || true, so it's safe to concatenate.
 	// A local host skips this: rr's environment already has the session's
 	// setup, and re-sourcing would undo an activated venv or `nvm use`.
-	fullCmd := cmdChain
+	fullCmd := zshInterruptTrap + cmdChain
 	if !host.Local {
-		fullCmd = rcSourceCommand + " " + cmdChain
+		fullCmd = zshInterruptTrap + rcSourceCommand + " " + cmdChain
 	}
 
 	// Wrap in shell (use default login shell if not configured)
