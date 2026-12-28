@@ -43,7 +43,7 @@ func ExpandTilde(path string) string {
 
 // Expand replaces variables in a string with their values.
 // Supported variables:
-//   - ${PROJECT} - git repo name or directory name
+//   - ${PROJECT} - git repo name or project directory name
 //   - ${USER}    - current username
 //   - ${HOME}    - user's home directory (LOCAL - use ExpandRemote for remote paths)
 //
@@ -75,7 +75,7 @@ func Expand(s string) string {
 // ExpandRemote replaces variables in a string intended for a remote host.
 // Unlike Expand, this keeps ${HOME} and ~ as ~ so the remote shell expands them.
 // Supported variables:
-//   - ${PROJECT} - git repo name or directory name (from local context)
+//   - ${PROJECT} - git repo name or project directory name (from local context)
 //   - ${USER}    - current username (from local context)
 //   - ${HOME}    - expands to ~ (for remote shell to expand)
 //   - ~          - kept as ~ (for remote shell to expand)
@@ -144,26 +144,33 @@ func ExpandHost(h Host) Host {
 	return h
 }
 
-// WorktreeInfo describes the git worktree containing the current directory.
+// WorktreeInfo describes the git worktree containing the project.
 type WorktreeInfo struct {
 	IsLinked bool   // true when this is a linked worktree, not the main checkout
 	Name     string // sanitized worktree directory basename (linked only)
 	TopLevel string // absolute path of the worktree root
 }
 
-// projectFacts caches the git-derived facts behind ${PROJECT}. Only the
-// facts are cached, never the final name: the worktree-isolation flag is
-// read per call because global config loads (and could expand strings)
-// before the project config that carries sync.worktree_isolation is
-// available.
+// projectFacts holds the facts behind ${PROJECT}. Only the facts are cached,
+// never the final name: the worktree-isolation flag is read per call because
+// global config loads (and could expand strings) before the project config
+// that carries sync.worktree_isolation is available.
 type projectFacts struct {
 	baseName string
 	worktree WorktreeInfo
 }
 
+// fallbackProjectName is ${PROJECT} when no directory has a usable name.
+const fallbackProjectName = "project"
+
 var (
-	projectFactsOnce  sync.Once
-	projectFactsValue projectFacts
+	// projectMu guards projectRoot and cachedFacts.
+	projectMu sync.Mutex
+	// projectRoot is the directory holding the loaded project config, empty
+	// when there is none. The current directory stands in for it then.
+	projectRoot string
+	// cachedFacts are the facts of projectRoot, nil until first needed.
+	cachedFacts *projectFacts
 
 	// worktreeIsolationDisabled: zero value (false) means isolation is ON,
 	// so the default applies before any config is loaded.
@@ -177,38 +184,75 @@ func SetWorktreeIsolation(enabled bool) {
 	worktreeIsolationDisabled.Store(!enabled)
 }
 
-// resetProjectCache clears cached git facts. Test hook only.
+// setProjectRoot makes dir, the directory holding the project config, the one
+// ${PROJECT} and DetectWorktree describe, so they are the same from every
+// directory of a project. An empty dir means there is no project config. Facts
+// already cached for another directory are dropped, because something may have
+// expanded ${PROJECT} before the config was found.
+func setProjectRoot(dir string) {
+	if dir != "" {
+		// A relative --config path. If the current directory is unknown, the
+		// path as given still leads there.
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+	}
+
+	projectMu.Lock()
+	defer projectMu.Unlock()
+	if dir == projectRoot {
+		return
+	}
+	projectRoot = dir
+	cachedFacts = nil
+}
+
+// resetProjectCache clears the project root and its facts. Test hook only.
 func resetProjectCache() {
-	projectFactsOnce = sync.Once{}
-	projectFactsValue = projectFacts{}
+	projectMu.Lock()
+	defer projectMu.Unlock()
+	projectRoot = ""
+	cachedFacts = nil
 	worktreeIsolationDisabled.Store(false)
 }
 
-// DetectWorktree reports whether the current directory is inside a linked
-// git worktree. Returns the zero value outside a git repository.
-func DetectWorktree() WorktreeInfo {
-	cmd := exec.Command("git", "rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel")
+// gitOutput runs git in dir (the current directory when empty) and returns
+// its trimmed output.
+func gitOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
 	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// DetectWorktree reports whether the project is in a linked git worktree. The
+// project is the directory holding the loaded project config, or the current
+// directory without one. Returns the zero value outside a git repository.
+func DetectWorktree() WorktreeInfo {
+	projectMu.Lock()
+	root := projectRoot
+	projectMu.Unlock()
+	return detectWorktreeIn(root)
+}
+
+// detectWorktreeIn is DetectWorktree for dir (the current directory when
+// empty).
+func detectWorktreeIn(dir string) WorktreeInfo {
+	out, err := gitOutput(dir, "rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel")
 	if err != nil {
 		return WorktreeInfo{}
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(out, "\n")
 	if len(lines) < 3 {
 		return WorktreeInfo{}
 	}
 
-	gitDir, err := filepath.Abs(strings.TrimSpace(lines[0]))
-	if err != nil {
-		return WorktreeInfo{}
-	}
-	commonDir, err := filepath.Abs(strings.TrimSpace(lines[1]))
-	if err != nil {
-		return WorktreeInfo{}
-	}
+	gitDir := gitPathFrom(dir, strings.TrimSpace(lines[0]))
+	commonDir := gitPathFrom(dir, strings.TrimSpace(lines[1]))
 	topLevel := strings.TrimSpace(lines[2])
 
-	if gitDir == commonDir {
+	if sameDir(gitDir, commonDir) {
 		// Main checkout: --git-dir and --git-common-dir are the same .git
 		return WorktreeInfo{TopLevel: topLevel}
 	}
@@ -218,6 +262,37 @@ func DetectWorktree() WorktreeInfo {
 		Name:     sanitizeWorktreeName(filepath.Base(topLevel)),
 		TopLevel: topLevel,
 	}
+}
+
+// gitPathFrom returns a path git printed while running in dir as one that
+// works from the current directory. A relative path is joined as text, without
+// filepath.Join's cleaning: git's ".." is relative to the real directory, so
+// when dir is a symlink only the OS can resolve it.
+func gitPathFrom(dir, path string) string {
+	if dir == "" || filepath.IsAbs(path) {
+		return path
+	}
+	return dir + string(filepath.Separator) + path
+}
+
+// sameDir reports whether a and b are the same directory, whatever symlinks
+// lead to them. If either can't be read, it compares the paths as text.
+func sameDir(a, b string) bool {
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	if aErr == nil && bErr == nil {
+		return os.SameFile(aInfo, bInfo)
+	}
+	return absOrClean(a) == absOrClean(b)
+}
+
+// absOrClean returns path as a cleaned absolute path, or only cleaned when the
+// current directory is unknown.
+func absOrClean(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
 }
 
 // sanitizeWorktreeName restricts a worktree basename to filesystem- and
@@ -241,27 +316,53 @@ func sanitizeWorktreeName(name string) string {
 	return s
 }
 
-// loadProjectFacts computes and caches the repo name and worktree info.
+// loadProjectFacts returns the project's name and worktree info, computing
+// them on first use.
 func loadProjectFacts() projectFacts {
-	projectFactsOnce.Do(func() {
-		facts := projectFacts{worktree: DetectWorktree()}
-
-		// Try git repo name first
-		if name := getGitRepoName(); name != "" {
-			facts.baseName = name
-		} else if cwd, err := os.Getwd(); err == nil {
-			facts.baseName = filepath.Base(cwd)
-		} else {
-			facts.baseName = "project"
+	projectMu.Lock()
+	defer projectMu.Unlock()
+	if cachedFacts == nil {
+		cachedFacts = &projectFacts{
+			baseName: projectBaseNameIn(projectRoot),
+			worktree: detectWorktreeIn(projectRoot),
 		}
+	}
+	return *cachedFacts
+}
 
-		projectFactsValue = facts
-	})
-	return projectFactsValue
+// projectBaseNameIn names the project whose config is in root (empty without
+// a project config): the git repo's name, else the directory's.
+func projectBaseNameIn(root string) string {
+	name := getGitRepoName(root)
+	if name == "" {
+		name = projectDirName(root)
+	}
+	switch name {
+	case "", ".", "..", string(filepath.Separator):
+		// Not a directory name of its own (a project in /, for one). It would
+		// make ~/rr/${PROJECT} the parent of every project, or a directory
+		// above that, and a sync deletes what isn't its own.
+		return fallbackProjectName
+	}
+	return name
+}
+
+// projectDirName returns root's own name, or the current directory's when root
+// is empty. Empty when the current directory is unknown.
+func projectDirName(root string) string {
+	if root != "" {
+		return filepath.Base(root)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(cwd)
 }
 
 // getProject returns the project name for ${PROJECT} expansion.
-// Priority: git repo name > directory name. In a linked git worktree with
+// Priority: git repo name > project root's directory name > current
+// directory's name (only without a project config). In a linked git worktree with
 // worktree isolation enabled (the default), the name is suffixed with the
 // worktree basename ("repo@branch-dir") so each worktree syncs to its own
 // remote directory instead of clobbering the main checkout's.
@@ -273,7 +374,7 @@ func getProject() string {
 	return facts.baseName
 }
 
-// ProjectName returns the expanded ${PROJECT} value for the current tree
+// ProjectName returns the expanded ${PROJECT} value for the project's tree
 // ("<repo>" in the main checkout, "<repo>@<worktree>" in a linked worktree
 // when isolation is on).
 func ProjectName() string {
@@ -309,38 +410,40 @@ func ListWorktreeNames(dir string) (names map[string]bool, ok bool) {
 	return names, true
 }
 
-// getGitRepoName extracts the repository name from git remote origin.
-func getGitRepoName() string {
+// getGitRepoName extracts the name of the repository containing dir from git
+// remote origin.
+func getGitRepoName(dir string) string {
 	// Try to get remote URL
-	cmd := exec.Command("git", "remote", "get-url", "origin")
-	out, err := cmd.Output()
-	if err != nil {
-		// No git remote: name it after the main checkout's directory.
-		return mainCheckoutName()
+	url, err := gitOutput(dir, "remote", "get-url", "origin")
+	if err == nil {
+		if name := extractRepoName(url); name != "" {
+			return name
+		}
 	}
 
-	url := strings.TrimSpace(string(out))
-	return extractRepoName(url)
+	// No git remote, or one that names no repo (a clone of /path/to/repo/.git):
+	// name it after the main checkout's directory.
+	return mainCheckoutName(dir)
 }
 
-// mainCheckoutName returns the directory name of the repository's main
-// checkout, the same from every linked worktree (--show-toplevel would give
+// mainCheckoutName returns the directory name of the main checkout of dir's
+// repository, the same from every linked worktree (--show-toplevel would give
 // the worktree's own directory). Empty outside a git repository.
-func mainCheckoutName() string {
-	out, err := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
-	commonDir := filepath.Clean(strings.TrimSpace(string(out)))
+func mainCheckoutName(dir string) string {
+	out, err := gitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	commonDir := filepath.Clean(out)
 	if err != nil || !filepath.IsAbs(commonDir) {
 		// git older than 2.31 has no --path-format. rev-parse echoes an
 		// unknown flag and exits 0, so the output (not the exit code) tells:
 		// fall back to the current checkout's directory.
-		return checkoutName()
+		return checkoutName(dir)
 	}
 	base := filepath.Base(commonDir)
 	if base == ".git" {
 		// <main checkout>/.git
 		return filepath.Base(filepath.Dir(commonDir))
 	}
-	if strings.HasSuffix(base, ".git") && isBareRepository() {
+	if strings.HasSuffix(base, ".git") && isBareRepository(dir) {
 		// A bare repository ("repo.git"). A separate git dir can be named
 		// "x.git" too, so the suffix alone doesn't say.
 		return strings.TrimSuffix(base, ".git")
@@ -348,23 +451,23 @@ func mainCheckoutName() string {
 	// A git dir stored elsewhere (--separate-git-dir, a submodule's
 	// .git/modules/<name>) is named for the store, not the project: use the
 	// current checkout's directory, as before.
-	return checkoutName()
+	return checkoutName(dir)
 }
 
-// isBareRepository reports whether the current repository is bare.
-func isBareRepository() bool {
-	out, err := exec.Command("git", "rev-parse", "--is-bare-repository").Output()
-	return err == nil && strings.TrimSpace(string(out)) == "true"
+// isBareRepository reports whether dir's repository is bare.
+func isBareRepository(dir string) bool {
+	out, err := gitOutput(dir, "rev-parse", "--is-bare-repository")
+	return err == nil && out == "true"
 }
 
-// checkoutName returns the current checkout's directory name (a linked
-// worktree's own directory). Empty outside a git repository.
-func checkoutName() string {
-	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+// checkoutName returns the directory name of the checkout containing dir (a
+// linked worktree's own directory). Empty outside a git repository.
+func checkoutName(dir string) string {
+	top, err := gitOutput(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return ""
 	}
-	return filepath.Base(strings.TrimSpace(string(top)))
+	return filepath.Base(top)
 }
 
 // extractRepoName parses repo name from various git URL formats.
