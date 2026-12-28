@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,7 +152,7 @@ func TestDial_ServerThatNeverSpeaksSSHTimesOut(t *testing.T) {
 			address := fmt.Sprintf("127.0.0.1:%d", port)
 			assert.Contains(t, err.Error(), "Timed out waiting for 'target' at "+address)
 			assert.Contains(t, err.Error(), "no SSH response from "+address+" within 300ms")
-			assert.Contains(t, err.Error(), "probe_timeout")
+			assert.NotContains(t, err.Error(), "probe_timeout", "not every caller's timeout is configurable")
 		})
 	}
 }
@@ -187,29 +188,97 @@ func TestDial_AuthenticationThatNeverFinishesSaysSo(t *testing.T) {
 
 			_, err := dialTarget(t, 5*time.Second)
 
-			assertAuthUnfinished(t, err)
+			assertAuthUnfinished(t, err, "300ms")
 		})
 	}
 }
 
-// An agent waiting for approval blocks rr on the agent's socket, where
-// closing the SSH connection doesn't wake it. The limit has to hold anyway.
-func TestDial_AgentPromptNobodyAnswersTimesOut(t *testing.T) {
-	setAuthTimeout(t, 300*time.Millisecond)
-	routes[0].configure(t, startSSHServer(t, func() {}))
-	t.Setenv("RR_TEST_SSH_KEY", "")
-	socket := startUnansweredAgent(t)
-	config := filepath.Join(os.Getenv("HOME"), ".ssh", "config")
-	content, err := os.ReadFile(config)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(config, append(content, []byte("  IdentityAgent "+socket+"\n")...), 0o600))
-
-	_, err = dialTarget(t, 5*time.Second)
-
-	assertAuthUnfinished(t, err)
+// agentSetting is how a host comes to use an agent socket.
+type agentSetting struct {
+	name string
+	use  func(t *testing.T, socket string)
 }
 
-func assertAuthUnfinished(t *testing.T, err error) {
+var agentSettings = []agentSetting{
+	{"SSH_AUTH_SOCK", func(t *testing.T, socket string) { t.Setenv("SSH_AUTH_SOCK", socket) }},
+	{"IdentityAgent", func(t *testing.T, socket string) {
+		config := filepath.Join(os.Getenv("HOME"), ".ssh", "config")
+		content, err := os.ReadFile(config)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(config, append(content, []byte("  IdentityAgent "+socket+"\n")...), 0o600))
+	}},
+}
+
+// An agent waiting for approval blocks rr on the agent's socket, where
+// closing the SSH connection doesn't wake it. The limit has to hold anyway,
+// and one unanswered prompt must not hold up other dials, whether they start
+// while it's showing or after rr gave up on it: every dial lists the agent's
+// keys before its own limits start, and an agent answers each connection's
+// requests in order.
+func TestDial_UnansweredAgentPromptHoldsUpOnlyItsOwnDial(t *testing.T) {
+	for _, setting := range agentSettings {
+		t.Run(setting.name, func(t *testing.T) {
+			t.Setenv("RR_TEST_SSH_KEY", "")
+			setAuthTimeout(t, 2*time.Second)
+			routes[0].configure(t, startSSHServer(t, func() {}))
+			prompt := newUnansweredPrompt()
+			setting.use(t, startAgent(t, func(k agent.Agent, c net.Conn) agent.Agent {
+				return &promptingAgent{Agent: k, conn: c, prompt: prompt}
+			}))
+
+			stuck := make(chan error, 1)
+			go func() {
+				_, err := Dial("target", 5*time.Second)
+				stuck <- err
+			}()
+			receive(t, prompt.shown, "the agent to prompt")
+
+			_, err := dialTarget(t, 5*time.Second)
+			require.NoError(t, err, "a dial while the prompt is showing")
+			select {
+			case err := <-stuck:
+				t.Fatalf("the first dial should still be waiting, got %v", err)
+			default:
+			}
+
+			assertAuthUnfinished(t, receive(t, stuck, "the stuck dial to give up"), "2s")
+			receive(t, prompt.hungUp, "rr to hang up on the agent")
+
+			_, err = dialTarget(t, 5*time.Second)
+			require.NoError(t, err, "a dial after the prompt was given up on")
+		})
+	}
+}
+
+// An agent that never lists its keys is passed over, once with a warning, so
+// the host's key files still get their turn.
+func TestDial_AgentThatNeverListsItsKeysIsSkipped(t *testing.T) {
+	for _, setting := range agentSettings {
+		t.Run(setting.name, func(t *testing.T) {
+			t.Setenv("RR_TEST_SSH_KEY", "")
+			original := agentListTimeout
+			agentListTimeout = 300 * time.Millisecond
+			t.Cleanup(func() { agentListTimeout = original })
+			routes[0].configure(t, startSSHServer(t, func() {}))
+			socket := startAgent(t, func(k agent.Agent, c net.Conn) agent.Agent {
+				return &unlistedAgent{Agent: k, conn: c}
+			})
+			setting.use(t, socket)
+			warnings := captureWarnings(t)
+
+			for range 2 {
+				_, err := dialTarget(t, 5*time.Second)
+				require.NoError(t, err, "the key file is accepted")
+			}
+
+			assert.Equal(t, []string{
+				"The SSH agent at " + socket + " didn't list its keys within 300ms; trying key files only",
+			}, warnings())
+		})
+	}
+}
+
+func assertAuthUnfinished(t *testing.T, err error, limit string) {
 	t.Helper()
 	require.Error(t, err)
 	assert.True(t, errors.IsCode(err, errors.ErrSSH), "got %v", err)
@@ -219,7 +288,7 @@ func assertAuthUnfinished(t *testing.T, err error) {
 	assert.Contains(t, msg, "Authentication with 'target' didn't finish")
 	// The phrase internal/host/probe.go classifies authentication failures by.
 	assert.Contains(t, msg, "authentication failed")
-	assert.Contains(t, msg, "300ms")
+	assert.Contains(t, msg, limit)
 	assert.Contains(t, msg, "approval prompt")
 	// The words it classifies unreachable hosts by.
 	assert.NotContains(t, strings.ToLower(msg), "timeout")
@@ -272,9 +341,16 @@ func TestEndedBefore_PrefersAPhaseThatEndedAtTheLimit(t *testing.T) {
 	assert.False(t, endedBefore(make(chan struct{}), limit), "a phase still running is out of time")
 }
 
-// startUnansweredAgent runs an ssh-agent that lists a key but never signs
-// with it, like one showing a prompt nobody sees, and returns its socket.
-func startUnansweredAgent(t *testing.T) string {
+// receive returns the next value from ch, failing the test if none comes.
+func receive[T any](t *testing.T, ch <-chan T, what string) (v T) {
+	t.Helper()
+	withTimeout(t, what, func() { v = <-ch })
+	return v
+}
+
+// startAgent runs an ssh-agent holding one key and returns its socket. behave
+// wraps the agent for each connection.
+func startAgent(t *testing.T, behave func(agent.Agent, net.Conn) agent.Agent) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "rr-agent") // short: unix socket paths are limited
 	require.NoError(t, err)
@@ -283,33 +359,70 @@ func startUnansweredAgent(t *testing.T) string {
 	ln, err := net.Listen("unix", socket)
 	require.NoError(t, err)
 	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(CloseAgent) // ends an agent still blocked on a connection
 
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	keyring := agent.NewKeyring()
 	require.NoError(t, keyring.Add(agent.AddedKey{PrivateKey: priv}))
-	ended := make(chan struct{})
-	t.Cleanup(CloseAgent)
-	t.Cleanup(func() { close(ended) })
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func() { _ = agent.ServeAgent(&unansweredAgent{Agent: keyring, ended: ended}, c) }()
+			go func() {
+				defer c.Close()
+				_ = agent.ServeAgent(behave(keyring, c), c)
+			}()
 		}
 	}()
 	return socket
 }
 
-// unansweredAgent is an agent whose signatures wait until the test ends.
-type unansweredAgent struct {
-	agent.Agent
-	ended <-chan struct{}
+// unansweredPrompt is an approval prompt nobody answers.
+type unansweredPrompt struct {
+	once   sync.Once
+	shown  chan struct{} // closed when the agent shows it
+	hungUp chan struct{} // closed when the client gives up on it
 }
 
-func (a *unansweredAgent) Sign(ssh.PublicKey, []byte) (*ssh.Signature, error) {
-	<-a.ended
-	return nil, stderrors.New("the test ended")
+func newUnansweredPrompt() *unansweredPrompt {
+	return &unansweredPrompt{shown: make(chan struct{}), hungUp: make(chan struct{})}
+}
+
+// promptingAgent shows prompt for the first signature it's asked for, and
+// signs the rest.
+type promptingAgent struct {
+	agent.Agent
+	conn   net.Conn
+	prompt *unansweredPrompt
+}
+
+func (a *promptingAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	first := false
+	a.prompt.once.Do(func() { first = true })
+	if first {
+		close(a.prompt.shown)
+		waitForHangup(a.conn)
+		close(a.prompt.hungUp)
+	}
+	return a.Agent.Sign(key, data)
+}
+
+// unlistedAgent never answers a request for its keys.
+type unlistedAgent struct {
+	agent.Agent
+	conn net.Conn
+}
+
+func (a *unlistedAgent) List() ([]*agent.Key, error) {
+	waitForHangup(a.conn)
+	return nil, io.EOF
+}
+
+// waitForHangup returns once the other end closes conn. Requests that arrive
+// meanwhile go unanswered, as they queue behind the one being served.
+func waitForHangup(conn net.Conn) {
+	_, _ = io.Copy(io.Discard, conn)
 }
