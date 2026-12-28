@@ -3,6 +3,7 @@ package logs
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,26 +331,6 @@ func TestExtractTaskName(t *testing.T) {
 	}
 }
 
-func TestIsDigits(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{"123456", true},
-		{"000000", true},
-		{"12345a", false},
-		{"a12345", false},
-		{"", true}, // empty string has no non-digits
-		{"hello", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			assert.Equal(t, tt.want, isDigits(tt.input))
-		})
-	}
-}
-
 func TestLogDirInfo(t *testing.T) {
 	info := LogDirInfo{
 		Path:     "/logs/test-20240115-143022",
@@ -403,4 +384,148 @@ func TestCalculateDirSize(t *testing.T) {
 
 	size := calculateDirSize(dir)
 	assert.Equal(t, int64(350), size)
+}
+
+// ownedLogDirNames are names NewLogWriter produces, including the
+// same-second collision suffix, oldest first.
+var ownedLogDirNames = []string{
+	"test-all-20240101-100000",
+	"test-all-20240101-100000.2",
+	"a-20240101-100001.13",
+}
+
+// foreignDirNames live in a logs.dir that something else shares. None of them
+// is a name NewLogWriter produces, and each one is old and large enough that
+// every retention rule would pick it.
+var foreignDirNames = []string{
+	"photos",
+	"backup-2024",
+	"notes-20240101",
+	"test-20240101-100000-old",
+	"test-20240101-100000.bak",
+	"test-20240101-100000.",
+	"test-20240101-100000.2.3",
+	"x20240101-100000",
+	"20240101-100000",
+	"-20240101-100000",
+	"test-2024010-100000",
+	"test-20240101-10000a",
+}
+
+// seedLogsDir creates the owned and foreign directories, all old and with
+// content, plus a symlink to an outside directory named like a log dir. Each
+// directory is a minute newer than the one before it.
+// It returns the outside directory, which must survive every cleanup.
+func seedLogsDir(t *testing.T, baseDir string) string {
+	t.Helper()
+	old := time.Now().Add(-90 * 24 * time.Hour)
+
+	for i, name := range append(append([]string{}, ownedLogDirNames...), foreignDirNames...) {
+		modTime := old.Add(time.Duration(i) * time.Minute)
+		dir := filepath.Join(baseDir, name)
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), make([]byte, 1024), 0o644))
+		require.NoError(t, os.Chtimes(dir, modTime, modTime))
+	}
+
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep"), 0o644))
+	require.NoError(t, os.Symlink(outside, filepath.Join(baseDir, "linked-20240101-100000")))
+	return outside
+}
+
+// remainingNames lists what is left in baseDir, sorted by ReadDir.
+func remainingNames(t *testing.T, baseDir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(baseDir)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestCleanup_OnlyDeletesDirsRRCreated(t *testing.T) {
+	tests := []struct {
+		name      string
+		clean     func(baseDir string) error
+		wantOwned []string
+	}{
+		{name: "CleanAll", clean: CleanAll},
+		{name: "CleanByAge", clean: func(d string) error { return CleanByAge(d, time.Hour) }},
+		{name: "CleanBySize", clean: func(d string) error { return CleanBySize(d, 1) }},
+		{
+			name:      "CleanByRuns keeps the newest run of each task",
+			clean:     func(d string) error { return CleanByRuns(d, 1) },
+			wantOwned: []string{"test-all-20240101-100000.2", "a-20240101-100001.13"},
+		},
+		{name: "Cleanup", clean: func(d string) error {
+			return Cleanup(config.LogsConfig{Dir: d, KeepDays: 1, MaxSizeMB: 0, KeepRuns: 1})
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			baseDir := t.TempDir()
+			outside := seedLogsDir(t, baseDir)
+
+			require.NoError(t, tt.clean(baseDir))
+
+			want := append([]string{"linked-20240101-100000"}, foreignDirNames...)
+			want = append(want, tt.wantOwned...)
+			assert.ElementsMatch(t, want, remainingNames(t, baseDir))
+
+			kept, err := os.ReadFile(filepath.Join(outside, "keep.txt"))
+			require.NoError(t, err, "a symlink in logs.dir must not be followed")
+			assert.Equal(t, "keep", string(kept))
+		})
+	}
+}
+
+func TestListLogDirs_SkipsDirsRRDidNotCreate(t *testing.T) {
+	baseDir := t.TempDir()
+	seedLogsDir(t, baseDir)
+
+	dirs, err := ListLogDirs(baseDir)
+	require.NoError(t, err)
+
+	got := make(map[string]string, len(dirs))
+	for _, d := range dirs {
+		got[d.Name] = d.TaskName
+	}
+	assert.Equal(t, map[string]string{
+		"test-all-20240101-100000":   "test-all",
+		"test-all-20240101-100000.2": "test-all",
+		"a-20240101-100001.13":       "a",
+	}, got)
+}
+
+// TestCleanAll_FindsDirsNewLogWriterCreates ties the name pattern to the names
+// the writer really produces, with and without the same-second suffix.
+func TestCleanAll_FindsDirsNewLogWriterCreates(t *testing.T) {
+	const maxRuns = 10 // two runs only miss the suffix when they straddle a second
+	baseDir := t.TempDir()
+
+	created := make(map[string]string)
+	for suffixed := false; !suffixed; {
+		require.Less(t, len(created), maxRuns, "no run got a same-second suffix")
+		w, err := NewLogWriter(baseDir, "test-all")
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		name := filepath.Base(w.Dir())
+		created[name] = "test-all"
+		suffixed = strings.Contains(name, ".")
+	}
+
+	dirs, err := ListLogDirs(baseDir)
+	require.NoError(t, err)
+	listed := make(map[string]string, len(dirs))
+	for _, d := range dirs {
+		listed[d.Name] = d.TaskName
+	}
+	assert.Equal(t, created, listed)
+
+	require.NoError(t, CleanAll(baseDir))
+	assert.Empty(t, remainingNames(t, baseDir))
 }
