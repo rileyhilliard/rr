@@ -84,7 +84,7 @@ logs:
 | `version` | int | `1` | Config schema version. Currently must be `1`. |
 | `hosts` | map | `{}` | Remote host definitions (see below). |
 | `defaults.local_fallback` | string | `never` | When to run locally: `never`, `on-unreachable` (hosts down or unconfigured), or `always` (also when every host is locked). A local run goes through the [local host](#local-host) if you have one. Booleans still work: `true` = `always`, `false` = `never`. |
-| `defaults.probe_timeout` | duration | `2s` | How long to wait when testing SSH connectivity. |
+| `defaults.probe_timeout` | duration | `2s` | How long a host has to accept the connection and answer over SSH. Authentication is timed separately, at 2 minutes, so you have time to approve a key in your SSH agent. |
 | `defaults.rewrite_paths` | bool | `true` | Rewrite local absolute paths in commands and task args to their remote equivalents before running. |
 | `logs.dir` | string | `~/.rr/logs` | Where run logs are written (single runs and parallel tasks). |
 | `logs.keep_runs` | int | `10` | Keep this many recent runs per task. `0` disables count-based cleanup. |

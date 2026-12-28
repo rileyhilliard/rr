@@ -9,6 +9,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // HostConnectivityCheck verifies connectivity to a specific host.
@@ -106,7 +107,7 @@ func (c *HostConnectivityCheck) probe() CheckResult {
 				case host.ProbeFailRefused:
 					suggestion = "SSH server may not be running on the host"
 				case host.ProbeFailAuth:
-					suggestion = "Check SSH key configuration: ssh-add -l"
+					suggestion = authSuggestion(probeErr)
 				case host.ProbeFailTimeout:
 					suggestion = "Host may be offline or blocked by firewall"
 				}
@@ -317,4 +318,15 @@ func GetHostCheckDetails(checks []Check) []HostCheckResultDetails {
 	}
 
 	return details
+}
+
+// authSuggestion is the advice for an alias that failed to authenticate. When
+// authentication ran out of time no key was refused, so the dial's own advice,
+// to look for the agent's prompt, is the useful one.
+func authSuggestion(probeErr *host.ProbeError) string {
+	var dialErr *errors.Error
+	if stderrors.Is(probeErr, sshutil.ErrAuthUnfinished) && stderrors.As(probeErr, &dialErr) {
+		return dialErr.Suggestion
+	}
+	return "Check SSH key configuration: ssh-add -l"
 }
