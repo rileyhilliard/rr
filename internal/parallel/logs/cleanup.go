@@ -3,13 +3,20 @@ package logs
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 )
+
+// logDirNamePattern matches the directory names NewLogWriter creates:
+// <task>-YYYYMMDD-HHMMSS, plus ".N" when a run in the same second already
+// took the name. Cleanup and listing only touch names that match, so a
+// logs.dir shared with other data keeps that data. The first group is the
+// task name.
+var logDirNamePattern = regexp.MustCompile(`(?s)^(.+)-\d{8}-\d{6}(?:\.\d+)?$`)
 
 // logDir represents a log directory with metadata for cleanup decisions.
 type logDir struct {
@@ -218,7 +225,9 @@ func CleanAll(baseDir string) error {
 	return nil
 }
 
-// listLogDirs returns all log directories in baseDir with metadata.
+// listLogDirs returns the log directories rr created in baseDir, with
+// metadata. Other entries, and symlinks even when they are named like a log
+// directory, are never returned, so nothing built on this list can delete them.
 func listLogDirs(baseDir string) ([]logDir, error) {
 	entries, err := os.ReadDir(baseDir)
 	if err != nil {
@@ -232,7 +241,8 @@ func listLogDirs(baseDir string) ([]logDir, error) {
 
 	var dirs []logDir
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		// DirEntry.IsDir is false for a symlink, so a link to a directory is skipped.
+		if !entry.IsDir() || !logDirNamePattern.MatchString(entry.Name()) {
 			continue
 		}
 
@@ -269,44 +279,15 @@ func calculateDirSize(path string) int64 {
 }
 
 // extractTaskName extracts the task name from a log directory name.
-// Format: <taskname>-<timestamp> (e.g., "test-all-20240115-143022")
-// Returns the part before the timestamp.
+// Format: <taskname>-<timestamp> (e.g., "test-all-20240115-143022"), with an
+// optional ".N" suffix after the seconds. Returns dirName unchanged when it
+// isn't a log directory name.
 func extractTaskName(dirName string) string {
-	// Timestamp format: YYYYMMDD-HHMMSS (15 chars including dash)
-	// Find the second-to-last dash to split
-	parts := strings.Split(dirName, "-")
-	if len(parts) < 3 {
+	match := logDirNamePattern.FindStringSubmatch(dirName)
+	if match == nil {
 		return dirName
 	}
-
-	// Check if last two parts look like timestamp (8 digits - 6 digits)
-	if len(parts) >= 2 {
-		lastPart := parts[len(parts)-1]
-		secondLast := parts[len(parts)-2]
-
-		// Same-second runs get a ".N" collision suffix after the seconds
-		// (e.g. "143022.2") - strip it before the digit check.
-		if dot := strings.IndexByte(lastPart, '.'); dot != -1 {
-			lastPart = lastPart[:dot]
-		}
-
-		// If last part is 6 digits and second-to-last is 8 digits, it's a timestamp
-		if len(lastPart) == 6 && len(secondLast) == 8 && isDigits(lastPart) && isDigits(secondLast) {
-			return strings.Join(parts[:len(parts)-2], "-")
-		}
-	}
-
-	return dirName
-}
-
-// isDigits returns true if all characters are digits.
-func isDigits(s string) bool {
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	return match[1]
 }
 
 // ListLogDirs returns log directories for display purposes.
