@@ -393,7 +393,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 	tickets := make([]*lock.Ticket, len(lockedHosts))
 	for i, a := range lockedHosts {
 		if a.conn != nil {
-			tickets[i] = lock.JoinQueue(a.conn, lockCfg)
+			tickets[i] = lock.JoinQueue(a.conn, lockCfg, command)
 		}
 	}
 	leaveQueues := func() {

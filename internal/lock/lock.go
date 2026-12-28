@@ -105,7 +105,7 @@ type Lock struct {
 	heartbeatMu   sync.Mutex
 
 	infoMu   sync.Mutex // serializes Info updates, their writes, and Release
-	released bool       // set by Release; later calls leave the lock dir alone
+	released bool       // set by Release, cleared when Yield takes the lock back; while set, calls leave the lock dir alone
 }
 
 // Acquire attempts to acquire a distributed lock on the remote host.
@@ -149,7 +149,6 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		baseDir = "/tmp"
 	}
 	lockDir := filepath.Join(baseDir, "rr.lock")
-	infoFile := filepath.Join(lockDir, "info.json")
 
 	log.Debug("attempting to acquire lock: dir=%s, timeout=%s, stale=%s", lockDir, cfg.Timeout, cfg.Stale)
 	log.Debug("using connection: host=%s, address=%s", conn.Client.GetHost(), conn.Client.GetAddress())
@@ -161,6 +160,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 			"Couldn't create lock info",
 			"Check your hostname and user environment variables.")
 	}
+	info.Dir = runDir(conn)
 
 	// Ensure the parent directory exists (e.g., /tmp/rr-locks)
 	// This is done once before the retry loop since parent creation is idempotent
@@ -180,108 +180,61 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		}
 	}
 
+	if err := waitForLock(conn, cfg, info, options, cfg.Timeout, nil); err != nil {
+		return nil, err
+	}
+	return &Lock{
+		Dir:  lockDir,
+		Info: info,
+		conn: conn,
+	}, nil
+}
+
+// waitForLock takes conn's lock for info, waiting its turn for up to limit.
+// It's the wait behind both Acquire and Yield.
+//
+// ticket is the caller's place in line, which the caller gives up when this
+// returns. With a nil ticket it joins the queue itself on the first attempt
+// that fails, and leaves it before returning.
+func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, options *acquireOptions, limit time.Duration, ticket *Ticket) error {
+	log := options.logger
+	lockDir := LockDir(cfg)
+	infoFile := filepath.Join(lockDir, "info.json")
 	startTime := time.Now()
 	iteration := 0
 	waiting := false
-	var ticket *Ticket
-	defer func() { ticket.Leave() }()
+	var joined *Ticket // ours to give up, unlike a ticket the caller passed
+	defer func() { joined.Leave() }()
 
 	for {
 		iteration++
 		if err := options.ctx.Err(); err != nil {
-			return nil, InterruptedError(conn.Name, err)
+			return InterruptedError(conn.Name, err)
 		}
 		// Check if we've exceeded the timeout
 		elapsed := time.Since(startTime)
-		if elapsed > cfg.Timeout {
+		if elapsed > limit {
 			// Try to read who holds the lock for a better error message
 			holder := describeLockHolder(conn.Client, infoFile)
 			log.Debug("timeout after %d iterations, elapsed=%s, holder=%s", iteration, elapsed, holder)
-			return nil, errors.New(errors.ErrLock,
-				fmt.Sprintf("Lock timeout after %s - another run is using %s", cfg.Timeout, conn.Name),
+			return errors.New(errors.ErrLock,
+				fmt.Sprintf("Lock timeout after %s - another run is using %s", limit, conn.Name),
 				fmt.Sprintf("Lock holder: %s. Wait for it to finish or run 'rr unlock %s' if it's stuck.", holder, conn.Name))
 		}
 
-		// Fast path: lock held by a process on this machine that is no
-		// longer running (killed rr run) - steal immediately instead of
-		// waiting out the stale threshold.
-		if holderInfo, infoErr := readLockInfo(conn.Client, infoFile); infoErr == nil && holderInfo.IsDeadLocalHolder() {
-			log.Debug("detected dead local holder (pid %d), attempting removal", holderInfo.PID)
-			if stealDeadHolderLock(conn.Client, lockDir, infoFile, holderInfo) {
-				msg := fmt.Sprintf("Warning: removing lock on %s held by dead local process (%s)", conn.Name, holderInfo.Describe())
-				log.Debug("lock on %s stolen from dead local process (holder: %s)", conn.Name, holderInfo.Describe())
-				if options.warnFunc != nil {
-					options.warnFunc(msg)
-				}
-				continue
-			}
+		if stealAbandonedLock(conn, cfg, options) {
+			continue
 		}
 
-		// Check for stale lock
-		if isLockStale(conn.Client, infoFile, cfg.Stale) {
-			log.Debug("detected stale lock, attempting removal")
-			holder := readLockHolder(conn.Client, infoFile)
-			// Remove stale lock
-			if err := forceRemove(conn.Client, lockDir); err == nil {
-				log.Debug("stale lock on %s stolen (holder: %s)", conn.Name, holder)
-				msg := fmt.Sprintf("Warning: stealing stale lock on %s (holder: %s)", conn.Name, holder)
-				if options.warnFunc != nil {
-					options.warnFunc(msg)
-				}
-				// Stale lock removed, try again immediately
-				continue
-			}
-			log.Debug("failed to remove stale lock: %v", err)
-		}
-
-		// Try to acquire lock using mkdir (atomic operation), unless another
-		// run has been waiting longer. mkdir fails if the directory exists.
-		gotDir := false
+		// Take the lock if it's free, unless another run is ahead in line.
 		if !mustWait(conn, cfg, ticket) {
-			mkdirCmd := fmt.Sprintf("mkdir %q", lockDir)
-			log.Debug("iteration %d: executing mkdir command: %s", iteration, mkdirCmd)
-			stdout, stderr, exitCode, err := conn.Client.Exec(mkdirCmd)
-			log.Debug("mkdir result: exitCode=%d, stdout=%q, stderr=%q, err=%v", exitCode, string(stdout), string(stderr), err)
-
+			taken, err := takeFreeLock(conn, cfg, info, ticket.resuming(), log)
 			if err != nil {
-				return nil, errors.WrapWithCode(err, errors.ErrLock,
-					"Lock command failed",
-					"Check your SSH connection.")
+				return err
 			}
-			gotDir = exitCode == 0
-		}
-
-		if gotDir {
-			log.Debug("lock directory created successfully, writing info file")
-			// Lock acquired, write our info
-			infoJSON, err := info.Marshal()
-			if err != nil {
-				// Clean up the lock dir if we can't write info
-				forceRemove(conn.Client, lockDir)
-				return nil, errors.WrapWithCode(err, errors.ErrLock,
-					"Couldn't serialize lock info",
-					"This is unexpected - please report this bug!")
+			if taken {
+				return nil
 			}
-
-			claimed, claimErr := claimLock(conn.Client, infoFile, infoJSON)
-			if claimErr != nil {
-				// Clean up and report error
-				forceRemove(conn.Client, lockDir)
-				return nil, errors.New(errors.ErrLock,
-					"Couldn't write the lock info file",
-					"Check disk space and permissions in the lock dir on that host.")
-			}
-			if claimed {
-				log.Debug("lock acquired successfully: %s", lockDir)
-				return &Lock{
-					Dir:  lockDir,
-					Info: info,
-					conn: conn,
-				}, nil
-			}
-			// Another run's info file is already there: its mkdir won, and
-			// ours wrongly reported success. Wait for it like any holder.
-			log.Debug("mkdir succeeded but another run claimed %s first", lockDir)
 		}
 
 		// Lock is held by someone else, or another run is next in line. Wait
@@ -289,7 +242,10 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		log.Debug("lock on %s isn't ours to take yet, waiting %s before retry", conn.Name, retryInterval)
 		if !waiting {
 			waiting = true
-			ticket = JoinQueue(conn, cfg)
+			if ticket == nil {
+				joined = JoinQueue(conn, cfg, info.Command)
+				ticket = joined
+			}
 			if options.waitFunc != nil {
 				options.waitFunc(awaitHolderInfo(options.ctx, conn, infoFile))
 			}
@@ -298,10 +254,105 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		select {
 		case <-options.ctx.Done():
 			timer.Stop()
-			return nil, InterruptedError(conn.Name, options.ctx.Err())
+			return InterruptedError(conn.Name, options.ctx.Err())
 		case <-timer.C:
 		}
 	}
+}
+
+// stealAbandonedLock removes the lock when its holder is gone: a dead
+// process on this machine, or one that stopped its heartbeat for longer than
+// cfg.Stale. It reports the steal to options.warnFunc, and returns whether
+// the lock was removed.
+func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *acquireOptions) bool {
+	log := options.logger
+	lockDir := LockDir(cfg)
+	infoFile := filepath.Join(lockDir, "info.json")
+	warn := func(msg string) {
+		if options.warnFunc != nil {
+			options.warnFunc(msg)
+		}
+	}
+
+	// Fast path: lock held by a process on this machine that is no
+	// longer running (killed rr run) - steal immediately instead of
+	// waiting out the stale threshold.
+	if holderInfo, infoErr := readLockInfo(conn.Client, infoFile); infoErr == nil && holderInfo.IsDeadLocalHolder() {
+		log.Debug("detected dead local holder (pid %d), attempting removal", holderInfo.PID)
+		if stealDeadHolderLock(conn.Client, lockDir, infoFile, holderInfo) {
+			log.Debug("lock on %s stolen from dead local process (holder: %s)", conn.Name, holderInfo.Describe())
+			warn(fmt.Sprintf("Warning: removing lock on %s held by dead local process (%s)", conn.Name, holderInfo.Describe()))
+			return true
+		}
+	}
+
+	if !isLockStale(conn.Client, infoFile, cfg.Stale) {
+		return false
+	}
+	log.Debug("detected stale lock, attempting removal")
+	holder := readLockHolder(conn.Client, infoFile)
+	if err := forceRemove(conn.Client, lockDir); err != nil {
+		log.Debug("failed to remove stale lock: %v", err)
+		return false
+	}
+	log.Debug("stale lock on %s stolen (holder: %s)", conn.Name, holder)
+	warn(fmt.Sprintf("Warning: stealing stale lock on %s (holder: %s)", conn.Name, holder))
+	return true
+}
+
+// takeFreeLock takes the lock for info if nobody holds it, and reports
+// whether this run now does. mkdir picks the holder: it fails if the
+// directory exists. info.Started becomes the moment the lock was taken.
+//
+// resuming is set for a run taking the host back after a Yield. Any other
+// run also gives the lock straight back when a run of its directory is
+// waiting to resume (see resumeGuard).
+func takeFreeLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, resuming bool, log logger.Logger) (bool, error) {
+	lockDir := LockDir(cfg)
+	infoFile := filepath.Join(lockDir, "info.json")
+
+	stdout, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("mkdir %q", lockDir))
+	log.Debug("mkdir %s: exitCode=%d, stdout=%q, stderr=%q, err=%v", lockDir, exitCode, string(stdout), string(stderr), err)
+	if err != nil {
+		return false, errors.WrapWithCode(err, errors.ErrLock,
+			"Lock command failed",
+			"Check your SSH connection.")
+	}
+	if exitCode != 0 {
+		return false, nil
+	}
+
+	info.Started = time.Now()
+	infoJSON, err := info.Marshal()
+	if err != nil {
+		// Clean up the lock dir if we can't write info
+		forceRemove(conn.Client, lockDir)
+		return false, errors.WrapWithCode(err, errors.ErrLock,
+			"Couldn't serialize lock info",
+			"This is unexpected - please report this bug!")
+	}
+
+	guard := ""
+	if !resuming {
+		guard = resumeGuard(cfg, lockDir, info.Dir)
+	}
+	claimed, claimErr := claimLock(conn.Client, infoFile, infoJSON, guard)
+	if claimErr != nil {
+		// Clean up and report error
+		forceRemove(conn.Client, lockDir)
+		return false, errors.WrapWithCode(claimErr, errors.ErrLock,
+			"Couldn't write the lock info file",
+			"Check disk space and permissions in the lock dir on that host.")
+	}
+	if !claimed {
+		// Another run's info file is already there: its mkdir won, and
+		// ours wrongly reported success. Or a run of this directory is
+		// resuming. Either way it's a wait like any other.
+		log.Debug("mkdir succeeded but %s belongs to another run", lockDir)
+		return false, nil
+	}
+	log.Debug("lock acquired successfully: %s", lockDir)
+	return true, nil
 }
 
 // holderInfoGrace is how long a waiter gives a new holder to write its info
@@ -401,6 +452,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 			"Couldn't create lock info",
 			"Check your hostname and user environment variables.")
 	}
+	info.Dir = runDir(conn)
 
 	// Ensure the parent directory exists (e.g., /tmp/rr-locks)
 	if baseDir != "/tmp" {
@@ -450,50 +502,14 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		return nil, ErrLocked
 	}
 
-	// Try to acquire lock using mkdir (atomic operation)
-	// mkdir will fail if the directory already exists
-	mkdirCmd := fmt.Sprintf("mkdir %q", lockDir)
-	log.Debug("TryAcquire: executing mkdir command: %s", mkdirCmd)
-	_, _, exitCode, err := conn.Client.Exec(mkdirCmd)
-
+	taken, err := takeFreeLock(conn, cfg, info, options.ticket.resuming(), log)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
-			"Lock command failed",
-			"Check your SSH connection.")
+		return nil, err
 	}
-
-	if exitCode != 0 {
-		// Lock is held by another process
-		log.Debug("TryAcquire: lock is held by another process (mkdir failed)")
+	if !taken {
+		log.Debug("TryAcquire: lock is held by another process")
 		return nil, ErrLocked
 	}
-
-	log.Debug("TryAcquire: lock directory created successfully, writing info file")
-
-	// Lock acquired, write our info
-	infoJSON, err := info.Marshal()
-	if err != nil {
-		// Clean up the lock dir if we can't write info
-		forceRemove(conn.Client, lockDir)
-		return nil, errors.WrapWithCode(err, errors.ErrLock,
-			"Couldn't serialize lock info",
-			"This is unexpected - please report this bug!")
-	}
-
-	claimed, claimErr := claimLock(conn.Client, infoFile, infoJSON)
-	if claimErr != nil {
-		// Clean up and report error
-		forceRemove(conn.Client, lockDir)
-		return nil, errors.New(errors.ErrLock,
-			"Couldn't write the lock info file",
-			fmt.Sprintf("Check disk space and permissions in the lock dir on that host. Error: %v", claimErr))
-	}
-	if !claimed {
-		log.Debug("TryAcquire: mkdir succeeded but another run claimed %s first", lockDir)
-		return nil, ErrLocked
-	}
-
-	log.Debug("TryAcquire: lock acquired successfully: %s", lockDir)
 	return &Lock{
 		Dir:  lockDir,
 		Info: info,
@@ -838,14 +854,24 @@ func holderHasLiveLocalJob(client sshutil.SSHClient, infoFile string) bool {
 // it. set -C makes the shell itself create the file exclusively (O_EXCL), so
 // of any runs whose mkdir succeeded, only one writes info.json. It returns
 // false with no error when another run's info file is already there.
-func claimLock(client sshutil.SSHClient, infoFile string, infoJSON []byte) (bool, error) {
+//
+// guard is shell that runs once the claim succeeded, in the same round trip.
+// If it gives the lock back it exits with gaveLockBack, and claimLock returns
+// false (see resumeGuard). Empty for none.
+func claimLock(client sshutil.SSHClient, infoFile string, infoJSON []byte, guard string) (bool, error) {
 	writeCmd := fmt.Sprintf("set -C; cat > %q << 'LOCKINFO'\n%s\nLOCKINFO", infoFile, string(infoJSON))
+	if guard != "" {
+		writeCmd += "\n[ $? -eq 0 ] || exit 1\n" + guard
+	}
 	_, stderr, exitCode, err := client.Exec(writeCmd)
 	if err != nil {
 		return false, err
 	}
-	if exitCode == 0 {
+	switch exitCode {
+	case 0:
 		return true, nil
+	case gaveLockBack:
+		return false, nil
 	}
 	if _, _, existsCode, err := client.Exec(fmt.Sprintf("test -f %q", infoFile)); err == nil && existsCode == 0 {
 		return false, nil
