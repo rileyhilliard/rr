@@ -59,14 +59,16 @@ func runTasks(t *testing.T, tasks []TaskInfo, hosts map[string]config.Host, reso
 }
 
 // firstHostCannotLock makes mkdir -p of lock.dir fail for the first host that
-// gets there, after running the shell in before.
+// gets there, after running the shell in before. set -C picks the first host,
+// because uutils mkdir (Ubuntu 26) can tell two racing callers they both
+// created a directory.
 func firstHostCannotLock(t *testing.T, before string) {
 	t.Helper()
 	realMkdir, err := exec.LookPath("mkdir")
 	require.NoError(t, err)
 	bin, first := t.TempDir(), filepath.Join(t.TempDir(), "first")
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "mkdir"), []byte(fmt.Sprintf(`#!/bin/sh
-if [ "$1" = -p ] && %[1]q %[2]q 2>/dev/null; then
+if [ "$1" = -p ] && (set -C; : > %[2]q) 2>/dev/null; then
   %[3]s
   echo "mkdir: No space left on device" >&2
   exit 1
