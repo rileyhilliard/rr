@@ -87,7 +87,7 @@ func TestRepeatedRuns_KeepNoHistory(t *testing.T) {
 	runCaptured(t, func() {
 		_, err := runTaskRepeated("quick", 2, "", "", false)
 		assert.NoError(t, err)
-		_, err = runRepeated("echo quick >> order.log", 2, "", "", false)
+		_, err = runRepeated("echo quick >> order.log", 2, "", "", false, "")
 		assert.NoError(t, err)
 	})
 	assert.Len(t, order(), 4)

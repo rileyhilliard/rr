@@ -44,7 +44,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	// One writer for both, so the command gets one pipe and its output keeps
 	// its order.
 	output := newStreamWriter(w.orchestrator.outputMgr, task, false)
-	cmd := w.command(task.Command, task.Env)
+	cmd := w.command(w.orchestrator.config.Subdir.Enter(task.WorkDir, task.Command), task.Env)
 	cmd.Stdout = output
 	cmd.Stderr = output
 	cmd.Dir = task.WorkDir // empty runs it in the current directory

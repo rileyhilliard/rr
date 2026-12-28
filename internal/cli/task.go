@@ -1106,6 +1106,10 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 		return err
 	}
 
+	if err := checkRepeatFlags(runCmdFlags{Repeat: repeatCount, Tail: tailCount, ProbeTimeout: probeTimeoutFlag}); err != nil {
+		return err
+	}
+
 	// If --repeat is specified, use parallel execution
 	if repeatCount > 1 {
 		if len(args) > 0 {
@@ -1180,7 +1184,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 	if config.HasDependencies(task) {
 		return 1, errors.New(errors.ErrConfig,
 			"Can't use --repeat with tasks that have dependencies",
-			"Use --skip-deps or define a parallel task instead.")
+			"Run its dependencies first, then repeat a task that has no 'depends'.")
 	}
 
 	// Create N synthetic tasks with the same command
