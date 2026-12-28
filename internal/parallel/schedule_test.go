@@ -1,0 +1,422 @@
+package parallel
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	errBusy        = errors.New("lock held")
+	errUnreachable = errors.New("no route to host")
+	errNoTool      = errors.New("missing tool")
+)
+
+// namedTasks returns one unpinned task with no estimate per name.
+func namedTasks(names ...string) []TaskInfo {
+	tasks := make([]TaskInfo, len(names))
+	for i, name := range names {
+		tasks[i] = TaskInfo{Name: name, Index: i}
+	}
+	return tasks
+}
+
+// mustTake takes host's next task and fails the test when there's none.
+func mustTake(t *testing.T, s *schedule, host string) *scheduledTask {
+	t.Helper()
+	task := s.take(host)
+	require.NotNil(t, task, "%s has something to run", host)
+	return task
+}
+
+// runAll takes and finishes everything host may run and returns the names in
+// the order it got them.
+func runAll(s *schedule, host string) []string {
+	var names []string
+	for task := s.take(host); task != nil; task = s.take(host) {
+		names = append(names, task.Name)
+		s.finish(task)
+	}
+	return names
+}
+
+// strandedCauses maps each stranded task's name to its cause.
+func strandedCauses(s *schedule) map[string]error {
+	causes := make(map[string]error)
+	stranded := s.takeStranded()
+	for i := range stranded {
+		causes[stranded[i].Name] = stranded[i].cause
+	}
+	return causes
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestSchedule_StartOrder(t *testing.T) {
+	onA := []string{"a"}
+	tests := []struct {
+		name  string
+		tasks []TaskInfo
+		want  []string
+	}{
+		{
+			name:  "no estimates keeps config order",
+			tasks: namedTasks("one", "two", "three"),
+			want:  []string{"one", "two", "three"},
+		},
+		{
+			name: "longest estimate first",
+			tasks: []TaskInfo{
+				{Name: "short", Estimate: time.Second},
+				{Name: "long", Estimate: time.Minute},
+				{Name: "medium", Estimate: 10 * time.Second},
+			},
+			want: []string{"long", "medium", "short"},
+		},
+		{
+			name: "unknown estimates before known ones, in config order",
+			tasks: []TaskInfo{
+				{Name: "long", Estimate: time.Hour},
+				{Name: "new-1"},
+				{Name: "new-2"},
+			},
+			want: []string{"new-1", "new-2", "long"},
+		},
+		{
+			name: "equal estimates keep config order",
+			tasks: []TaskInfo{
+				{Name: "first", Estimate: time.Minute},
+				{Name: "second", Estimate: time.Minute},
+			},
+			want: []string{"first", "second"},
+		},
+		{
+			name: "a short pinned task before long and unknown unpinned ones",
+			tasks: []TaskInfo{
+				{Name: "long", Estimate: time.Hour},
+				{Name: "new"},
+				{Name: "pinned-short", Estimate: time.Second, AllowedHosts: onA},
+				{Name: "pinned-long", Estimate: time.Minute, AllowedHosts: onA},
+				{Name: "pinned-new", AllowedHosts: onA},
+			},
+			want: []string{"pinned-new", "pinned-long", "pinned-short", "new", "long"},
+		},
+		{
+			name: "tasks pinned elsewhere are left for their host",
+			tasks: []TaskInfo{
+				{Name: "for-b", AllowedHosts: []string{"b"}},
+				{Name: "anywhere"},
+			},
+			want: []string{"anywhere"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSchedule(tt.tasks, []string{"a", "b"}, 0)
+			assert.Equal(t, tt.want, runAll(s, "a"))
+		})
+	}
+}
+
+func TestSchedule_MaxRunningCountsTasksOnAllHosts(t *testing.T) {
+	s := newSchedule(namedTasks("one", "two", "three"), []string{"a", "b", "c"}, 2)
+	one := mustTake(t, s, "a")
+	mustTake(t, s, "b")
+	assert.Nil(t, s.take("c"), "two tasks already run")
+
+	s.finish(one)
+	assert.Equal(t, "three", mustTake(t, s, "c").Name, "a finished task frees its slot for any host")
+}
+
+func TestSchedule_PutBackGoesToTheFrontOfItsGroup(t *testing.T) {
+	tasks := append(namedTasks("one", "two", "three"),
+		TaskInfo{Name: "pinned-1", AllowedHosts: []string{"a", "b"}},
+		TaskInfo{Name: "pinned-2", AllowedHosts: []string{"a", "b"}})
+	s := newSchedule(tasks, []string{"a", "b"}, 0)
+	mustTake(t, s, "a")          // pinned-1
+	mustTake(t, s, "a")          // pinned-2
+	mustTake(t, s, "a")          // one
+	taken := mustTake(t, s, "a") // two
+	require.Equal(t, "two", taken.Name)
+
+	s.putBack(taken)
+	assert.Equal(t, []string{"two", "three"}, runAll(s, "b"))
+}
+
+func TestSchedule_PutBackUnpinnedStaysBehindPinned(t *testing.T) {
+	tasks := []TaskInfo{{Name: "anywhere"}, {Name: "for-b", AllowedHosts: []string{"b"}}}
+	s := newSchedule(tasks, []string{"a", "b"}, 0)
+	s.putBack(mustTake(t, s, "a"))
+	assert.Equal(t, []string{"for-b", "anywhere"}, runAll(s, "b"))
+}
+
+func TestSchedule_PutBackTwiceQueuesOnce(t *testing.T) {
+	s := newSchedule(namedTasks("one"), []string{"a"}, 0)
+	task := mustTake(t, s, "a")
+	s.putBack(task)
+	s.putBack(task)
+	assert.Equal(t, []string{"one"}, runAll(s, "a"))
+
+	s.putBack(task)
+	assert.Nil(t, s.take("a"), "a finished task can't come back")
+}
+
+func TestSchedule_ExcludeKeepsOnlyThatTaskOffThatHost(t *testing.T) {
+	s := newSchedule(namedTasks("needs-tool", "plain"), []string{"a", "b"}, 1)
+	s.exclude(mustTake(t, s, "a"), "a", errNoTool)
+
+	assert.Empty(t, strandedCauses(s), "b can still run it")
+	assert.Equal(t, []string{"plain"}, runAll(s, "a"))
+	assert.Equal(t, []string{"needs-tool"}, runAll(s, "b"))
+}
+
+func TestSchedule_DownHostGetsNothing(t *testing.T) {
+	s := newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0)
+	inHand := mustTake(t, s, "a")
+	s.markDown("a", errUnreachable)
+	s.putBack(inHand)
+
+	assert.Nil(t, s.take("a"))
+	assert.Empty(t, strandedCauses(s))
+	assert.Equal(t, []string{"one", "two"}, runAll(s, "b"))
+}
+
+func TestSchedule_StrandedTasksCarryTheLatestCauseAmongTheirHosts(t *testing.T) {
+	forA := TaskInfo{Name: "for-a", AllowedHosts: []string{"a"}}
+	forB := TaskInfo{Name: "for-b", AllowedHosts: []string{"b"}}
+	anywhere := TaskInfo{Name: "anywhere"}
+	tests := []struct {
+		name  string
+		tasks []TaskInfo
+		fail  func(t *testing.T, s *schedule)
+		want  map[string]error
+	}{
+		{
+			name:  "both hosts down",
+			tasks: []TaskInfo{forA, forB, anywhere},
+			fail: func(_ *testing.T, s *schedule) {
+				s.markDown("a", errUnreachable)
+				s.markDown("b", errBusy)
+			},
+			want: map[string]error{"for-a": errUnreachable, "for-b": errBusy, "anywhere": errBusy},
+		},
+		{
+			name:  "one host down strands only what's pinned to it",
+			tasks: []TaskInfo{forA, forB, anywhere},
+			fail:  func(_ *testing.T, s *schedule) { s.markDown("a", errUnreachable) },
+			want:  map[string]error{"for-a": errUnreachable},
+		},
+		{
+			name:  "refused by the last host left",
+			tasks: []TaskInfo{anywhere},
+			fail: func(t *testing.T, s *schedule) {
+				s.markDown("a", errUnreachable)
+				s.exclude(mustTake(t, s, "b"), "b", errNoTool)
+			},
+			want: map[string]error{"anywhere": errNoTool},
+		},
+		{
+			name:  "the host that refused it goes down later",
+			tasks: []TaskInfo{forA},
+			fail: func(t *testing.T, s *schedule) {
+				s.exclude(mustTake(t, s, "a"), "a", errNoTool)
+				s.markDown("a", errUnreachable)
+			},
+			want: map[string]error{"for-a": errUnreachable},
+		},
+		{
+			name:  "pinned to a host that isn't in the run",
+			tasks: []TaskInfo{{Name: "elsewhere", AllowedHosts: []string{"z"}}, anywhere},
+			fail:  func(*testing.T, *schedule) {},
+			want:  map[string]error{"elsewhere": nil},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSchedule(tt.tasks, []string{"a", "b"}, 0)
+			tt.fail(t, s)
+			assert.Equal(t, tt.want, strandedCauses(s))
+			assert.Empty(t, strandedCauses(s), "each is reported once")
+		})
+	}
+}
+
+func TestSchedule_RunningTaskIsStrandedOnlyOnceItComesBack(t *testing.T) {
+	s := newSchedule(namedTasks("one"), []string{"a"}, 0)
+	task := mustTake(t, s, "a")
+	s.markDown("a", errUnreachable)
+	assert.Empty(t, strandedCauses(s), "it may still finish")
+
+	s.putBack(task)
+	assert.Equal(t, map[string]error{"one": errUnreachable}, strandedCauses(s))
+}
+
+func TestSchedule_ChangesWakesWaiters(t *testing.T) {
+	newPair := func() *schedule { return newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0) }
+	changes := map[string]func(s *schedule, inHand *scheduledTask){
+		"take":     func(s *schedule, _ *scheduledTask) { s.take("a") },
+		"finish":   func(s *schedule, inHand *scheduledTask) { s.finish(inHand) },
+		"putBack":  func(s *schedule, inHand *scheduledTask) { s.putBack(inHand) },
+		"exclude":  func(s *schedule, inHand *scheduledTask) { s.exclude(inHand, "a", errNoTool) },
+		"markDown": func(s *schedule, _ *scheduledTask) { s.markDown("a", errBusy) },
+	}
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			s := newPair()
+			inHand := mustTake(t, s, "a")
+			before := s.changes()
+			require.False(t, isClosed(before))
+			change(s, inHand)
+			assert.True(t, isClosed(before), "the change wakes a waiter")
+			assert.False(t, isClosed(s.changes()), "the next waiter waits for the next change")
+		})
+	}
+
+	t.Run("takeStranded", func(t *testing.T) {
+		s := newPair()
+		s.markDown("a", errBusy)
+		s.markDown("b", errBusy)
+		before := s.changes()
+		require.Len(t, s.takeStranded(), 2)
+		assert.True(t, isClosed(before))
+
+		before = s.changes()
+		assert.Empty(t, s.takeStranded())
+		assert.False(t, isClosed(before), "nothing changed")
+	})
+
+	t.Run("take with nothing to give", func(t *testing.T) {
+		s := newSchedule(nil, []string{"a"}, 0)
+		before := s.changes()
+		assert.Nil(t, s.take("a"))
+		assert.False(t, isClosed(before), "workers that find nothing don't wake each other")
+	})
+}
+
+// outcomes counts how each task ended and how many ran at once, as concurrent
+// workers report them.
+type outcomes struct {
+	mu          sync.Mutex
+	perTask     map[string]int
+	running     map[string]bool
+	mostRunning int
+	doubled     []string
+}
+
+func (o *outcomes) started(name string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.running[name] {
+		o.doubled = append(o.doubled, name)
+	}
+	o.running[name] = true
+	o.mostRunning = max(o.mostRunning, len(o.running))
+}
+
+func (o *outcomes) stopped(name string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.running, name)
+}
+
+func (o *outcomes) settled(name string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.perTask[name]++
+}
+
+func (o *outcomes) countSettled() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.perTask)
+}
+
+// Hosts working through one schedule at the same time, one refusing some tasks
+// and two dropping out with a task in hand, settle every task exactly once.
+func TestSchedule_ConcurrentHostsSettleEachTaskOnce(t *testing.T) {
+	const taskCount, maxRunning = 200, 3
+	hosts := []string{"steady", "picky", "drops-early", "drops-late"}
+	dropsAfter := map[string]int{"drops-early": 1, "drops-late": 10}
+
+	tasks := make([]TaskInfo, taskCount)
+	for i := range tasks {
+		tasks[i] = TaskInfo{Name: fmt.Sprintf("task-%d", i), Index: i}
+		switch i % 10 {
+		case 0:
+			tasks[i].AllowedHosts = []string{"drops-early"} // stranded, unless it runs first
+		case 1:
+			tasks[i].AllowedHosts = []string{"picky", "drops-late"}
+		}
+	}
+	s := newSchedule(tasks, hosts, maxRunning)
+	seen := &outcomes{perTask: make(map[string]int), running: make(map[string]bool)}
+
+	settleStranded := func() {
+		stranded := s.takeStranded()
+		for i := range stranded {
+			seen.settled(stranded[i].Name)
+		}
+	}
+	work := func(host string) {
+		for ran := 0; ; {
+			changed := s.changes()
+			if seen.countSettled() == taskCount {
+				return
+			}
+			task := s.take(host)
+			if task == nil {
+				<-changed
+				continue
+			}
+			seen.started(task.Name)
+			time.Sleep(50 * time.Microsecond) // long enough for the hosts' tasks to overlap
+			seen.stopped(task.Name)
+			limit, drops := dropsAfter[host]
+			switch {
+			case drops && ran == limit:
+				s.markDown(host, errUnreachable)
+				s.putBack(task)
+				settleStranded()
+				return
+			case host == "picky" && task.Index%3 == 0:
+				s.exclude(task, host, errNoTool)
+				settleStranded()
+			default:
+				seen.settled(task.Name)
+				s.finish(task)
+				ran++
+			}
+		}
+	}
+
+	var workers sync.WaitGroup
+	for _, host := range hosts {
+		workers.Go(func() { work(host) })
+	}
+	allDone := make(chan struct{})
+	go func() { workers.Wait(); close(allDone) }()
+	select {
+	case <-allDone:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("workers are stuck with %d of %d tasks settled", seen.countSettled(), taskCount)
+	}
+
+	assert.Len(t, seen.perTask, taskCount)
+	for name, times := range seen.perTask {
+		assert.Equal(t, 1, times, "%s settled once", name)
+	}
+	assert.Empty(t, seen.doubled, "no task runs twice at once")
+	assert.LessOrEqual(t, seen.mostRunning, maxRunning)
+}
