@@ -491,7 +491,8 @@ hosts:
   # Host name (used in commands: rr run --host=mini)
   mini:
     # SSH connection strings, tried in order until one succeeds
-    # Can be: hostname, user@hostname, or SSH config alias
+    # Can be: SSH config alias, or [user@]hostname[:port] ([::1]:2222 for IPv6).
+    # A user or port here wins over ~/.ssh/config
     ssh:
       - mini-local # Try first (LAN, usually faster)
       - mini # Fallback (Tailscale/VPN)
@@ -796,7 +797,7 @@ There is no interactive setup inside `rr run`. With no hosts in `~/.rr/config.ya
 
 The killer feature is **single binary distribution**. Users run `brew install rr` or download a binary—no runtime dependencies. This matches the "just works" philosophy.
 
-Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection.
+Go's SSH library means probing, locking and command execution don't shell out to `ssh`, giving us better error handling, connection reuse, and cross-platform consistency. File transfer is the exception: `rr sync` and `rr pull` run the system `rsync`, which uses the system `ssh` with a ControlMaster socket under `/tmp/rr-ssh-<uid>` so repeated transfers reuse one connection. The socket's name is `%C` (`ssh`'s hash of the host, port, user and jump host) plus a hash of the `ssh` entry and rr's working directory. A `ProxyCommand` can pick its target from either, and two targets must never share a socket.
 
 ### System Architecture
 
@@ -1046,8 +1047,8 @@ sequenceDiagram
         Exec-->>CLI: exit code
     end
 
-    CLI->>Lock: Release()
     CLI->>Sync: Pull (only with --pull)
+    CLI->>Lock: Release()
     CLI->>CLI: attachRunOutcome (summary, failures from run log)
     CLI->>User: result event (or pretty summary) + exit code
 ```
@@ -1059,7 +1060,7 @@ sequenceDiagram
 4. **Check Requirements** - Verify `require:` tools exist on the remote; fail with `DEPENDENCY_MISSING` and a pointer to `rr provision`
 5. **Sync Files** - `SyncWithOptions` deletes invalidated install dirs, rsyncs the project root, writes `.rr-source`, and prunes stale worktree dirs, reporting each through `SyncOptions` callbacks. Every caller (`rr run`, `rr sync`, parallel workers) gets all of these steps
 6. **Execute** - Rewrite local paths, `cd` into the matching subdirectory, run the command, stream output, capture exit code
-7. **Cleanup** - Release lock, pull files if requested, extract test results from the run log, emit the result
+7. **Cleanup** - Pull files if requested, release lock, extract test results from the run log, emit the result
 
 Locking happens before sync so a run never rewrites files under another run's command. With more than one host and no `--host`/`--tag`, phases 2 and 3 are merged into `setupWorkflowLoadBalanced` (`internal/cli/loadbalance.go`): each host is connected and `lock.TryAcquire`d in priority order, the first free one wins, and only that host is synced. When every host is locked, the `local_fallback` mode decides: `always` runs locally (after waiting `lock.wait_timeout` if a holder is on this machine), otherwise rr cycles through the locked hosts until `lock.wait_timeout` and then errors. When no host can be reached at all, a `local_fallback` other than `never` runs locally with reason `hosts_unreachable`. A local fallback is reported loudly (a connect `warn` event, `details.fallback` in the result, repeated warning in pretty mode), and then locked by `lockPhase` like any run on the local host. Both waits take the workflow's context: Ctrl+C or SIGTERM ends them with an `ErrInterrupted` error (`INTERRUPTED`, exit 130 via `errorExitCode` in `internal/cli/root.go`), and an interrupted wait never falls back.
 
@@ -1178,7 +1179,7 @@ stateDiagram-v2
 
 **Worktree isolation** (`internal/config/expand.go`): in a linked git worktree, `${PROJECT}` expands to `<repo>@<worktree>` so each worktree syncs to its own remote dir instead of clobbering the main checkout. `sync.worktree_isolation: false` turns this off. `rr status` shows the remote dir per host, `rr doctor` warns when a worktree shares the main checkout's dir, and `rr prune [--dry-run] [--host]` cleans hosts that haven't been synced to since a worktree was removed.
 
-**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir. Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. In a parallel run, `pullSubtaskFiles` (`internal/cli/parallel.go`) pulls each subtask's files after the whole run finishes, one subtask at a time, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and skips Ctrl+C. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
+**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir. Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. The run holds the host's lock until its pull ends (`pullThenRelease` in `internal/cli/workflow.go`), so a waiting run can't sync over the files being copied; Ctrl+C or SIGTERM stops the pull and exits 130. A parallel run's hosts are already released when it pulls, and `rr pull` takes no lock. In a parallel run, `pullSubtaskFiles` (`internal/cli/parallel.go`) pulls each subtask's files after the whole run finishes, one subtask at a time, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and skips Ctrl+C. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
 
 ### Tasks and Dependencies
 

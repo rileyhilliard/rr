@@ -815,7 +815,7 @@ func TestBuildSSHCmd(t *testing.T) {
 
 	t.Run("includes ControlMaster options", func(t *testing.T) {
 		SSHConfigFile = ""
-		cmd := buildSSHCmd()
+		cmd := buildSSHCmd("test-alias")
 		assert.Contains(t, cmd, "ControlMaster=auto")
 		assert.Contains(t, cmd, "ControlPath=")
 		assert.Contains(t, cmd, "ControlPersist=60")
@@ -824,7 +824,7 @@ func TestBuildSSHCmd(t *testing.T) {
 
 	t.Run("checks host keys by default", func(t *testing.T) {
 		SSHConfigFile = ""
-		assert.NotContains(t, buildSSHCmd(), "StrictHostKeyChecking")
+		assert.NotContains(t, buildSSHCmd("test-alias"), "StrictHostKeyChecking")
 	})
 
 	// --no-strict-host-key-checking let rr's own connection through, so
@@ -833,12 +833,12 @@ func TestBuildSSHCmd(t *testing.T) {
 		SSHConfigFile = ""
 		sshutil.StrictHostKeyChecking = false
 		t.Cleanup(func() { sshutil.StrictHostKeyChecking = true })
-		assert.Contains(t, buildSSHCmd(), "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null")
+		assert.Contains(t, buildSSHCmd("test-alias"), "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null")
 	})
 
 	t.Run("custom config file", func(t *testing.T) {
 		SSHConfigFile = "/tmp/custom-ssh-config"
-		cmd := buildSSHCmd()
+		cmd := buildSSHCmd("test-alias")
 		assert.Contains(t, cmd, `-F "/tmp/custom-ssh-config"`)
 	})
 
@@ -848,7 +848,7 @@ func TestBuildSSHCmd(t *testing.T) {
 		require.NoError(t, err)
 		defaultConfig := filepath.Join(home, ".ssh", "config")
 		if _, err := os.Stat(defaultConfig); err == nil {
-			cmd := buildSSHCmd()
+			cmd := buildSSHCmd("test-alias")
 			assert.Contains(t, cmd, "-F")
 			assert.Contains(t, cmd, defaultConfig)
 		} else {
@@ -1236,6 +1236,89 @@ func TestStreamOutput_MixedDelimiters(t *testing.T) {
 	assert.Contains(t, output.String(), "line2")
 	assert.Contains(t, output.String(), "line3")
 	assert.Contains(t, output.String(), "line4")
+}
+
+// A line longer than the scanner's 64 KB limit must not stop the reader:
+// rsync would block on a full pipe while holding the lock.
+func TestStreamOutput_VeryLongLineDoesNotStall(t *testing.T) {
+	const longLen = 70000
+	pr, pw := io.Pipe()
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		defer pw.Close()
+		_, _ = pw.Write([]byte(strings.Repeat("x", longLen) + "\n"))
+		_, _ = pw.Write([]byte("rsync error: later line\n"))
+	}()
+
+	var output strings.Builder
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		streamOutput(pr, &output)
+	}()
+
+	select {
+	case <-writerDone:
+	case <-time.After(10 * time.Second):
+		_ = pr.Close()
+		t.Fatal("writer blocked: nothing read the pipe after the long line")
+	}
+	select {
+	case <-streamDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("streamOutput did not return after the writer finished")
+	}
+
+	lines := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n")
+	require.Greater(t, len(lines), 2, "long line should arrive in chunks")
+	assert.Equal(t, "rsync error: later line", lines[len(lines)-1])
+	assert.Equal(t, longLen, len(strings.Join(lines[:len(lines)-1], "")), "no bytes of the long line may be lost")
+}
+
+// failOnceReader fails its second read, then goes on with the rest.
+type failOnceReader struct {
+	rest  *strings.Reader
+	reads int
+}
+
+func (r *failOnceReader) Read(p []byte) (int, error) {
+	r.reads++
+	switch r.reads {
+	case 1:
+		return copy(p, "first\n"), nil
+	case 2:
+		return 0, io.ErrUnexpectedEOF
+	}
+	return r.rest.Read(p)
+}
+
+func TestStreamOutput_DrainsAfterReadError(t *testing.T) {
+	r := &failOnceReader{rest: strings.NewReader("what rsync still had to write\n")}
+	var output strings.Builder
+
+	streamOutput(r, &output)
+
+	assert.Equal(t, "first\n", output.String())
+	assert.Zero(t, r.rest.Len(), "the rest was read, so rsync isn't left blocked")
+}
+
+// A full buffer is cut at its first delimiter, not at maxLineChunk, which
+// would split one of the short lines in it.
+func TestScanLinesWithCR_DelimiterBeforeChunk(t *testing.T) {
+	adv, tok, err := scanLinesWithCR([]byte("short\n"+strings.Repeat("a", maxLineChunk)), false)
+	require.NoError(t, err)
+	assert.Equal(t, len("short\n"), adv)
+	assert.Equal(t, "short", string(tok))
+}
+
+func TestScanLinesWithCR_ChunksLongLine(t *testing.T) {
+	data := []byte(strings.Repeat("a", maxLineChunk+10))
+	adv, tok, err := scanLinesWithCR(data, false)
+	require.NoError(t, err)
+	assert.Equal(t, maxLineChunk, adv)
+	assert.Len(t, tok, maxLineChunk)
 }
 
 func TestScanLinesWithCR(t *testing.T) {

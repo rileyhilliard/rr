@@ -2,6 +2,8 @@ package sync
 
 import (
 	"bytes"
+	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,11 +11,17 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 )
+
+// pullStopGrace is how long an interrupted rsync gets to remove its temporary
+// files and stop its ssh before it's killed. It also bounds the wait for a
+// process rsync left behind holding its output open.
+const pullStopGrace = 2 * time.Second
 
 // PullOptions configures a pull operation.
 type PullOptions struct {
@@ -24,7 +32,9 @@ type PullOptions struct {
 	// If empty, current directory is used.
 	DefaultDest string
 
-	// Flags are extra rsync flags to pass.
+	// Flags are extra rsync flags to pass. Don't put the project's sync.flags
+	// here: they're written for pushing, and a --delete among them would
+	// delete local files.
 	Flags []string
 }
 
@@ -34,11 +44,14 @@ type PullOptions struct {
 // If conn.InPlace() (local fallback or a local host), Pull does nothing: the
 // files are already on this machine, and PullInPlace copies them.
 //
+// When ctx is done, rsync is interrupted, then killed after pullStopGrace, and
+// Pull returns an ErrInterrupted error.
+//
 // The rsync command follows this pattern:
-// - Base flags: -az (archive mode, compress)
+// - Base flags: -az --checksum (archive mode, compress, compare contents)
 // - No --delete (don't remove local files)
 // - Glob patterns are expanded on the remote side
-func Pull(conn *host.Connection, opts PullOptions, progress io.Writer) error {
+func Pull(ctx context.Context, conn *host.Connection, opts PullOptions, progress io.Writer) error {
 	// Validate connection
 	if conn == nil {
 		return errors.New(errors.ErrSync,
@@ -86,12 +99,25 @@ func Pull(conn *host.Connection, opts PullOptions, progress io.Writer) error {
 			return err
 		}
 
-		if err := runRsyncPull(rsyncPath, args, conn.Name, progress); err != nil {
+		if err := runRsyncPullContext(ctx, rsyncPath, args, conn.Name, progress); err != nil {
+			if ctx.Err() != nil {
+				return pullInterruptedError(ctx.Err(), conn.Name,
+					fmt.Sprintf("Fetch them with: rr pull --host %s <pattern>", conn.Name))
+			}
 			return err
 		}
 	}
 
 	return nil
+}
+
+// pullInterruptedError reports a pull from source (a host, or a directory for
+// PullInPlace) stopped by its context. cause is the context's error, and
+// recovery says how to get the files that weren't copied.
+func pullInterruptedError(cause error, source, recovery string) error {
+	return errors.WrapWithCode(cause, errors.ErrInterrupted,
+		fmt.Sprintf("The pull from '%s' was interrupted", source),
+		"Some files may be missing or out of date at the destination. "+recovery)
 }
 
 // groupByDest groups pull items by their destination directory.
@@ -142,7 +168,7 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 		}
 	}
 
-	// Build remote base path: ssh-alias:remote-dir/
+	// Build remote base path: remote-dir/
 	remoteDir := config.ExpandRemote(conn.Host.Dir)
 	if !strings.HasSuffix(remoteDir, "/") {
 		remoteDir += "/"
@@ -151,11 +177,14 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 	// Base flags for pull (archive mode, compress, but no --delete)
 	args := []string{
 		"-az", // archive mode, compress
+		// Without it rsync skips a file whose size and mtime match the local
+		// copy, even when its contents changed.
+		"--checksum",
 	}
 
 	// Use SSH with ControlMaster for connection reuse and user's SSH config
 	// for ProxyCommand, IdentityFile, and other host-specific settings.
-	args = append(args, "-e", buildSSHCmd())
+	args = append(args, "-e", buildSSHCmd(conn.Alias))
 
 	// Add progress info flag for parsing
 	args = append(args, "--info=progress2")
@@ -163,10 +192,9 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 	// Add extra flags
 	args = append(args, extraFlags...)
 
-	// Build remote sources: ssh-alias:remote-dir/pattern for each pattern
+	// Build remote sources: [user@]host:remote-dir/pattern for each pattern
 	for _, pattern := range patterns {
-		remoteSrc := fmt.Sprintf("%s:%s%s", conn.Alias, remoteDir, pattern)
-		args = append(args, remoteSrc)
+		args = append(args, rsyncRemote(conn.Alias, remoteDir+pattern))
 	}
 
 	// Destination last
@@ -175,9 +203,14 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 	return args, nil
 }
 
-// runRsyncPull executes rsync with the given arguments and handles output.
-func runRsyncPull(rsyncPath string, args []string, hostName string, progress io.Writer) error {
-	cmd := exec.Command(rsyncPath, args...)
+// runRsyncPullContext executes rsync with the given arguments and handles
+// output. When ctx is done it interrupts rsync, then kills it after
+// pullStopGrace. With progress set, it also waits for everything rsync started
+// to close its output.
+func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, hostName string, progress io.Writer) error {
+	cmd := exec.CommandContext(ctx, rsyncPath, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = pullStopGrace
 
 	// Set up progress output if provided
 	if progress != nil {
@@ -218,7 +251,9 @@ func runRsyncPull(rsyncPath string, args []string, hostName string, progress io.
 		var stderrBuf bytes.Buffer
 		cmd.Stdout = io.Discard
 		cmd.Stderr = &stderrBuf
-		if err := cmd.Run(); err != nil {
+		// ErrWaitDelay means rsync exited 0 but something it started kept its
+		// output open: the files are here.
+		if err := cmd.Run(); err != nil && !stderrors.Is(err, exec.ErrWaitDelay) {
 			return handlePullError(err, hostName, stderrBuf.String())
 		}
 	}
