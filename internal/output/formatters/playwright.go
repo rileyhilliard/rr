@@ -35,6 +35,9 @@ type playwrightFailure struct {
 // PlaywrightFormatter parses the output of `playwright test` with the list,
 // line or dot reporter.
 type PlaywrightFormatter struct {
+	earlier runResults
+
+	// started is set by the header that opens a run.
 	started  bool
 	failures []playwrightFailure
 	block    *playwrightFailure
@@ -109,17 +112,23 @@ func (f *PlaywrightFormatter) Signature() *regexp.Regexp {
 func (f *PlaywrightFormatter) ProcessLine(line string) string {
 	switch {
 	case playwrightRunPattern.MatchString(line):
-		if f.counts != nil || f.noTestsFound {
-			// Another run in the same log: the outcome describes the last one.
+		if f.finished() {
+			earlier := resultsOf(f)
 			f.Reset()
+			f.earlier = earlier
 		}
 		f.started = true
-	case !f.started && f.readLoadError(line):
+	case (!f.started || f.finished()) && f.readLoadError(line):
 	case f.readFailureBlock(line):
 	default:
 		f.readSummary(line)
 	}
 	return line
+}
+
+// finished reports whether the current run has ended.
+func (f *PlaywrightFormatter) finished() bool {
+	return f.counts != nil || f.noTestsFound
 }
 
 // readLoadError reads the output of a run that stopped before its first test.
@@ -205,9 +214,11 @@ func (f *PlaywrightFormatter) finishBlock() {
 	f.failures = append(f.failures, finished)
 }
 
-// readSummary reads the counts that close a run and the tests listed under them.
+// readSummary reads the counts that close a run and the tests listed under
+// them. Failures come first there, so when the start of the log is missing
+// (`| tail -3`) they may be too, and the counts are left out.
 func (f *PlaywrightFormatter) readSummary(line string) {
-	if count := playwrightCountPattern.FindStringSubmatch(line); count != nil {
+	if count := playwrightCountPattern.FindStringSubmatch(line); count != nil && f.started {
 		if f.counts == nil {
 			f.counts = make(map[string]int)
 		}
@@ -242,7 +253,8 @@ func (f *PlaywrightFormatter) Summary(exitCode int) string {
 // short before the summary, every block counts as one.
 func (f *PlaywrightFormatter) GetTestFailures() []output.TestFailure {
 	f.finishBlock()
-	failures := append([]output.TestFailure{}, f.loadErrors...)
+	failures := append([]output.TestFailure{}, f.earlier.failures...)
+	failures = append(failures, f.loadErrors...)
 	for i := range f.failures {
 		block := &f.failures[i]
 		title := matchListedTitle(f.listed["failed"], block.title)
@@ -273,17 +285,18 @@ func (f *PlaywrightFormatter) GetTestFailures() []output.TestFailure {
 // a retry, so it counts as passed. Tests that never ran or were interrupted
 // count as skipped: they neither passed nor failed.
 func (f *PlaywrightFormatter) GetTestCounts() (passed, failed, skipped, errors int) {
-	return f.counts["passed"] + f.counts["flaky"],
-		f.counts["failed"],
-		f.counts["skipped"] + f.counts["did not run"] + f.counts["interrupted"],
-		f.outerErrors + len(f.loadErrors)
+	return f.earlier.passed + f.counts["passed"] + f.counts["flaky"],
+		f.earlier.failed + f.counts["failed"],
+		f.earlier.skipped + f.counts["skipped"] + f.counts["did not run"] + f.counts["interrupted"],
+		f.earlier.errors + f.outerErrors + len(f.loadErrors)
 }
 
 // RanNothing implements output.NoTestsReporter. Playwright also says "No tests
 // found" when the only matching file failed to load. The counts then have an
 // error, which takes precedence.
 func (f *PlaywrightFormatter) RanNothing() bool {
-	return f.noTestsFound
+	passed, failed, _, _ := f.GetTestCounts()
+	return f.noTestsFound && passed+failed == 0
 }
 
 // Reset clears all accumulated state.

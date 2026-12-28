@@ -167,10 +167,21 @@ func TestPlaywright_Outcome(t *testing.T) {
 			},
 		},
 		{
-			name: "a second run replaces the first",
+			name: "a passing run doesn't hide the failure of the one before it",
 			log: "\nRunning 1 test using 1 worker\n\n" + playwrightHelperBlock + playwrightHelperSummary +
 				"\nRunning 3 tests using 1 worker\n\n  3 passed (1.2s)\n",
-			want: Outcome{Summary: &TestSummary{Passed: 3}, Failures: []output.TestFailure{}},
+			want: Outcome{Summary: &TestSummary{Passed: 3, Failed: 1}, Failures: []output.TestFailure{helperFailure}},
+		},
+		{
+			name: "a file that fails to load after a run that passed",
+			log: "\nRunning 3 tests using 1 worker\n\n  3 passed (1.2s)\n" +
+				"Error: Cannot find module './nope'\n\n   at tests/b.spec.ts:1\n\nError: No tests found.\n",
+			want: Outcome{
+				Summary: &TestSummary{Passed: 3, Errors: 1},
+				Failures: []output.TestFailure{{
+					TestName: "tests/b.spec.ts", File: "tests/b.spec.ts", Line: 1, Message: "Error: Cannot find module './nope'",
+				}},
+			},
 		},
 		{
 			name: "no test matches -g",

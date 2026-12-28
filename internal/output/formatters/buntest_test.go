@@ -105,10 +105,22 @@ func TestBunTest_Outcome(t *testing.T) {
 			want:    Outcome{Failures: []output.TestFailure{{TestName: "pays", File: "test/a.test.ts"}}},
 		},
 		{
-			name:    "a second run replaces the first",
-			command: "bun test a; bun test b",
+			name:    "a passing run doesn't hide the failure of the one before it",
+			command: "npm test --workspaces",
 			log: bunFailingRun + "\n 0 pass\n 1 fail\nRan 1 test across 1 file. [8.00ms]\n" +
 				"bun test v1.4.2 (744846f84)\n\n 5 pass\n 0 fail\nRan 5 tests across 1 file. [8.00ms]\n",
+			want: Outcome{
+				Summary: &TestSummary{Passed: 5, Failed: 1},
+				Failures: []output.TestFailure{{
+					TestName: "pays", File: "test/a.test.ts", Line: 4, Message: "error: expected a card",
+				}},
+			},
+		},
+		{
+			name:    "a run without tests after one that had some",
+			command: "npm test --workspaces",
+			log: "bun test v1.4.2 (744846f84)\n\n 5 pass\n 0 fail\nRan 5 tests across 1 file. [8.00ms]\n" +
+				"bun test v1.4.2 (744846f84)\nerror: 0 test files matching **{.test}.{js} in --cwd=\"/home/dev/shop\"\n",
 			want: Outcome{Summary: &TestSummary{Passed: 5}},
 		},
 		{

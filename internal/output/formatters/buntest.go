@@ -2,6 +2,7 @@ package formatters
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 
 	"github.com/rileyhilliard/rr/internal/output"
@@ -18,6 +19,8 @@ type bunError struct {
 
 // BunTestFormatter parses the output of `bun test`.
 type BunTestFormatter struct {
+	earlier runResults
+
 	file      string
 	lastError bunError
 	// betweenTests is set inside an "Unhandled error between tests" section,
@@ -94,8 +97,9 @@ func (f *BunTestFormatter) ProcessLine(line string) string {
 	switch {
 	case bunRunPattern.MatchString(line):
 		if f.counts != nil {
-			// Another run in the same log: the outcome describes the last one.
+			earlier := resultsOf(f)
 			f.Reset()
+			f.earlier = earlier
 		}
 	case bunNoTestsPattern.MatchString(line):
 		f.noTestsFound = true
@@ -194,12 +198,15 @@ func (f *BunTestFormatter) readCount(line string) bool {
 }
 
 // confirmCounts takes the counts printed above the "Ran N tests" line. With
-// --bail bun prints that line without any.
+// --bail bun prints that line without any, and in a log that lost its start
+// (`| tail -3`) some are missing. "pass" is the first and "fail" the last
+// that's always there.
 func (f *BunTestFormatter) confirmCounts() {
-	if len(f.pending) == 0 {
-		return
+	_, hasPass := f.pending["pass"]
+	_, hasFail := f.pending["fail"]
+	if hasPass && hasFail {
+		f.counts = f.pending
 	}
-	f.counts = f.pending
 	f.pending = make(map[string]int)
 }
 
@@ -210,23 +217,27 @@ func (f *BunTestFormatter) Summary(exitCode int) string {
 
 // GetTestFailures implements output.TestSummaryProvider.
 func (f *BunTestFormatter) GetTestFailures() []output.TestFailure {
-	return f.failures
+	if len(f.earlier.failures) == 0 {
+		return f.failures
+	}
+	return append(slices.Clone(f.earlier.failures), f.failures...)
 }
 
 // GetTestCounts implements output.TestSummaryProvider. There are no separate
 // errors: bun already counts a file that failed to load as a failed test, on
 // top of the "1 error" line it prints.
 func (f *BunTestFormatter) GetTestCounts() (passed, failed, skipped, errors int) {
-	return f.counts["pass"], f.counts["fail"], f.counts["skip"] + f.counts["todo"], 0
+	return f.earlier.passed + f.counts["pass"],
+		f.earlier.failed + f.counts["fail"],
+		f.earlier.skipped + f.counts["skip"] + f.counts["todo"],
+		0
 }
 
 // RanNothing implements output.NoTestsReporter. Older versions of bun report a
 // -t filter that matched nothing as every test skipped.
 func (f *BunTestFormatter) RanNothing() bool {
-	if f.counts != nil {
-		return f.counts["pass"]+f.counts["fail"] == 0
-	}
-	return f.noTestsFound
+	passed, failed, _, _ := f.GetTestCounts()
+	return passed+failed == 0 && (f.counts != nil || f.noTestsFound)
 }
 
 // Reset clears all accumulated state.

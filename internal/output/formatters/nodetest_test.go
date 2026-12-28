@@ -135,16 +135,43 @@ func TestNodeTest_Outcome(t *testing.T) {
 			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
 		},
 		{
-			name:    "a second run replaces the first",
-			command: "node --test a; node --test b",
+			name:    "a passing run doesn't hide the failure of the one before it",
+			command: "npm test --workspaces",
 			log:     nodeSpecRun + "✔ adds (0.3ms)\n" + nodeTotals("9", "0"),
-			want:    Outcome{Summary: &TestSummary{Passed: 9}},
+			want:    Outcome{Summary: &TestSummary{Passed: 9, Failed: 1}, Failures: []output.TestFailure{paysFailure}},
 		},
 		{
 			name:    "a second failing run keeps its nested names",
 			command: "node --test a; node --test b",
 			log:     nodeSpecRun + "✔ adds (0.3ms)\n" + strings.ReplaceAll(nodeSpecRun, "1.5ms", "1.7ms"),
-			want:    Outcome{Summary: &TestSummary{Failed: 1}, Failures: []output.TestFailure{paysFailure}},
+			want:    Outcome{Summary: &TestSummary{Failed: 2}, Failures: []output.TestFailure{paysFailure, paysFailure}},
+		},
+		{
+			// Node says "fail 0" here and exits 1.
+			name:    "a suite whose hook threw is an error",
+			command: "node --test",
+			log: "▶ db\n  ✔ connects (0.2ms)\n✖ db (0.7ms)\n" + nodeTotals("1", "0") +
+				"\n✖ failing tests:\n\ntest at test/db.test.js:3:1\n✖ db (0.7ms)\n  Error: connection still open\n" +
+				"      at SuiteContext.<anonymous> (/home/dev/shop/test/db.test.js:5:11)\n",
+			want: Outcome{
+				Summary: &TestSummary{Passed: 1, Errors: 1},
+				Failures: []output.TestFailure{{
+					TestName: "db", File: "test/db.test.js", Line: 5, Message: "Error: connection still open",
+				}},
+			},
+		},
+		{
+			name:    "a suite whose hook threw is an error, tap",
+			command: "node --test",
+			log: "TAP version 13\n# Subtest: db\n    # Subtest: connects\n    ok 1 - connects\n    1..1\nnot ok 1 - db\n" +
+				"  ---\n  type: 'suite'\n  location: '/home/dev/shop/test/db.test.js:3:1'\n  failureType: 'hookFailed'\n" +
+				"  error: 'connection still open'\n  ...\n1..1\n" + strings.ReplaceAll(nodeTotals("1", "0"), "ℹ", "#"),
+			want: Outcome{
+				Summary: &TestSummary{Passed: 1, Errors: 1},
+				Failures: []output.TestFailure{{
+					TestName: "db", File: "/home/dev/shop/test/db.test.js", Line: 3, Message: "connection still open",
+				}},
+			},
 		},
 		{
 			name:    "no test files",

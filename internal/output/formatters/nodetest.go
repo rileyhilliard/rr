@@ -27,7 +27,10 @@ type NodeTestFormatter struct {
 
 	// pending collects totals until "duration_ms", the last one, confirms them.
 	pending map[string]int
-	totals  map[string]int
+	// specTotals and tapTotals add up the runs in the log by the reporter that
+	// printed them. One run can use both. Nil until a run has finished.
+	specTotals map[string]int
+	tapTotals  map[string]int
 
 	// Node reports a file in which it ran no test as one passing test named
 	// after the file. fileResults counts those, and testResults the others.
@@ -111,16 +114,40 @@ func (f *NodeTestFormatter) readTotal(line string) bool {
 	if !nodeDurationPattern.MatchString(line) || len(f.pending) == 0 {
 		return false
 	}
-	if strings.HasPrefix(line, "ℹ") {
-		// The spec reporter lists failures after the totals, so any listed by
-		// now are from an earlier run in the same log.
-		f.finishFailure()
-		f.specFailures = nil
-		f.inFailingTests = false
-	}
-	f.totals = f.pending
+	totals := f.pending
 	f.pending = make(map[string]int)
+	if _, complete := totals["tests"]; !complete {
+		// The first of the totals is missing, so the log lost its start
+		// (`| tail -4`) and others may be missing too.
+		return true
+	}
+	if strings.HasPrefix(line, "ℹ") {
+		// The spec reporter lists a run's failures after its totals, so any
+		// that are being read belong to an earlier run.
+		f.finishFailure()
+		f.inFailingTests = false
+		f.specTotals = addTotals(f.specTotals, totals)
+	} else {
+		f.tapTotals = addTotals(f.tapTotals, totals)
+	}
 	return true
+}
+
+// addTotals adds a finished run's totals to those of the runs before it.
+func addTotals(sum, run map[string]int) map[string]int {
+	if sum == nil {
+		return run
+	}
+	for name, count := range run {
+		sum[name] += count
+	}
+	return sum
+}
+
+// total returns one of the totals. When both reporters printed it, the runs
+// were the same ones and so are the numbers.
+func (f *NodeTestFormatter) total(name string) int {
+	return max(f.specTotals[name], f.tapTotals[name])
 }
 
 // readTree follows the spec reporter's tree of suites and results.
@@ -226,23 +253,31 @@ func (f *NodeTestFormatter) GetTestFailures() []output.TestFailure {
 
 // GetTestCounts implements output.TestSummaryProvider. A cancelled test timed
 // out or lost its parent, so it counts as failed. A todo counts as skipped.
+// Node leaves suites out of its totals, so a suite whose own hook or body threw
+// is only in the list of failures. Those count as errors.
 func (f *NodeTestFormatter) GetTestCounts() (passed, failed, skipped, errors int) {
-	return f.totals["pass"],
-		f.totals["fail"] + f.totals["cancelled"],
-		f.totals["skipped"] + f.totals["todo"],
-		0
+	failed = f.total("fail") + f.total("cancelled")
+	if f.finished() {
+		errors = max(0, len(f.GetTestFailures())-failed)
+	}
+	return f.total("pass"), failed, f.total("skipped") + f.total("todo"), errors
 }
 
 // RanNothing implements output.NoTestsReporter. When a name filter matches
 // nothing, older versions of node report every test as skipped and newer ones
 // report each file as a passing test.
 func (f *NodeTestFormatter) RanNothing() bool {
-	if f.totals == nil {
+	if !f.finished() {
 		return false
 	}
-	passed, failed, _, _ := f.GetTestCounts()
+	passed, failed, _, errors := f.GetTestCounts()
 	onlyFiles := f.testResults == 0 && f.fileResults >= passed
-	return failed == 0 && (passed == 0 || onlyFiles)
+	return failed+errors == 0 && (passed == 0 || onlyFiles)
+}
+
+// finished reports whether the log has the totals of at least one run.
+func (f *NodeTestFormatter) finished() bool {
+	return f.specTotals != nil || f.tapTotals != nil
 }
 
 // Reset clears all accumulated state.

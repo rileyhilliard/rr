@@ -45,8 +45,7 @@ var (
 // part of a TAP result.
 func (r *nodeTAPReader) readLine(line string) bool {
 	if tapVersionPattern.MatchString(line) {
-		// Another run in the same log: the outcome describes the last one.
-		*r = nodeTAPReader{}
+		*r = nodeTAPReader{failures: r.failures} // a run starts, after any others in the log
 		return true
 	}
 	if subtest := tapSubtestPattern.FindStringSubmatch(line); subtest != nil {

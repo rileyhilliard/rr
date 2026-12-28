@@ -710,3 +710,33 @@ func TestParseRunOutcome_CutShortBeforeSummary(t *testing.T) {
 		})
 	}
 }
+
+// `| tail -N` can cut off the counts of failed tests, or all but a few zeros.
+// Whatever is left then has no counts, or all of them.
+func TestParseRunOutcome_StartMissing(t *testing.T) {
+	tests := []struct{ fixture, command string }{
+		{fixture: "playwright-list.txt", command: "playwright test | tail"},
+		{fixture: "playwright-dot.txt", command: "playwright test | tail"},
+		{fixture: "nodetest-spec.txt", command: "node --test | tail"},
+		{fixture: "nodetest-tap.txt", command: "node --test | tail"},
+		{fixture: "buntest.txt", command: "bun test | tail"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			log := readFixture(t, tt.fixture)
+			whole := ParseRunOutcome(tt.command, log).Summary
+			require.NotNil(t, whole)
+
+			lines := strings.SplitAfter(string(log), "\n")
+			for start := range lines {
+				o := ParseRunOutcome(tt.command, []byte(strings.Join(lines[start:], "")))
+				require.False(t, o.NoTests, "from line %d", start+1)
+				if o.Summary != nil {
+					require.Equal(t, whole.Passed, o.Summary.Passed, "from line %d", start+1)
+					require.Equal(t, whole.Failed, o.Summary.Failed, "from line %d", start+1)
+				}
+			}
+		})
+	}
+}
