@@ -2,8 +2,9 @@ package cli
 
 import (
 	"archive/tar"
-	"archive/zip"
+	"bufio"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,6 +30,19 @@ const (
 
 	// updateCheckTimeout is the max time to wait for the GitHub API
 	updateCheckTimeout = 3 * time.Second
+
+	// releasesPageURL lists every release for a manual download
+	releasesPageURL = "https://github.com/rileyhilliard/rr/releases"
+
+	// checksumsAssetName is the release file listing each archive's SHA-256
+	// (checksum.name_template in .goreleaser.yaml)
+	checksumsAssetName = "checksums.txt"
+
+	// checksumsTimeout is the max time to wait for the checksums file
+	checksumsTimeout = 30 * time.Second
+
+	// goInstallCommand installs rr from source
+	goInstallCommand = "go install github.com/rileyhilliard/rr/cmd/rr@latest"
 )
 
 // githubRelease represents the relevant fields from GitHub's release API
@@ -334,11 +348,94 @@ func getAssetName() string {
 
 // findAsset finds the appropriate asset for the current platform
 func findAsset(release *githubReleaseWithAssets) *githubReleaseAsset {
-	expectedName := getAssetName()
+	return findAssetByName(release, getAssetName())
+}
+
+// findAssetByName returns the release's asset called name, or nil.
+func findAssetByName(release *githubReleaseWithAssets, name string) *githubReleaseAsset {
 	for _, asset := range release.Assets {
-		if asset.Name == expectedName {
+		if asset.Name == name {
 			return &asset
 		}
+	}
+	return nil
+}
+
+// publishedChecksum returns the SHA-256 the release lists for assetName. A
+// release without that entry is an error, so nothing unverified is installed.
+func publishedChecksum(release *githubReleaseWithAssets, assetName string) (string, error) {
+	asset := findAssetByName(release, checksumsAssetName)
+	if asset == nil {
+		return "", errors.New(errors.ErrExec,
+			fmt.Sprintf("Release %s has no %s, so the download can't be verified", release.TagName, checksumsAssetName),
+			"The release may still be publishing. Try again in a few minutes, or see "+releasesPageURL)
+	}
+
+	client := &http.Client{Timeout: checksumsTimeout}
+	resp, err := client.Get(asset.DownloadURL)
+	if err != nil {
+		return "", checksumsDownloadError(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", checksumsDownloadError(fmt.Errorf("download returned %d", resp.StatusCode))
+	}
+
+	checksum, err := findChecksum(resp.Body, assetName)
+	if err != nil {
+		return "", checksumsDownloadError(err)
+	}
+	if checksum == "" {
+		return "", errors.New(errors.ErrExec,
+			fmt.Sprintf("%s has no entry for %s, so the download can't be verified", checksumsAssetName, assetName),
+			"This is a problem with the release. Pick another one from "+releasesPageURL)
+	}
+	return checksum, nil
+}
+
+// checksumsDownloadError reports that the checksums file couldn't be read.
+func checksumsDownloadError(err error) error {
+	return errors.WrapWithCode(err, errors.ErrExec,
+		fmt.Sprintf("Couldn't download %s to verify the update", checksumsAssetName),
+		"Check your internet connection and try again.")
+}
+
+// findChecksum returns the checksum for name in sha256sum's format, one
+// "<checksum>  <name>" per line, or "" when name isn't listed.
+func findChecksum(checksums io.Reader, name string) (string, error) {
+	scanner := bufio.NewScanner(checksums)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 2 && fields[1] == name {
+			return fields[0], nil
+		}
+	}
+	return "", scanner.Err()
+}
+
+// verifyChecksum checks that the archive at path, downloaded as assetName, has
+// the SHA-256 want.
+func verifyChecksum(path, assetName, want string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.ErrExec,
+			"Couldn't read the downloaded archive to verify it",
+			"Try running 'rr update' again.")
+	}
+	defer file.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return errors.WrapWithCode(err, errors.ErrExec,
+			"Couldn't read the downloaded archive to verify it",
+			"Try running 'rr update' again.")
+	}
+
+	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != want {
+		return errors.WrapWithCode(fmt.Errorf("expected SHA-256 %s, got %s", want, got), errors.ErrExec,
+			fmt.Sprintf("The downloaded %s doesn't match its published checksum", assetName),
+			"Nothing was installed. Try again, and if it keeps failing, report it at https://github.com/rileyhilliard/rr/issues")
 	}
 	return nil
 }
@@ -402,14 +499,6 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// extractBinary extracts the rr binary from the downloaded archive
-func extractBinary(archivePath, destPath string) error {
-	if strings.HasSuffix(archivePath, ".zip") {
-		return extractFromZip(archivePath, destPath)
-	}
-	return extractFromTarGz(archivePath, destPath)
-}
-
 // extractFromTarGz extracts rr binary from a tar.gz archive
 func extractFromTarGz(archivePath, destPath string) error {
 	file, err := os.Open(archivePath)
@@ -444,41 +533,6 @@ func extractFromTarGz(archivePath, destPath string) error {
 	return errors.New(errors.ErrExec,
 		"rr binary not found in archive",
 		"The downloaded release archive doesn't contain the rr binary. This might be a corrupted download or an issue with the release.")
-}
-
-// extractFromZip extracts rr binary from a zip archive
-func extractFromZip(archivePath, destPath string) error {
-	reader, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrExec,
-			"Couldn't open the downloaded archive",
-			"The archive may be corrupted. Try running 'rr update' again.")
-	}
-	defer reader.Close()
-
-	for _, file := range reader.File {
-		// Look for the rr binary (or rr.exe on Windows)
-		name := filepath.Base(file.Name)
-		if name == "rr" || name == "rr.exe" {
-			return extractZipEntry(file, destPath)
-		}
-	}
-
-	return errors.New(errors.ErrExec,
-		"rr binary not found in archive",
-		"The downloaded release archive doesn't contain the rr binary. This might be a corrupted download or an issue with the release.")
-}
-
-// extractZipEntry extracts a single zip entry to the destination path
-func extractZipEntry(file *zip.File, destPath string) error {
-	rc, err := file.Open()
-	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrExec,
-			"Couldn't read file from archive",
-			"The archive may be corrupted. Try running 'rr update' again.")
-	}
-	defer rc.Close()
-	return writeExecutable(rc, destPath)
 }
 
 // writeExecutable writes the binary to the destination path
@@ -529,8 +583,26 @@ func getCurrentBinaryPath() (string, error) {
 	return filepath.EvalSymlinks(execPath)
 }
 
+// updateEnv is what an update reads from outside: the platform, the latest
+// release, and the binary to replace.
+type updateEnv struct {
+	goos         string
+	fetchRelease func() (*githubReleaseWithAssets, error)
+	binaryPath   func() (string, error)
+}
+
 // Update checks for and installs the latest version of rr
 func Update(opts UpdateOptions) error {
+	return runUpdate(opts, updateEnv{
+		goos:         runtime.GOOS,
+		fetchRelease: fetchLatestRelease,
+		binaryPath:   getCurrentBinaryPath,
+	})
+}
+
+// runUpdate is Update with its environment passed in, so tests never reach
+// GitHub or replace the binary they run from.
+func runUpdate(opts UpdateOptions, env updateEnv) error {
 	currentVersion := version
 
 	// Check-only mode
@@ -538,11 +610,17 @@ func Update(opts UpdateOptions) error {
 		return checkAndPrintUpdate(currentVersion)
 	}
 
+	if env.goos == "windows" {
+		return errors.New(errors.ErrExec,
+			"rr update isn't supported on Windows",
+			"Run rr in WSL, or download the Windows zip from "+releasesPageURL+" and replace rr.exe yourself.")
+	}
+
 	// Fetch latest release
 	spinner := ui.NewSpinner("Checking for updates")
 	spinner.Start()
 
-	release, err := fetchLatestRelease()
+	release, err := env.fetchRelease()
 	if err != nil {
 		spinner.Fail()
 		return errors.WrapWithCode(err, errors.ErrExec,
@@ -560,11 +638,11 @@ func Update(opts UpdateOptions) error {
 	}
 
 	// Get current binary path
-	binaryPath, err := getCurrentBinaryPath()
+	binaryPath, err := env.binaryPath()
 	if err != nil {
 		return errors.WrapWithCode(err, errors.ErrExec,
 			"Couldn't locate the current binary",
-			"Try reinstalling with: go install github.com/rileyhilliard/rr@latest")
+			"Try reinstalling with: "+goInstallCommand)
 	}
 
 	// A Homebrew install is Homebrew's to update. Replacing the binary in
@@ -578,14 +656,19 @@ func Update(opts UpdateOptions) error {
 	if asset == nil {
 		return errors.New(errors.ErrExec,
 			fmt.Sprintf("No release found for %s/%s", runtime.GOOS, runtime.GOARCH),
-			"You can build from source: go install github.com/rileyhilliard/rr@latest")
+			"You can build from source: "+goInstallCommand)
 	}
 
 	// Check if we can write to the binary location
 	if err := checkWriteAccess(binaryPath); err != nil {
 		return errors.WrapWithCode(err, errors.ErrExec,
-			fmt.Sprintf("Can't write to %s", binaryPath),
+			fmt.Sprintf("Can't write to %s", filepath.Dir(binaryPath)),
 			"Try running with sudo, or reinstall to a writable location.")
+	}
+
+	checksum, err := publishedChecksum(release, asset.Name)
+	if err != nil {
+		return err
 	}
 
 	// Download the new version
@@ -604,15 +687,19 @@ func Update(opts UpdateOptions) error {
 	defer os.Remove(archivePath)
 	downloadProgress.Success()
 
+	if err := verifyChecksum(archivePath, asset.Name, checksum); err != nil {
+		return err
+	}
+
 	// Extract and install
 	installSpinner := ui.NewSpinner("Installing")
 	installSpinner.Start()
 
-	if err := extractBinary(archivePath, binaryPath); err != nil {
+	if err := extractFromTarGz(archivePath, binaryPath); err != nil {
 		installSpinner.Fail()
 		return errors.WrapWithCode(err, errors.ErrExec,
 			"Installation failed",
-			"Try reinstalling with: go install github.com/rileyhilliard/rr@latest")
+			"Try reinstalling with: "+goInstallCommand)
 	}
 
 	installSpinner.Success()
@@ -671,14 +758,20 @@ func updateViaBrew(prefix, currentVersion, latestVersion, releaseURL string, for
 	return nil
 }
 
-// checkWriteAccess checks if we can write to the given path
+// checkWriteAccess checks that the binary at path can be replaced, by creating
+// a file next to it. The update renames a new file over the binary, so the
+// directory's permissions decide. Opening the binary itself for writing would
+// fail on Linux while it runs (ETXTBSY).
 func checkWriteAccess(path string) error {
-	// Try to open for writing
-	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	probe, err := os.CreateTemp(filepath.Dir(path), ".rr-update-*")
 	if err != nil {
 		return err
 	}
-	return file.Close()
+	if err := probe.Close(); err != nil {
+		os.Remove(probe.Name())
+		return err
+	}
+	return os.Remove(probe.Name())
 }
 
 // checkAndPrintUpdate just checks for updates and prints the result
@@ -752,7 +845,8 @@ var updateCmd = &cobra.Command{
 	Long: `Check for and install the latest version of rr.
 
 Downloads the appropriate binary for your platform from GitHub releases
-and replaces the current binary. If Homebrew installed rr, it runs
+and replaces the current binary once the download matches the release's
+checksums.txt. Native Windows isn't supported. If Homebrew installed rr, it runs
 'brew upgrade --cask rileyhilliard/tap/rr' instead.
 
 Examples:

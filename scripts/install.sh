@@ -4,9 +4,15 @@ set -e
 # rr installer script
 # Downloads and installs the latest release of rr (Road Runner CLI)
 # Usage: curl -sSL https://raw.githubusercontent.com/rileyhilliard/rr/main/scripts/install.sh | bash
+#
+# The download is checked against the release's checksums.txt, and nothing is
+# installed unless it matches.
+#
+# Environment:
+#   RR_INSTALL_DIR  Existing directory to install rr into (default: /usr/local/bin)
 
 REPO="rileyhilliard/rr"
-INSTALL_DIR="/usr/local/bin"
+INSTALL_DIR="${RR_INSTALL_DIR:-/usr/local/bin}"
 
 # Detect OS
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -38,9 +44,20 @@ esac
 
 echo "Detecting system: ${OS}/${ARCH}"
 
+# Find a SHA-256 tool: Linux has sha256sum, and macOS has shasum
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256=(shasum -a 256)
+else
+  echo "Error: sha256sum or shasum is needed to verify the download"
+  echo "Install one of them (coreutils has sha256sum) and try again"
+  exit 1
+fi
+
 # Get latest version from GitHub API
 echo "Fetching latest release..."
-VERSION=$(curl -sL "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name":' | cut -d'"' -f4)
+VERSION=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | grep '"tag_name":' | cut -d'"' -f4)
 
 if [ -z "$VERSION" ]; then
   echo "Error: Could not fetch latest version from GitHub"
@@ -52,7 +69,9 @@ echo "Latest version: ${VERSION}"
 
 # Construct download URL
 FILENAME="rr_${OS}_${ARCH}.tar.gz"
-URL="https://github.com/${REPO}/releases/download/${VERSION}/${FILENAME}"
+RELEASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+URL="${RELEASE_URL}/${FILENAME}"
+CHECKSUMS_URL="${RELEASE_URL}/checksums.txt"
 
 echo "Downloading ${URL}..."
 
@@ -60,9 +79,31 @@ echo "Downloading ${URL}..."
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Download and extract
-if ! curl -sL "$URL" -o "${TMP_DIR}/${FILENAME}"; then
+# Download the archive and the release's checksums
+if ! curl -fsSL "$URL" -o "${TMP_DIR}/${FILENAME}"; then
   echo "Error: Failed to download ${URL}"
+  exit 1
+fi
+
+if ! curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/checksums.txt"; then
+  echo "Error: Failed to download ${CHECKSUMS_URL}"
+  echo "Nothing was installed, because the download can't be verified"
+  exit 1
+fi
+
+# Verify the archive before anything reads it
+EXPECTED=$(awk -v name="$FILENAME" '$2 == name { print $1; exit }' "${TMP_DIR}/checksums.txt")
+if [ -z "$EXPECTED" ]; then
+  echo "Error: checksums.txt has no entry for ${FILENAME}"
+  echo "Nothing was installed, because the download can't be verified"
+  exit 1
+fi
+
+ACTUAL=$("${SHA256[@]}" < "${TMP_DIR}/${FILENAME}" | cut -d' ' -f1)
+if [ "$ACTUAL" != "$EXPECTED" ]; then
+  echo "Error: ${FILENAME} doesn't match its checksum, so nothing was installed"
+  echo "  expected: ${EXPECTED}"
+  echo "  actual:   ${ACTUAL}"
   exit 1
 fi
 
@@ -72,12 +113,7 @@ if ! tar xzf "${TMP_DIR}/${FILENAME}" -C "$TMP_DIR"; then
 fi
 
 # Find the binary (could be at root or in a subdirectory)
-BINARY=$(find "$TMP_DIR" -name "rr" -type f -perm +111 | head -1)
-if [ -z "$BINARY" ]; then
-  # Try without execute permission check for freshly extracted files
-  BINARY=$(find "$TMP_DIR" -name "rr" -type f | head -1)
-fi
-
+BINARY=$(find "$TMP_DIR" -name "rr" -type f | head -1)
 if [ -z "$BINARY" ]; then
   echo "Error: Could not find rr binary in archive"
   exit 1
@@ -97,6 +133,6 @@ fi
 
 echo ""
 echo "Successfully installed rr ${VERSION}"
-"${INSTALL_DIR}/rr" --version
+"${INSTALL_DIR}/rr" version
 echo ""
 echo "Run 'rr --help' to get started"
