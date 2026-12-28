@@ -75,13 +75,19 @@ func (e *ProbeError) Error() string {
 	}
 	// The cause is usually the dial's formatted error, with its message and
 	// advice; its own cause (what the network or the proxy said) is the part
-	// worth showing on one line.
-	detail := e.Cause
+	// worth showing on one line. Without one, it's the message.
+	cause := e.Cause
+	detail := cause.Error()
 	var rrErr *errors.Error
-	if stderrors.As(e.Cause, &rrErr) && rrErr.Cause != nil {
-		detail = rrErr.Cause
+	for stderrors.As(cause, &rrErr) {
+		if rrErr.Cause == nil {
+			detail = rrErr.Message
+			break
+		}
+		cause = rrErr.Cause
+		detail = cause.Error()
 	}
-	return fmt.Sprintf("probe %s failed: %s (%v)", e.SSHAlias, e.Summary(), detail)
+	return fmt.Sprintf("probe %s failed: %s (%s)", e.SSHAlias, e.Summary(), detail)
 }
 
 func (e *ProbeError) Unwrap() error {

@@ -82,6 +82,18 @@ func TestRenderSummaryTo_WithFailures(t *testing.T) {
 	assert.Contains(t, output, "rr task3")
 }
 
+// --repeat names its runs run-1, run-2: there's no such task to retry.
+func TestRenderSummaryTo_RepeatedRunsHaveNoRetry(t *testing.T) {
+	var buf bytes.Buffer
+	result := &Result{Failed: 1, TaskResults: []TaskResult{{TaskName: "run-1", Host: "host1", ExitCode: 1}}}
+
+	RenderSummaryTo(&buf, result, nil, SummaryConfig{Repeated: true})
+
+	assert.Contains(t, buf.String(), "1 failed")
+	assert.NotContains(t, buf.String(), "Retry Failed Tasks")
+	assert.NotContains(t, buf.String(), "rr run-1")
+}
+
 func TestRenderSummaryTo_WithLogDir(t *testing.T) {
 	var buf bytes.Buffer
 	result := &Result{

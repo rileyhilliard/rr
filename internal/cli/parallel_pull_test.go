@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/internal/parallel/logs"
@@ -196,7 +197,7 @@ func TestPullSubtaskFiles(t *testing.T) {
 
 // TestPullAndReport_SingleRunShape pins the single-run pull events, which
 // share the renderer with parallel pulls: like the run's other phases, only
-// complete names the host, and there are no details.
+// complete names the host, and only a failure has details.
 func TestPullAndReport_SingleRunShape(t *testing.T) {
 	withStructuredOutput(t)
 	conn := &host.Connection{Name: "box-a"}
@@ -205,7 +206,7 @@ func TestPullAndReport_SingleRunShape(t *testing.T) {
 		stderr := captureStderr(t, func() {
 			pullAndReport(context.Background(), conn, rrsync.PullOptions{}, func(context.Context, *host.Connection, rrsync.PullOptions, io.Writer) error {
 				if fail {
-					return fmt.Errorf("rsync: no such file")
+					return errors.WrapWithCode(fmt.Errorf("exit status 23"), errors.ErrSync, "Remote file or pattern not found", "Check that the file exists.")
 				}
 				return nil
 			}, "")
@@ -218,7 +219,14 @@ func TestPullAndReport_SingleRunShape(t *testing.T) {
 		}
 		assert.Equal(t, PhaseEvent{Type: "phase", Phase: "pull", Status: "started"}, events[0])
 		if fail {
-			assert.Equal(t, PhaseEvent{Type: "phase", Phase: "pull", Status: "failed", Error: "rsync: no such file"}, events[1])
+			assert.Equal(t, PhaseEvent{Type: "phase", Phase: "pull", Status: "failed", Error: "Remote file or pattern not found", Details: map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":       ErrCodeRsyncFailed,
+					"message":    "Remote file or pattern not found",
+					"cause":      "exit status 23",
+					"suggestion": "Check that the file exists.",
+				},
+			}}, events[1])
 			continue
 		}
 		assert.Equal(t, "complete", events[1].Status)

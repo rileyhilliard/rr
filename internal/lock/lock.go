@@ -861,8 +861,8 @@ func lockCommandError(cause error) error {
 
 // lockFailedError is the error for a path the host can't create or write
 // while taking the lock; action says which, as in "create the lock
-// directory". The host's output goes in the message because the JSON result
-// has no cause.
+// directory". The host's output goes in the message: it's the only reason
+// there is.
 func lockFailedError(hostName, action, path string, exitCode int, stderr []byte) error {
 	reason := strings.TrimSpace(string(stderr))
 	if reason == "" {

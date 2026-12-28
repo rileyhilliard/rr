@@ -1239,7 +1239,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 		return 1, err
 	}
 
-	return renderParallelResult(result, logWriter, taskName+"-repeat", target.reason), nil
+	return renderParallelResult(result, logWriter, taskName+"-repeat", target.reason, true), nil
 }
 
 // stepHandlerFor returns the step progress display for a multi-step task, or
