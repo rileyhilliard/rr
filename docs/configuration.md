@@ -472,7 +472,7 @@ sync:
 |-------|------|---------|-------------|
 | `exclude` | list | see below | Patterns for files not sent to remote. |
 | `preserve` | list | see below | Patterns for files not deleted on remote. |
-| `respect_gitignore` | bool | `true` | Apply the repository-root `.gitignore` as extra exclude rules. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
+| `respect_gitignore` | bool | `true` | Apply the repository-root `.gitignore` as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
 | `flags` | list | `[]` | Extra flags passed to rsync. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
 | `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
