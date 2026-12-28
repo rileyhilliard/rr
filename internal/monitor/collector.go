@@ -1094,7 +1094,7 @@ func parseLinuxNetwork(procNetDev string) ([]NetworkInterface, error) {
 const nvidiaSMIFieldCount = 6
 
 // gpuRow is one parsed nvidia-smi line. A column nvidia-smi reports as missing
-// (empty, [N/A], [Not Supported]) has its has* flag false.
+// (empty, N/A, [N/A], [Not Supported]) has its has* flag false.
 type gpuRow struct {
 	name        string
 	util        float64
@@ -1196,8 +1196,9 @@ func parseNvidiaSMIRow(line string) (gpuRow, error) {
 	return row, nil
 }
 
-// parseGPUNumber parses one nvidia-smi numeric column. Empty and bracketed
-// values such as [N/A] or [Not Supported] report ok=false with no error.
+// parseGPUNumber parses one nvidia-smi numeric column. Empty
+// values, N/A and bracketed values such as [Not Supported] report ok=false with
+// no error.
 func parseGPUNumber(raw, what string) (value float64, ok bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.EqualFold(raw, "N/A") || (strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")) {
