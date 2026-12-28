@@ -3,9 +3,13 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -471,4 +475,74 @@ func TestCleanupRemoteArtifacts_NoDir(t *testing.T) {
 
 	// This should not panic or error - it just returns early
 	cleanupRemoteArtifacts("test", hostConfig)
+}
+
+// noDeleteClient runs commands in a real shell on this machine, except rm,
+// which it only records. Tests using it set HOME to a temp dir.
+type noDeleteClient struct {
+	sshutil.SSHClient
+	deletes []string
+}
+
+func (c *noDeleteClient) Exec(cmd string) ([]byte, []byte, int, error) {
+	if strings.HasPrefix(cmd, "rm ") {
+		c.deletes = append(c.deletes, cmd)
+		return nil, nil, 0, nil
+	}
+	return c.SSHClient.Exec(cmd)
+}
+
+func TestRemoveSyncedFiles(t *testing.T) {
+	const skipped = "nothing was deleted on 'box'"
+	tests := []struct {
+		name        string
+		dir         string // HOME is replaced with the temp home
+		wantDeletes []string
+		wantOutput  string // empty when no warning may be printed
+	}{
+		{name: "project dir", dir: "~/rr/app", wantDeletes: []string{"rm -rf ~/'rr/app'"}},
+		{name: "dir that doesn't exist", dir: "~/rr/gone", wantDeletes: []string{"rm -rf ~/'rr/gone'"}},
+		{name: "home", dir: "~", wantOutput: skipped},
+		{name: "absolute home", dir: "HOME", wantOutput: skipped},
+		{name: "parent of home", dir: "HOME/..", wantOutput: skipped},
+		{name: "filesystem root", dir: "/", wantOutput: skipped},
+		{name: "home and newline", dir: "~\n", wantOutput: skipped},
+		{name: "named home", dir: "~me@corp.com", wantOutput: skipped},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0755))
+			client := &noDeleteClient{SSHClient: host.NewLocalClient()}
+
+			out := captureStdout(t, func() {
+				removeSyncedFiles(client, "box", config.Host{Dir: strings.ReplaceAll(tt.dir, "HOME", home)})
+			})
+
+			assert.Equal(t, tt.wantDeletes, client.deletes)
+			assert.NoDirExists(t, filepath.Join(home, "rr", "gone"), "checking must not create the dir")
+			assert.NotContains(t, out, "remove manually", "a refused dir must not come with an rm to paste")
+			if tt.wantOutput == "" {
+				assert.NotContains(t, out, skipped)
+				return
+			}
+			assert.Contains(t, out, tt.wantOutput)
+		})
+	}
+}
+
+// When the host can't say whether the dir is safe, rr must not delete it.
+func TestRemoveSyncedFiles_KeepsFilesWhenCheckFails(t *testing.T) {
+	broken := sshtesting.NewMockClient("box")
+	require.NoError(t, broken.Close())
+	client := &noDeleteClient{SSHClient: broken}
+
+	out := captureStdout(t, func() {
+		removeSyncedFiles(client, "box", config.Host{Dir: "~/rr/app"})
+	})
+
+	assert.Empty(t, client.deletes)
+	assert.Contains(t, out, "nothing was deleted on 'box'")
+	assert.Contains(t, out, "connection closed")
 }
