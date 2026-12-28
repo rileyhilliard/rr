@@ -32,7 +32,7 @@ func TestOrchestrator_PickWorkerHosts(t *testing.T) {
 	})
 
 	t.Run("a pinned task adds its host beyond n", func(t *testing.T) {
-		tasks := []TaskInfo{{Name: "e2e", AllowedHosts: []string{"m4-mini"}}}
+		tasks := []TaskInfo{{Name: "any"}, {Name: "e2e", AllowedHosts: []string{"m4-mini"}}}
 		orch := NewOrchestrator(tasks, hosts, order, nil, Config{})
 		assert.Equal(t, []string{"m1-linux", "m4-mini"}, orch.pickWorkerHosts(1))
 	})
@@ -46,7 +46,7 @@ func TestOrchestrator_PickWorkerHosts(t *testing.T) {
 	t.Run("a pin with no matching host adds nothing", func(t *testing.T) {
 		tasks := []TaskInfo{{Name: "e2e", AllowedHosts: []string{"elsewhere"}}}
 		orch := NewOrchestrator(tasks, hosts, order, nil, Config{})
-		assert.Equal(t, []string{"m1-linux"}, orch.pickWorkerHosts(1))
+		assert.Empty(t, orch.pickWorkerHosts(1))
 	})
 }
 

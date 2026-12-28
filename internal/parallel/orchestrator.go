@@ -612,14 +612,19 @@ func bounceTask(ctx context.Context, task TaskInfo, requeueChan chan<- TaskInfo)
 }
 
 // pickWorkerHosts returns the hosts that get a worker goroutine: the first n
-// in priority order, plus any further host a restricted task needs. Returns
-// hostList order, deduplicated.
+// in priority order that may run some task, plus any further host a restricted
+// task needs. A host no task may run on is left out, since a worker locks its
+// host before it looks at the queue. Returns hostList order, deduplicated.
 func (o *Orchestrator) pickWorkerHosts(n int) []string {
-	if n > len(o.hostList) {
-		n = len(o.hostList)
-	}
 	picked := make([]string, 0, n)
-	picked = append(picked, o.hostList[:n]...)
+	for _, h := range o.hostList {
+		if len(picked) >= n {
+			break
+		}
+		if o.anyTaskAllows(h) {
+			picked = append(picked, h)
+		}
+	}
 	has := func(name string) bool {
 		for _, p := range picked {
 			if p == name {
@@ -650,6 +655,17 @@ func (o *Orchestrator) pickWorkerHosts(n int) []string {
 		}
 	}
 	return picked
+}
+
+// anyTaskAllows reports whether at least one of the run's tasks may run on
+// the host.
+func (o *Orchestrator) anyTaskAllows(hostName string) bool {
+	for i := range o.tasks {
+		if o.tasks[i].AllowsHost(hostName) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasAvailableHostFor reports whether some worker host that the task allows
