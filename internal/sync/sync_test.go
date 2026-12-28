@@ -339,7 +339,7 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		args, err := BuildArgs(conn, dir, config.SyncConfig{RespectGitignore: true})
 		require.NoError(t, err)
 
-		assert.Contains(t, args, "--filter=+ frontend/tests/mocks/data/",
+		assert.Contains(t, args, "--filter=+ /frontend/tests/mocks/data/",
 			"negated pattern must become an rsync include rule")
 		assert.Contains(t, args, "--filter=- data/",
 			"the exclude that the negation carves an exception out of must still be present")
@@ -358,9 +358,9 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		// Without these, rsync would never look inside frontend/, frontend/tests/,
 		// or frontend/tests/mocks/ in the first place - an exclude on an ancestor
 		// stops descent regardless of rules that come later.
-		assert.Contains(t, args, "--filter=+ frontend/")
-		assert.Contains(t, args, "--filter=+ frontend/tests/")
-		assert.Contains(t, args, "--filter=+ frontend/tests/mocks/")
+		assert.Contains(t, args, "--filter=+ /frontend/")
+		assert.Contains(t, args, "--filter=+ /frontend/tests/")
+		assert.Contains(t, args, "--filter=+ /frontend/tests/mocks/")
 	})
 
 	t.Run("wildcard exclude of children lets a specific child negation live, regardless of order", func(t *testing.T) {
@@ -379,8 +379,8 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		args, err := BuildArgs(conn, dir, config.SyncConfig{RespectGitignore: true})
 		require.NoError(t, err)
 
-		keepIdx := indexOf(args, "--filter=+ build/keep-me/")
-		excludeIdx := indexOf(args, "--filter=- build/*")
+		keepIdx := indexOf(args, "--filter=+ /build/keep-me/")
+		excludeIdx := indexOf(args, "--filter=- /build/*")
 		require.NotEqual(t, -1, keepIdx, "include rule for build/keep-me/ must be present")
 		require.NotEqual(t, -1, excludeIdx, "exclude rule for build/* must be present")
 		// Rsync is first-match-wins, so to reproduce git's last-match-wins
@@ -407,9 +407,9 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Contains(t, args, "--filter=- build/")
-		assert.NotContains(t, args, "--filter=+ build/keep-me/",
+		assert.NotContains(t, args, "--filter=+ /build/keep-me/",
 			"dead negation (ancestor excluded by a bare dir pattern) must not produce an include rule")
-		assert.NotContains(t, args, "--filter=+ build/",
+		assert.NotContains(t, args, "--filter=+ /build/",
 			"dead negation must not produce ancestor include rules either")
 	})
 
@@ -458,7 +458,7 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		args, err := BuildArgs(conn, dir, config.SyncConfig{RespectGitignore: true})
 		require.NoError(t, err)
 
-		assert.Contains(t, args, "--filter=+ p/c/g/",
+		assert.Contains(t, args, "--filter=+ /p/c/g/",
 			"innermost negation must be live since every ancestor resolves not-excluded")
 	})
 
@@ -482,7 +482,7 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Contains(t, args, "--filter=- mocks/")
-		assert.NotContains(t, args, "--filter=+ frontend/tests/mocks/data/",
+		assert.NotContains(t, args, "--filter=+ /frontend/tests/mocks/data/",
 			"unanchored ancestor exclude must poison the negation, matching real git")
 		for _, a := range args {
 			assert.False(t, strings.HasPrefix(a, "--filter=+ "),
@@ -528,6 +528,173 @@ func TestBuildArgs_GitignoreTranslation(t *testing.T) {
 		assert.Greater(t, gitignoreIdx, lastExcludeIdx, "gitignore rules should come after explicit excludes")
 		assert.Less(t, gitignoreIdx, firstFlagIdx, "gitignore rules should come before custom flags")
 	})
+}
+
+// requireRsync31 skips a test that runs rsync with rr's own arguments when the
+// installed one lacks --info=progress2: older than 3.1, or macOS' openrsync.
+func requireRsync31(t *testing.T) {
+	t.Helper()
+	requireRsync(t)
+	rsyncPath, err := FindRsync()
+	require.NoError(t, err)
+	if err := exec.Command(rsyncPath, "--info=progress2", "--version").Run(); err != nil {
+		t.Skipf("%s doesn't support --info=progress2", rsyncPath)
+	}
+}
+
+// syncedFiles runs rsync with the arguments BuildArgs makes for localDir, with
+// a local directory standing in for the remote, and returns the files it sent.
+func syncedFiles(t *testing.T, localDir string) []string {
+	t.Helper()
+	conn := &host.Connection{
+		Name:  "test-host",
+		Alias: "test-alias",
+		Host:  config.Host{Dir: "~/projects/myapp"},
+	}
+	args, err := BuildArgs(conn, localDir, config.SyncConfig{
+		RespectGitignore: true,
+		Exclude:          []string{".git"},
+	})
+	require.NoError(t, err)
+
+	rsyncPath, err := FindRsync()
+	require.NoError(t, err)
+	dest := t.TempDir()
+	args[len(args)-1] = dest + "/"
+	out, err := exec.Command(rsyncPath, args...).CombinedOutput()
+	require.NoError(t, err, "rsync %v: %s", args, out)
+
+	var files []string
+	err = filepath.WalkDir(dest, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dest, path)
+		files = append(files, filepath.ToSlash(rel))
+		return err
+	})
+	require.NoError(t, err)
+	return files
+}
+
+// filesGitKeeps returns the files in dir that git doesn't ignore. It drops the
+// GIT_* variables a git hook exports and the user's own ignore file, so only
+// dir's .gitignore decides.
+func filesGitKeeps(t *testing.T, dir string) []string {
+	t.Helper()
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	emptyHome := t.TempDir()
+	env = append(env, "HOME="+emptyHome, "XDG_CONFIG_HOME="+emptyHome, "GIT_CONFIG_NOSYSTEM=1")
+
+	git := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		require.NoError(t, err, "git %v: %s", args, stderr.String())
+		return string(out)
+	}
+	git("init", "--quiet")
+	listed := git("ls-files", "-z", "--others", "--cached", "--exclude-standard")
+	return strings.FieldsFunc(listed, func(r rune) bool { return r == 0 })
+}
+
+// TestBuildArgs_GitignoreSendsWhatGitKeeps runs real rsync and compares the
+// files it sends with the files git keeps for the same .gitignore.
+func TestBuildArgs_GitignoreSendsWhatGitKeeps(t *testing.T) {
+	requireRsync31(t)
+
+	tests := []struct {
+		name      string
+		gitignore []string
+		files     []string
+	}{
+		{
+			name:      "middle slash ties a directory to the root",
+			gitignore: []string{"docs/build/"},
+			files:     []string{"docs/build/a", "docs/index", "pkg/docs/build/b"},
+		},
+		{
+			name:      "leading slash ties a directory to the root",
+			gitignore: []string{"/docs/build/"},
+			files:     []string{"docs/build/a", "docs/index", "pkg/docs/build/b"},
+		},
+		{
+			name:      "trailing slash alone matches at any depth",
+			gitignore: []string{"build/"},
+			files:     []string{"build/a", "pkg/build/b", "pkg/c"},
+		},
+		{
+			name:      "middle slash with a wildcard",
+			gitignore: []string{"a/*.log"},
+			files:     []string{"a/x.log", "a/x.txt", "a/sub/y.log", "pkg/a/z.log"},
+		},
+		{
+			name:      "leading double star matches at any depth",
+			gitignore: []string{"**/x/y"},
+			files:     []string{"x/y", "x/z", "pkg/x/y", "pkg/sub/x/y"},
+		},
+		{
+			name:      "trailing double star is tied to the root",
+			gitignore: []string{"a/**"},
+			files:     []string{"a/one", "a/sub/two", "pkg/a/three", "b"},
+		},
+		{
+			name:      "escaped hash with a middle slash",
+			gitignore: []string{`\#a/b`},
+			files:     []string{"#a/b", "#a/c", "a/b", "pkg/#a/b"},
+		},
+		{
+			name:      "negation under excluded children keeps only the root's child",
+			gitignore: []string{"docs/build/*", "!docs/build/keep/"},
+			files:     []string{"docs/build/drop/a", "docs/build/keep/b", "pkg/docs/build/drop/c", "pkg/docs/build/keep/d"},
+		},
+		{
+			name:      "negation with a middle slash is tied to the root",
+			gitignore: []string{"data/", "!app/data/"},
+			files:     []string{"data/a", "app/data/b", "lib/app/data/c"},
+		},
+		{
+			name:      "negation under a middle slash directory is dead",
+			gitignore: []string{"docs/build/", "!docs/build/keep/"},
+			files:     []string{"docs/build/a", "docs/build/keep/b", "pkg/docs/build/c"},
+		},
+		{
+			name:      "negation under a leading slash directory is dead",
+			gitignore: []string{"/build/", "!build/keep/"},
+			files:     []string{"build/a", "build/keep/b", "pkg/build/c"},
+		},
+		{
+			name:      "negation under a directory excluded at any depth is dead",
+			gitignore: []string{"build/", "!/build/keep/"},
+			files:     []string{"build/a", "build/keep/b", "pkg/build/c", "pkg/d"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeGitignore(t, dir, tt.gitignore...)
+			for _, file := range tt.files {
+				path := filepath.Join(dir, file)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				require.NoError(t, os.WriteFile(path, []byte(file), 0o644))
+			}
+
+			kept := filesGitKeeps(t, dir)
+			require.Contains(t, kept, ".gitignore")
+			require.Less(t, len(kept), len(tt.files)+1, "git must ignore at least one file for the case to mean anything")
+
+			assert.ElementsMatch(t, kept, syncedFiles(t, dir))
+		})
+	}
 }
 
 // TestBuildArgs_SSHBatchMode verifies that BatchMode=yes is included in the SSH command.

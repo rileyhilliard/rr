@@ -91,7 +91,7 @@ logs:
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
 | `logs.max_size_mb` | int | `0` | Delete the oldest logs to stay under this total size. `0` disables it. |
 
-Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes everything, `--older 7d` deletes by age).
+Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`. Cleanup leaves other folders and symlinks alone, so don't keep folders with names like that in `logs.dir`.
 
 ### Host fields
 
@@ -190,7 +190,7 @@ The `dir` field supports these variables:
 
 | Variable | Expands to | Example |
 |----------|------------|---------|
-| `${PROJECT}` | Git repo name (from the `origin` URL, else the repo root's directory name), or the current directory name outside a repo | `myapp` |
+| `${PROJECT}` | Git repo name (from the `origin` URL, else the repo root's directory name). Outside a repo, the name of the directory holding `.rr.yaml`, or the current directory's name when there's no `.rr.yaml` | `myapp` |
 | `${USER}` | Local username | `riley` |
 | `${HOME}` | Remote user's home directory (sent as `~` for the remote shell to expand) | `/home/riley` |
 
@@ -199,6 +199,8 @@ The `dir` field supports these variables:
 dir: ~/projects/${PROJECT}
 # Expands to: ~/projects/myapp
 ```
+
+`${PROJECT}` is the same from every directory of a project. With `--config`, it names the project that file belongs to, not the directory you're in.
 
 **Git worktrees:** in a linked worktree, `${PROJECT}` expands to
 `<repo>@<worktree-name>` (e.g. `myapp@myapp-featurex`), so each worktree
@@ -474,7 +476,7 @@ sync:
 |-------|------|---------|-------------|
 | `exclude` | list | see below | Patterns for files not sent to remote. |
 | `preserve` | list | see below | Patterns for files not deleted on remote. |
-| `respect_gitignore` | bool | `true` | Apply the repository-root `.gitignore` as extra exclude rules. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
+| `respect_gitignore` | bool | `true` | Apply the repository-root `.gitignore` as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
 | `flags` | list | `[]` | Extra flags passed to rsync. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
 | `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
