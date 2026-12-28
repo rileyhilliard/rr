@@ -161,7 +161,7 @@ brew install rileyhilliard/tap/rr
 curl -sSL https://raw.githubusercontent.com/rileyhilliard/rr/main/scripts/install.sh | bash
 ```
 
-It checks the download against the release's checksums and installs to `/usr/local/bin`. To use another directory, end the command with `| RR_INSTALL_DIR=~/.local/bin bash`. The directory is created if it's missing.
+It checks the download against the release's checksums and installs to `/usr/local/bin`. To use another directory, end the command with `| RR_INSTALL_DIR=~/.local/bin bash`. A missing directory is created if you have permission. Some Macs have no `/usr/local/bin`, so run `sudo mkdir -p /usr/local/bin` first there.
 
 **Go install**
 

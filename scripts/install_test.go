@@ -320,8 +320,29 @@ func TestInstallScriptMissingDirectory(t *testing.T) {
 
 		require.Error(t, got.err)
 		assert.Contains(t, got.stdout, "Could not create "+dir)
+		assert.Contains(t, got.stdout, `sudo mkdir -p "`+dir+`"`)
+		assert.Contains(t, got.stdout, "| RR_INSTALL_DIR=~/.local/bin bash")
 		assert.NotContains(t, got.stdout, "Downloading")
 		assert.NotContains(t, got.stderr, "sudo was called")
+	})
+}
+
+// The last lines have to work as they stand: rr isn't found when its directory
+// isn't on PATH, as with a new ~/.local/bin.
+func TestInstallScriptNextStep(t *testing.T) {
+	t.Run("directory on PATH", func(t *testing.T) {
+		dir := oldInstall(t)
+		path := os.Getenv("PATH") + string(os.PathListSeparator) + dir
+		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir, path: path})
+		assertInstallSucceeded(t, got)
+		assert.Contains(t, got.stdout, "Run 'rr --help' to get started")
+		assert.NotContains(t, got.stdout, "export PATH")
+	})
+	t.Run("directory not on PATH", func(t *testing.T) {
+		dir := oldInstall(t)
+		got := runInstaller(t, installerRun{releaseFiles: verifiedRelease(t), installDir: dir})
+		assertInstallSucceeded(t, got)
+		assert.Contains(t, got.stdout, `export PATH="`+dir+`:$PATH"`)
 	})
 }
 

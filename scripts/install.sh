@@ -10,8 +10,8 @@ set -e
 #
 # Environment:
 #   RR_INSTALL_DIR  Directory to install rr into (default: /usr/local/bin).
-#                   Created if it's missing. sudo is used only when the
-#                   directory exists and you can't write to it.
+#                   Created if it's missing and you have permission. sudo is
+#                   used only when it exists and you can't write to it.
 
 REPO="rileyhilliard/rr"
 INSTALL_DIR="${RR_INSTALL_DIR:-/usr/local/bin}"
@@ -61,7 +61,10 @@ fi
 # directory that already exists, so a missing one that needs root is an error.
 if [ ! -d "$INSTALL_DIR" ] && ! mkdir -p "$INSTALL_DIR"; then
   echo "Error: Could not create ${INSTALL_DIR}"
-  echo "Create it yourself, or set RR_INSTALL_DIR to a directory you can write to"
+  echo "Create it, then run the installer again:"
+  echo "  sudo mkdir -p \"${INSTALL_DIR}\""
+  echo "Or install to a directory you can write to, by ending the command with:"
+  echo "  | RR_INSTALL_DIR=~/.local/bin bash"
   exit 1
 fi
 
@@ -167,4 +170,12 @@ echo ""
 echo "Successfully installed rr ${VERSION}"
 "${INSTALL_DIR}/rr" version
 echo ""
-echo "Run 'rr --help' to get started"
+case ":${PATH}:" in
+  *":${INSTALL_DIR}:"*)
+    echo "Run 'rr --help' to get started"
+    ;;
+  *)
+    echo "${INSTALL_DIR} isn't on your PATH. Add it to your shell's startup file:"
+    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    ;;
+esac
