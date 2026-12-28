@@ -139,18 +139,13 @@ func Run(opts RunOptions) (int, error) {
 		}
 	}
 
-	// Release lock early
-	if wf.Lock != nil {
-		wf.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+	// Phase 5: Pull files (if requested) and release the lock early
+	pullItems := make([]config.PullItem, len(opts.Pull))
+	for i, p := range opts.Pull {
+		pullItems[i] = config.PullItem{Src: p}
 	}
-
-	// Phase 5: Pull files (if requested)
-	if len(opts.Pull) > 0 {
-		pullItems := make([]config.PullItem, len(opts.Pull))
-		for i, p := range opts.Pull {
-			pullItems[i] = config.PullItem{Src: p}
-		}
-		ExecutePullPhase(wf, pullItems, opts.PullDest)
+	if wf.pullThenRelease(pullItems, opts.PullDest) {
+		return 130, nil
 	}
 
 	// Post-failure hint: detect local-machine assumptions (paths that only
