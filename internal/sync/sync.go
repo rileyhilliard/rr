@@ -586,6 +586,8 @@ func streamPipes(stdout, stderr io.Reader, out, errOut io.Writer) {
 
 // streamOutput reads from r and writes each line to w.
 // It handles both \n and \r as line delimiters since rsync uses \r for progress updates.
+// If the scan stops early (a read error), the rest of r is drained so rsync
+// never blocks on a full pipe while holding the lock.
 func streamOutput(r io.Reader, w io.Writer) {
 	scanner := bufio.NewScanner(r)
 	scanner.Split(scanLinesWithCR)
@@ -595,10 +597,18 @@ func streamOutput(r io.Reader, w io.Writer) {
 			fmt.Fprintln(w, line)
 		}
 	}
+	_, _ = io.Copy(io.Discard, r)
 }
+
+// maxLineChunk is the most bytes scanLinesWithCR buffers while waiting for a
+// delimiter. It sits well below bufio.MaxScanTokenSize (64 KB), where the
+// scanner gives up with ErrTooLong and stops reading.
+const maxLineChunk = 32 * 1024
 
 // scanLinesWithCR is a split function that handles both \n and \r as line delimiters.
 // This is necessary because rsync's --info=progress2 uses \r to update progress in-place.
+// A line longer than maxLineChunk is returned in maxLineChunk-sized pieces, so
+// no output is lost and the scanner never hits its token limit.
 func scanLinesWithCR(data []byte, atEOF bool) (advance int, token []byte, err error) {
 	if atEOF && len(data) == 0 {
 		return 0, nil, nil
@@ -609,6 +619,9 @@ func scanLinesWithCR(data []byte, atEOF bool) (advance int, token []byte, err er
 			// Skip empty tokens from consecutive delimiters (e.g., \r\n)
 			return i + 1, data[0:i], nil
 		}
+	}
+	if len(data) >= maxLineChunk {
+		return maxLineChunk, data[:maxLineChunk], nil
 	}
 	// At EOF, return remaining data
 	if atEOF {
