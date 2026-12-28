@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.30.1] - 2026-12-28
 
 ### Changed
 
@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A remote command that ignored SIGINT kept running after its `timeout`, because closing an SSH session doesn't stop the command. rr now kills it.
+- Ctrl+C on a remote command left its background processes running on the host. rr now stops them if the command exits within 3 seconds. A command that takes longer to clean up is left to finish, as before, and its background processes are left too.
+- On a local host whose shell is zsh, Ctrl+C could cut off a command's cleanup when the command was part of a pipeline. In `pytest 2>&1 | tee test.log`, zsh exited when `tee` did, so rr took the run to be over and killed pytest during its teardown. zsh now waits for the whole pipeline, as other shells do.
 - `--tag` picked the alphabetically first host with the tag and ignored the order of the project's `hosts:` list. It now takes the first tagged host in that order, as a run without `--tag` does.
 
 ### Changed

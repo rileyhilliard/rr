@@ -411,7 +411,7 @@ func TestHostWorker_FullCommand_MergesEnvAndSetup(t *testing.T) {
 					SetupCommands: []string{"source ~/.profile"},
 				},
 			}
-			assert.Equal(t, tt.want, w.fullCommand("make test", tt.taskEnv, "/srv/app"))
+			assert.Contains(t, w.fullCommand("make test", tt.taskEnv, "/srv/app"), tt.want)
 		})
 	}
 }

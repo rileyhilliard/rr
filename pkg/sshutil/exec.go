@@ -62,11 +62,13 @@ func (c *Client) ExecStream(cmd string, stdout, stderr io.Writer) (exitCode int,
 var interruptGrace = 3 * time.Second
 
 // ExecStreamContext runs a command with context cancellation support.
-// When the context is cancelled, SIGINT is sent to the remote process. One
-// that's still running after a grace period is left behind when the session
-// closes, unless the context's deadline passed: then the command and everything
-// running under it are killed, since closing a session without a PTY doesn't
-// stop them. Other commands on the connection are left alone.
+// When the context is cancelled, SIGINT is sent to the remote process. If it
+// exits within a grace period, whatever it left in the background is killed.
+// If not, it's left to finish its cleanup, and its background processes are
+// left too. When the context's deadline passed, the command and everything
+// running under it are killed after the grace period either way: closing a
+// session without a PTY doesn't stop them. Other commands on the connection
+// are left alone.
 // Returns the exit code and any error. A command that ran and exited non-zero
 // is not an error. The exit code is -1 with an error if the command couldn't
 // start, the connection dropped before it finished (IsConnectionLost), or its
@@ -84,14 +86,15 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	session.Stderr = stderr
 
 	var reporter *pidReporter
-	if _, limited := ctx.Deadline(); limited {
+	remoteCmd := cmd
+	if ctx.Done() != nil {
 		reporter = newPIDReporter(stderr)
 		session.Stderr = reporter
-		cmd = reporter.wrap(cmd)
+		remoteCmd = reporter.wrap(cmd)
 	}
 
 	// Start the command (non-blocking)
-	if err := session.Start(cmd); err != nil {
+	if err := session.Start(remoteCmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't start: %s", cmd),
 			"Make sure the command exists on the remote.")
@@ -110,12 +113,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	select {
 	case <-ctx.Done():
 		timedOut := stderrors.Is(ctx.Err(), context.DeadlineExceeded)
-		var groups []int
-		if timedOut {
-			// Read before the SIGINT: once the command's shell exits, nothing
-			// links what it left in the background to it.
-			groups = c.processGroups(reporter.shell())
-		}
+		// Read before the SIGINT: once the command's shell exits, nothing
+		// links what it left in the background to it.
+		groups := c.processGroups(reporter.shell())
 		// Context cancelled - send SIGINT to the remote process
 		_ = session.Signal(ssh.SIGINT)
 		// Give the remote process time to handle SIGINT before force-closing
@@ -126,7 +126,11 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		case <-time.After(interruptGrace):
 			if timedOut {
 				_ = session.Signal(ssh.SIGKILL)
-				// Before the wait: a background process can hold the output open.
+			}
+			// A background process can hold the output open after the command
+			// has exited, so check for the command itself.
+			if timedOut || c.exited(reporter.shell()) {
+				// Before the wait, for the same reason.
 				c.killGroups(groups)
 				select {
 				case <-done: //nolint:errcheck // killed: the exit code is 130 whatever Wait says
@@ -207,6 +211,16 @@ func (r *pidReporter) release() error {
 
 func (r *pidReporter) shell() int {
 	return int(r.pid.Load())
+}
+
+// exited reports whether the host says shell is gone. False when shell is
+// unknown or the host doesn't answer.
+func (c *Client) exited(shell int) bool {
+	if shell <= 1 {
+		return false
+	}
+	check := fmt.Sprintf("kill -0 %d 2>/dev/null || echo gone", shell)
+	return strings.TrimSpace(c.execWithin(interruptGrace, check)) == "gone"
 }
 
 // processGroups returns the process groups of shell and of everything running
