@@ -20,7 +20,7 @@ import (
 
 // repeatDirs are the directories in the project and on every remote. The
 // quote and space check that the cd is quoted.
-var repeatDirs = []string{"sub/deep", "it's other"}
+var repeatDirs = []string{"sub/deep", "it's other", "tools"}
 
 // repeatFixture is a project and the root its repeated runs start from: the
 // host's dir on a remote, and the project itself on this machine.
@@ -35,23 +35,39 @@ type repeatFixture struct {
 // remotes have different dirs, one of them under ~.
 var repeatTargets = []string{"box-a", "box-b", "dev", "bare local"}
 
+// repeatSetup is the setup configured for a fixture. project defaults to
+// sourcing a file by relative path, so every run needs setup to start at the
+// root.
+type repeatSetup struct {
+	project string // defaults.setup
+	host    string // setup_commands of each host
+}
+
+// setupInTools leaves the shell in tools/ when it's done.
+const setupInTools = "cd tools && . ./env.sh"
+
 // startRepeatFixture sets up target and moves the test to the project root.
 // The remotes are an in-process SSH server that really runs the commands, and
 // rsync does nothing, so what's on the remote is what the fixture put there.
-// defaults.setup sources a file by relative path, so every run also needs
-// setup to happen at the root.
-func startRepeatFixture(t *testing.T, target string) repeatFixture {
+func startRepeatFixture(t *testing.T, target string, setup repeatSetup) repeatFixture {
 	t.Helper()
+	if setup.project == "" {
+		setup.project = ". ./env.sh"
+	}
+	hostSetup := ""
+	if setup.host != "" {
+		hostSetup = "    setup_commands: ['" + setup.host + "']\n"
+	}
 	withStructuredOutput(t)
 	scratch, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	remoteA := filepath.Join(scratch, "remote-a")
 
-	hosts := fmt.Sprintf("  box-a:\n    ssh: [box-a]\n    dir: %s\n  box-b:\n    ssh: [box-b]\n    dir: ~/remote-b\n", remoteA)
+	hosts := fmt.Sprintf("  box-a:\n    ssh: [box-a]\n    dir: %s\n%s  box-b:\n    ssh: [box-b]\n    dir: ~/remote-b\n%s", remoteA, hostSetup, hostSetup)
 	projectHost, flags := target, runCmdFlags{Verb: "run", Repeat: 2}
 	switch target {
 	case "dev":
-		hosts += "  dev:\n    local: true\n"
+		hosts += "  dev:\n    local: true\n" + hostSetup
 	case "bare local":
 		projectHost, flags.Local = "box-a", true
 	}
@@ -65,8 +81,8 @@ lock:
   dir: %s
 defaults:
   setup:
-    - . ./env.sh
-`, projectHost, filepath.Join(scratch, "locks"))))
+    - %s
+`, projectHost, filepath.Join(scratch, "locks"), setup.project)))
 	require.NoError(t, err)
 
 	runRoot := projectDir
@@ -84,7 +100,9 @@ defaults:
 		for _, dir := range repeatDirs {
 			require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0o755))
 		}
-		require.NoError(t, os.WriteFile(filepath.Join(root, "env.sh"), []byte("export SETUP_RAN=yes\n"), 0o644))
+		for _, dir := range []string{".", "tools"} {
+			require.NoError(t, os.WriteFile(filepath.Join(root, dir, "env.sh"), []byte("export SETUP_RAN=yes\n"), 0o644))
+		}
 	}
 	return repeatFixture{projectDir: projectDir, runRoot: runRoot, outFile: filepath.Join(scratch, "out"), flags: flags}
 }
@@ -116,6 +134,7 @@ func TestRunRepeated_Directory(t *testing.T) {
 		name     string
 		from     string
 		cwd      string
+		setup    repeatSetup
 		want     string
 		wantAuto string // the remote_cwd reported, for a directory rr inferred
 	}{
@@ -123,11 +142,15 @@ func TestRunRepeated_Directory(t *testing.T) {
 		{name: "caller's subdirectory", from: "sub/deep", want: "sub/deep", wantAuto: "sub/deep"},
 		{name: "--cwd replaces the caller's subdirectory", from: "sub", cwd: "it's other", want: "it's other"},
 		{name: "--cwd . is the project root", from: "sub", cwd: ".", want: "."},
+		{name: "caller's subdirectory, setup ends elsewhere", from: "sub", setup: repeatSetup{project: setupInTools}, want: "sub", wantAuto: "sub"},
+		{name: "--cwd, setup ends elsewhere", from: ".", cwd: "sub", setup: repeatSetup{project: setupInTools}, want: "sub"},
+		{name: "--cwd ., setup ends elsewhere", from: ".", cwd: ".", setup: repeatSetup{project: setupInTools}, want: "."},
+		{name: "host setup ends elsewhere", from: "sub", setup: repeatSetup{host: setupInTools}, want: "sub", wantAuto: "sub"},
 	}
 	for _, target := range repeatTargets {
 		for _, tt := range tests {
 			t.Run(target+"/"+tt.name, func(t *testing.T) {
-				f := startRepeatFixture(t, target)
+				f := startRepeatFixture(t, target, tt.setup)
 
 				events, err := f.run(t, tt.from, tt.cwd)
 
@@ -144,9 +167,10 @@ func TestRunRepeated_Directory(t *testing.T) {
 }
 
 // The caller's directory can be missing on the remote (excluded from sync).
-// It's rr's inference, so the runs go ahead at the root with a warning.
+// It's rr's inference, so the runs go ahead at the root with a warning: in each
+// log, and once for all the runs.
 func TestRunRepeated_SubdirectoryMissingOnRemote(t *testing.T) {
-	f := startRepeatFixture(t, "box-a")
+	f := startRepeatFixture(t, "box-a", repeatSetup{})
 	require.NoError(t, os.Mkdir(filepath.Join(f.projectDir, "unsynced"), 0o755))
 
 	events, err := f.run(t, "unsynced", "")
@@ -159,6 +183,22 @@ func TestRunRepeated_SubdirectoryMissingOnRemote(t *testing.T) {
 	for _, log := range runLogs {
 		assert.Contains(t, readTrimmed(t, log), "unsynced/ isn't on the remote")
 	}
+	warnings := eventsWith(events, "exec", "warn")
+	require.Len(t, warnings, 1)
+	assert.Equal(t, "unsynced", warnings[0].Details["missing_dir"])
+	assert.Equal(t, []interface{}{"box-a"}, warnings[0].Details["hosts"])
+	assert.Contains(t, warnings[0].Details["message"], "unsynced/ isn't on box-a")
+}
+
+// A --cwd that leaves the project root and comes back is inside it, as for a
+// single run.
+func TestRunRepeated_CWDBackIntoTheRoot(t *testing.T) {
+	f := startRepeatFixture(t, "box-a", repeatSetup{})
+
+	events, err := f.run(t, ".", "../remote-a/sub")
+
+	require.NoError(t, err, "%+v", events)
+	f.assertRanIn(t, "sub")
 }
 
 // --cwd is a direct request, so one that can't be used never runs the command
@@ -171,13 +211,14 @@ func TestRunRepeated_UnusableCWD(t *testing.T) {
 		wantErr string // empty: the runs start and fail on the host
 	}{
 		{name: "escapes on a remote", target: "box-a", cwd: "sub/../../box", wantErr: "escapes the remote project root"},
+		{name: "escapes on a remote behind a slash", target: "box-a", cwd: "/../sub", wantErr: "escapes the remote project root"},
 		{name: "escapes with no host", target: "bare local", cwd: "..", wantErr: "escapes the project root"},
 		{name: "missing on a remote", target: "box-a", cwd: "gone"},
 		{name: "missing with no host", target: "bare local", cwd: "gone", wantErr: "doesn't exist in the project"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := startRepeatFixture(t, tt.target)
+			f := startRepeatFixture(t, tt.target, repeatSetup{})
 
 			events, err := f.run(t, ".", tt.cwd)
 
@@ -199,7 +240,7 @@ func TestRunRepeated_UnusableCWD(t *testing.T) {
 // rr puts before it: a directory named after another framework would hide
 // that these runs tested nothing.
 func TestRunRepeated_DirectoryNameIsNotTheTestFramework(t *testing.T) {
-	f := startRepeatFixture(t, "bare local")
+	f := startRepeatFixture(t, "bare local", repeatSetup{})
 	dir := filepath.Join(f.projectDir, "pytest-plugin")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	t.Chdir(dir)

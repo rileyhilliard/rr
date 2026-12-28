@@ -126,11 +126,11 @@ func (w *hostWorker) executeTaskInternal(ctx context.Context, task TaskInfo, res
 	var stderrBuf bytes.Buffer
 
 	// Build the command
-	cmd := task.Command
 	workDir := task.WorkDir
 	if workDir == "" && w.host.Dir != "" {
 		workDir = config.ExpandRemote(w.host.Dir)
 	}
+	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
 
 	// Execute the command
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, &outputBuf, &stderrBuf)
@@ -439,7 +439,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	var outputBuf bytes.Buffer
 
 	// Run the command locally
-	cmd := w.command(task.Command, task.Env)
+	cmd := w.command(w.orchestrator.config.Subdir.Enter(task.WorkDir, task.Command), task.Env)
 	cmd.Stdout = &outputBuf
 	cmd.Stderr = &outputBuf
 

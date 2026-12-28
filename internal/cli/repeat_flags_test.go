@@ -80,6 +80,19 @@ func TestTaskCommand_RepeatRefusesFlagsItCannotHonor(t *testing.T) {
 	}
 }
 
+// --repeat refuses a task with dependencies whether or not --skip-deps is
+// there, so the error doesn't suggest it.
+func TestRunTaskRepeated_DependenciesSuggestion(t *testing.T) {
+	withStructuredOutput(t)
+	withGlobalHosts(t)
+	inProject(t, "version: 1\ntasks:\n  prep:\n    run: \"true\"\n  t:\n    depends: [prep]\n    run: \"true\"\n")
+
+	_, err := runTaskRepeated("t", 2, "", "", true)
+
+	requireConfigErrorWithSuggestion(t, err, "tasks that have dependencies")
+	assert.NotContains(t, err.Error(), "--skip-deps")
+}
+
 // silence stops cobra from printing errors and usage itself, as the root
 // command does.
 func silence(cmd *cobra.Command) {
