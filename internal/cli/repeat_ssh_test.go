@@ -69,7 +69,7 @@ func TestRepeat_StructuredSyncNotices(t *testing.T) {
 		name string
 		run  func() (int, error)
 	}{
-		{name: "rr run --repeat", run: func() (int, error) { return runRepeated("true", 2, "", "", false) }},
+		{name: "rr run --repeat", run: func() (int, error) { return runRepeated("true", 2, "", "", false, "") }},
 		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("noop", 2, "", "", false) }},
 	}
 

@@ -284,8 +284,7 @@ func buildRemoteRunCommand(wf *WorkflowContext, opts RunOptions, remoteProjectDi
 				fmt.Sprintf("--cwd '%s' escapes the remote project root", opts.RemoteCWD),
 				"use a path relative to the project root without '..' components")
 		}
-		subdir := util.ShellQuotePreserveTilde(resolved)
-		cmd = fmt.Sprintf("cd %s && %s", subdir, cmd)
+		cmd = cdOrFail(resolved, cmd)
 	} else if offset := autoSubdirOffset(wf); offset != "" {
 		// No explicit --cwd: mirror the caller's subdirectory so relative paths
 		// in the command mean what they meant locally. rr executes at the
@@ -299,16 +298,7 @@ func buildRemoteRunCommand(wf *WorkflowContext, opts RunOptions, remoteProjectDi
 				fmt.Sprintf("subdirectory '%s' escapes the remote project root", offset),
 				"run rr from inside the project, or pass --cwd with a path under the project root")
 		}
-		subdir := util.ShellQuotePreserveTilde(resolved)
-		// Soft cd: the offset may not exist remotely (excluded from sync), and
-		// this is implicit, so it must never turn a working command into a
-		// failure. An explicit --cwd above still hard-fails. Braces keep
-		// the fallback confined to this cd. The fallback warns on stderr: the
-		// output of a command run at the root otherwise looks like a normal run
-		// in the subdirectory.
-		warning := util.ShellQuote(fmt.Sprintf(
-			"rr: warning: %s/ isn't on the remote (excluded from sync?), so this ran at the project root", offset))
-		cmd = fmt.Sprintf("{ cd %s 2>/dev/null || echo %s >&2; } && %s", subdir, warning, cmd)
+		cmd = cdOrWarn(resolved, offset, cmd)
 		reportAutoCWD(wf, offset)
 	}
 
@@ -324,6 +314,24 @@ func buildRemoteRunCommand(wf *WorkflowContext, opts RunOptions, remoteProjectDi
 	}
 
 	return exec.BuildRemoteCommand(cmd, &wf.Conn.Host), nil
+}
+
+// cdOrFail prefixes cmd with a cd into dir for an explicit --cwd: when dir
+// isn't there, cmd doesn't run. cmd must already be grouped (exec.ShellGroup).
+func cdOrFail(dir, cmd string) string {
+	return fmt.Sprintf("cd %s && %s", util.ShellQuotePreserveTilde(dir), cmd)
+}
+
+// cdOrWarn prefixes cmd with a soft cd into dir, the caller's subdirectory
+// offset on the remote. The offset may not exist there (excluded from sync),
+// and it's implicit, so it must never turn a working command into a failure.
+// Braces keep the fallback confined to this cd. The fallback warns on stderr:
+// the output of a command run at the root otherwise looks like a normal run in
+// the subdirectory. cmd must already be grouped (exec.ShellGroup).
+func cdOrWarn(dir, offset, cmd string) string {
+	warning := util.ShellQuote(fmt.Sprintf(
+		"rr: warning: %s/ isn't on the remote (excluded from sync?), so this ran at the project root", offset))
+	return fmt.Sprintf("{ cd %s 2>/dev/null || echo %s >&2; } && %s", util.ShellQuotePreserveTilde(dir), warning, cmd)
 }
 
 // autoSubdirOffset returns the caller's subdirectory offset to apply to an
@@ -587,12 +595,16 @@ func runCommand(args []string, f runCmdFlags) error {
 		}
 	}
 
+	if err := checkRepeatFlags(f); err != nil {
+		return err
+	}
+
 	// Join all args as the command (handles "rr run make test")
 	cmd := strings.Join(args, " ")
 
 	// If --repeat is specified, use parallel execution
 	if f.Repeat > 1 {
-		exitCode, err := runRepeated(cmd, f.Repeat, f.Host, f.Tag, f.Local)
+		exitCode, err := runRepeated(cmd, f.Repeat, f.Host, f.Tag, f.Local, f.RemoteCWD)
 		if err != nil {
 			return err
 		}
@@ -630,23 +642,94 @@ func runCommand(args []string, f runCmdFlags) error {
 	return nil
 }
 
-// runRepeated runs a command N times in parallel across available hosts.
+// checkRepeatFlags rejects flags that repeated runs can't honor, for rr run and
+// for tasks, instead of dropping them. A flag at its default wasn't asked for,
+// and --repeat 1 is a single run, which honors them all.
+func checkRepeatFlags(f runCmdFlags) error {
+	if f.Repeat <= 1 {
+		return nil
+	}
+	const pullReason = "Repeated runs can share a host and overwrite each other's files, so rr pulls nothing after them."
+	var flag, reason string
+	switch {
+	case len(f.Pull) > 0:
+		flag, reason = "--pull", pullReason
+	case f.PullDest != "":
+		flag, reason = "--pull-dest", pullReason
+	case f.Tail != 0:
+		flag, reason = "--tail", "Each repeated run has its own log, in the directory the result names."
+	case f.ProbeTimeout != "":
+		flag, reason = "--probe-timeout", fmt.Sprintf("Repeated runs always connect with a %s timeout.", host.DefaultProbeTimeout)
+	default:
+		return nil
+	}
+	return errors.New(errors.ErrConfig,
+		flag+" doesn't work with --repeat",
+		fmt.Sprintf("%s Drop --repeat, or drop %s.", reason, flag))
+}
+
+// repeatedRun is what each run of rr run --repeat executes.
+type repeatedRun struct {
+	command string // the user's command, behind a cd when it runs in a subdirectory
+	workDir string // where it starts; empty means the dir of the host it lands on
+	autoCWD string // the caller's subdirectory, when the command cds into it
+}
+
+// newRepeatedRun puts cmd in the directory a single rr run uses: --cwd, or
+// else the caller's subdirectory. wf needs only its WorkDir and SubdirOffset.
+// The directory goes into the command, behind defaults.setup, so setup still
+// runs at the project root.
+func newRepeatedRun(wf *WorkflowContext, cmd, remoteCWD string, bareLocal bool) (repeatedRun, error) {
+	if bareLocal {
+		return newBareLocalRepeatedRun(wf, cmd, remoteCWD)
+	}
+
+	// One command goes to every host and each has its own dir, so the cd is
+	// relative to the dir the run starts in. The ./ keeps the remote shell's
+	// CDPATH out of it.
+	switch {
+	case remoteCWD != "":
+		dir := path.Clean(remoteCWD)
+		if dir == ".." || strings.HasPrefix(dir, "../") {
+			return repeatedRun{}, errors.New(errors.ErrConfig,
+				fmt.Sprintf("--cwd '%s' escapes the remote project root", remoteCWD),
+				"use a path relative to the project root without '..' components")
+		}
+		return repeatedRun{command: cdOrFail("./"+dir, exec.ShellGroup(cmd))}, nil
+	case autoSubdirOffset(wf) != "":
+		offset := autoSubdirOffset(wf)
+		return repeatedRun{command: cdOrWarn("./"+offset, offset, exec.ShellGroup(cmd)), autoCWD: offset}, nil
+	}
+	return repeatedRun{command: cmd}, nil
+}
+
+// newBareLocalRepeatedRun is newRepeatedRun for a run on this machine with no
+// local host. No host dir applies, so it starts at the project root explicitly:
+// it would otherwise start in the caller's directory, and a cd into the
+// subdirectory would go one level too deep.
+func newBareLocalRepeatedRun(wf *WorkflowContext, cmd, remoteCWD string) (repeatedRun, error) {
+	offset, err := validatedRunOffset(wf, RunOptions{RemoteCWD: remoteCWD})
+	if err != nil {
+		return repeatedRun{}, err
+	}
+	run := repeatedRun{command: cmd, workDir: wf.WorkDir}
+	if offset != "" {
+		run.command = cdOrFail(offsetRunDir(wf, offset), exec.ShellGroup(cmd))
+	}
+	if remoteCWD == "" {
+		run.autoCWD = offset
+	}
+	return run, nil
+}
+
+// runRepeated runs a command N times in parallel across available hosts, in
+// remoteCWD (--cwd) or the caller's subdirectory.
 // Used for flake detection - run the same test multiple times to surface intermittent failures.
-func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFlag bool) (int, error) {
+func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFlag bool, remoteCWD string) (int, error) {
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
 	if err != nil {
 		return 1, err
-	}
-
-	// Create N synthetic tasks with the same command
-	tasks := make([]parallel.TaskInfo, repeatCount)
-	for i := 0; i < repeatCount; i++ {
-		tasks[i] = parallel.TaskInfo{
-			Name:    fmt.Sprintf("run-%d", i+1),
-			Index:   i,
-			Command: cmd,
-		}
 	}
 
 	// Resolve hosts (none for a local target)
@@ -662,6 +745,27 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 			return 1, errors.New(errors.ErrConfig,
 				fmt.Sprintf("No hosts found with tag '%s'", tagFlag),
 				"Check your host tags in ~/.rr/config.yaml.")
+		}
+	}
+
+	wf := &WorkflowContext{Resolved: resolved}
+	if err := setupWorkDir(wf, WorkflowOptions{}); err != nil {
+		return 1, err
+	}
+	// With no hosts the orchestrator runs here, without a host's dir.
+	run, err := newRepeatedRun(wf, cmd, remoteCWD, len(hosts) == 0)
+	if err != nil {
+		return 1, err
+	}
+
+	// Create N synthetic tasks with the same command
+	tasks := make([]parallel.TaskInfo, repeatCount)
+	for i := 0; i < repeatCount; i++ {
+		tasks[i] = parallel.TaskInfo{
+			Name:    fmt.Sprintf("run-%d", i+1),
+			Index:   i,
+			Command: run.command,
+			WorkDir: run.workDir,
 		}
 	}
 
@@ -693,6 +797,9 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	if target.local && !PrettyMode() {
 		emitLocalConnect(target)
 	}
+	if run.autoCWD != "" {
+		reportAutoCWD(wf, run.autoCWD)
+	}
 
 	// Create orchestrator
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
@@ -713,6 +820,12 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	syncNotices.flush()
 	if err != nil {
 		return 1, err
+	}
+
+	// The test framework is detected from the command, so report the user's: a
+	// directory in the cd can be named after another framework.
+	for i := range result.TaskResults {
+		result.TaskResults[i].Command = cmd
 	}
 
 	return renderParallelResult(result, logWriter, "repeat", target.reason), nil

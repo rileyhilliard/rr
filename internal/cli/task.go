@@ -1080,6 +1080,10 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 		return err
 	}
 
+	if err := checkRepeatFlags(runCmdFlags{Repeat: repeatCount, Tail: tailCount, ProbeTimeout: probeTimeoutFlag}); err != nil {
+		return err
+	}
+
 	// If --repeat is specified, use parallel execution
 	if repeatCount > 1 {
 		if len(args) > 0 {
