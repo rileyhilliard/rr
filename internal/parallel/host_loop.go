@@ -52,22 +52,25 @@ func (w *hostWorker) run(ctx context.Context) {
 // connected reports whether the host has a working connection, opening it the
 // first time. Without one the host leaves the run.
 func (w *hostWorker) connected(ctx context.Context) bool {
-	err := w.ensureConnection()
-	if err == nil {
-		return true
+	reason := ConnectionLost
+	if w.conn == nil {
+		reason = ConnectFailed
 	}
-	w.leaveUnavailable(ctx, err)
-	return false
+	if err := w.ensureConnection(); err != nil {
+		w.leaveUnavailable(ctx, reason, err)
+		return false
+	}
+	return true
 }
 
 // leaveUnavailable takes a host that can't run anything out of the run. It has
 // no task in hand, so the report names the one it would have run next.
-func (w *hostWorker) leaveUnavailable(ctx context.Context, err error) {
+func (w *hostWorker) leaveUnavailable(ctx context.Context, reason RequeueReason, err error) {
 	var next *TaskInfo
 	if task, ok := w.orchestrator.schedule.nextPending(w.hostName); ok {
 		next = &task
 	}
-	w.orchestrator.reportUnavailable(w.hostName, err, next)
+	w.orchestrator.reportUnavailable(w.hostName, reason, err, next)
 	w.orchestrator.schedule.markDown(w.hostName, err)
 	w.settleFault(ctx)
 }
@@ -100,15 +103,37 @@ func (w *hostWorker) awaitWork(ctx context.Context) bool {
 	return false
 }
 
-// lockForWork takes the host's lock. The wait for it ends with errNothingLeft
-// once no pending task may run on the host, so a run never waits for a host it
-// has no use for. Another host steps in while this one waits.
+// lockForWork takes the host's lock. Another host steps in while this one
+// waits. It returns errNothingLeft like waitWhileNeeded.
 func (w *hostWorker) lockForWork(ctx context.Context) error {
+	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
+		return w.acquireLock(waitCtx, func() { w.orchestrator.startSpares(ctx) })
+	})
+}
+
+// letOthersIn gives the host to runs of other directories that wait for it,
+// and takes it back after them. It keeps the host when nobody waits, and when
+// this run has no task to start there, since it's about to give the host up
+// anyway. The worker has no task in hand meanwhile, so other hosts can do the
+// rest. It returns errNothingLeft like waitWhileNeeded.
+func (w *hostWorker) letOthersIn(ctx context.Context) error {
+	if w.hostLock == nil || w.orchestrator.schedule.outlookFor(w.hostName) != workNow {
+		return nil
+	}
+	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
+		return w.yieldLock(waitCtx, func() { w.orchestrator.startSpares(ctx) })
+	})
+}
+
+// waitWhileNeeded runs wait, which waits for the host's lock until its context
+// ends. That's with ctx, or once no pending task may run on the host: a run
+// never waits for a host it has no use for. It then returns errNothingLeft.
+func (w *hostWorker) waitWhileNeeded(ctx context.Context, wait func(context.Context) error) error {
 	waitCtx, endWait := context.WithCancelCause(ctx)
 	defer endWait(nil)
 	go w.endWaitWhenNothingLeft(waitCtx, endWait)
 
-	err := w.acquireLock(waitCtx, func() { w.orchestrator.startSpares(ctx) })
+	err := wait(waitCtx)
 	if errors.IsCode(err, errors.ErrInterrupted) && stderrors.Is(context.Cause(waitCtx), errNothingLeft) {
 		return errNothingLeft
 	}
@@ -145,12 +170,13 @@ func (w *hostWorker) leaveUnlocked(ctx context.Context, err error) {
 		w.orchestrator.schedule.markDown(w.hostName, err)
 		w.settleFault(ctx)
 	default: // the host can't be locked at all, so it's no more use than one that can't be reached
-		w.leaveUnavailable(ctx, err)
+		w.leaveUnavailable(ctx, LockFailed, err)
 	}
 }
 
-// runTasks runs tasks on the locked host until there's none it may take now.
-// It returns false when the host is done with the run.
+// runTasks runs tasks on the locked host until there's none it may take now,
+// and lets other runs in between them. It returns false when the host is done
+// with the run.
 func (w *hostWorker) runTasks(ctx context.Context) bool {
 	for ctx.Err() == nil {
 		task := w.orchestrator.schedule.take(w.hostName)
@@ -158,6 +184,14 @@ func (w *hostWorker) runTasks(ctx context.Context) bool {
 			return true
 		}
 		if !w.runTask(ctx, task) {
+			return false
+		}
+		err := w.letOthersIn(ctx)
+		if stderrors.Is(err, errNothingLeft) {
+			return true
+		}
+		if err != nil {
+			w.leaveUnlocked(ctx, err)
 			return false
 		}
 	}
@@ -168,11 +202,19 @@ func (w *hostWorker) runTasks(ctx context.Context) bool {
 // another host. It returns false when the host can't take more tasks.
 func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	if err := w.claimHost(task.Name); err != nil {
-		w.leaveWithTask(ctx, task, err)
+		reason := ConnectionLost
+		if errors.IsCode(err, errors.ErrLock) {
+			reason = LockLost
+		}
+		w.leaveWithTask(ctx, task, reason, err)
 		return false
 	}
 	if check := w.orchestrator.config.CheckTask; check != nil {
 		if err := check(w.conn, task.TaskInfo); err != nil {
+			if lost := w.ensureConnection(); lost != nil { // the check says nothing about the tools then
+				w.leaveWithTask(ctx, task, ConnectionLost, lost)
+				return false
+			}
 			w.refuseTask(ctx, task, err)
 			return true
 		}
@@ -180,7 +222,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 
 	w.orchestrator.outputMgr.TaskSyncing(task.Name, task.Index, w.hostName)
 	if err := w.ensureSync(); err != nil {
-		w.leaveWithTask(ctx, task, err)
+		w.leaveWithTask(ctx, task, SyncFailed, err)
 		return false
 	}
 	setupErr := w.ensureSetup(ctx)
@@ -204,10 +246,10 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 
 // leaveWithTask takes the host out of the run because of cause and puts back
 // the task it had in hand.
-func (w *hostWorker) leaveWithTask(ctx context.Context, task *scheduledTask, cause error) {
+func (w *hostWorker) leaveWithTask(ctx context.Context, task *scheduledTask, reason RequeueReason, cause error) {
 	if ctx.Err() == nil { // a stop can be what made the step fail
 		// While the task is still ours, or this resets what its next host shows.
-		w.orchestrator.reportUnavailable(w.hostName, cause, &task.TaskInfo)
+		w.orchestrator.reportUnavailable(w.hostName, reason, cause, &task.TaskInfo)
 		w.orchestrator.outputMgr.Warn(fmt.Sprintf("%s takes no more subtasks in this run: %s", w.hostName, errorMessage(cause)))
 	}
 	w.orchestrator.schedule.markDown(w.hostName, cause)
@@ -221,7 +263,7 @@ func (w *hostWorker) refuseTask(ctx context.Context, task *scheduledTask, cause 
 	w.orchestrator.outputMgr.Warn(fmt.Sprintf("%s can't run %s: %s", w.hostName, task.Name, errorMessage(cause)))
 	w.orchestrator.markHandedBack(&task.TaskInfo)
 	if onRequeue := w.orchestrator.config.OnRequeue; onRequeue != nil {
-		onRequeue(task.Name, w.hostName, cause)
+		onRequeue(task.Name, w.hostName, MissingRequirements, cause)
 	}
 	w.orchestrator.schedule.exclude(task, w.hostName, cause)
 	w.settleFault(ctx)

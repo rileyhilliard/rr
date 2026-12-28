@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -258,4 +259,35 @@ func TestCheckSourceMarker(t *testing.T) {
 			checkSourceMarker(nil, "/tmp/x", &SyncOptions{Warn: func(SyncWarning) {}})
 		})
 	})
+}
+
+// Another project's cleanup removes directories nobody synced to for a while,
+// and it may not share this project's lock. So the marker has to be fresh
+// before rsync starts, not only once it's done.
+func TestSync_MarkerIsFreshBeforeRsyncStarts(t *testing.T) {
+	requireRsync(t)
+	mock := sshtesting.NewMockClient("test-host")
+	conn := markerTestConn(mock)
+	projectDir := t.TempDir()
+	t.Chdir(projectDir)
+	projectDir, err := os.Getwd()
+	require.NoError(t, err)
+	old, err := json.Marshal(SourceMarker{SourcePath: projectDir, SyncedAt: time.Now().Add(-20 * 24 * time.Hour)})
+	require.NoError(t, err)
+	require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", old))
+
+	require.Error(t, SyncWithOptions(conn, ".", badRsyncFlagCfg(), nil, &SyncOptions{DryRun: true}))
+	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	require.NoError(t, err)
+	assert.Equal(t, old, data, "a dry run isn't a sync")
+
+	// rsync stops at once, so what's there now was written before it.
+	require.Error(t, SyncWithOptions(conn, ".", badRsyncFlagCfg(), nil, nil))
+
+	data, err = mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	require.NoError(t, err)
+	var marker SourceMarker
+	require.NoError(t, json.Unmarshal(data, &marker))
+	assert.WithinDuration(t, time.Now(), marker.SyncedAt, time.Minute)
+	assert.Equal(t, projectDir, marker.SourcePath, "a relative directory is recorded in full")
 }

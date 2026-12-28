@@ -28,6 +28,19 @@ const (
 	OutputNone OutputMode = "none"
 )
 
+// RequeueReason is why a task has to go to another host. The values are part
+// of the structured output.
+type RequeueReason string
+
+const (
+	ConnectFailed       RequeueReason = "connect_failed"       // the host was never reached
+	ConnectionLost      RequeueReason = "connection_lost"      // its connection died
+	LockFailed          RequeueReason = "lock_failed"          // it can't be locked at all
+	LockLost            RequeueReason = "lock_lost"            // another run took its lock over
+	SyncFailed          RequeueReason = "sync_failed"          // the project couldn't be synced to it
+	MissingRequirements RequeueReason = "missing_requirements" // it can't run this one task
+)
+
 // Config holds configuration for parallel execution.
 type Config struct {
 	MaxParallel int           // Max concurrent tasks (0 = unlimited)
@@ -62,14 +75,12 @@ type Config struct {
 	// Fail-fast doesn't end it: a failed task's files are worth having.
 	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
 
-	// OnRequeue, if set, is called when a task has to go to another host, with
-	// the reason, so the CLI can report it as a structured event. Either
-	// CheckTask kept that one task off the host, or the host left the run: it
-	// couldn't be reached or locked, its connection died
-	// (sshutil.IsConnectionLost), its sync failed, or another run took its lock
-	// over. For a host that had no task yet, taskName is the one it would have
-	// run next, empty for none.
-	OnRequeue func(taskName, hostName string, cause error)
+	// OnRequeue, if set, is called when a task has to go to another host, so
+	// the CLI can report it as a structured event. With MissingRequirements
+	// that's the one task CheckTask kept off the host. With any other reason
+	// the host left the run. For a host that had no task yet, taskName is the
+	// one it would have run next, empty for none.
+	OnRequeue func(taskName, hostName string, reason RequeueReason, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
 	// dead-holder lock was stolen, or the host dropped out of the run because
@@ -82,6 +93,12 @@ type Config struct {
 	// info can't be read), so the CLI can say who the run is waiting on.
 	// Workers call it concurrently.
 	OnLockWait func(hostName string, holder *lock.LockInfo)
+
+	// OnYield, if set, is called when a host with subtasks left goes to runs
+	// that were waiting for it. The host carries on with this run after them.
+	// holder is the run that has it now, nil when that isn't known yet.
+	// Workers call it concurrently.
+	OnYield func(hostName string, holder *lock.LockInfo)
 }
 
 // DefaultConfig returns a Config with sensible defaults.

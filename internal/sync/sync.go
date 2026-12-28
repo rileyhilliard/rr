@@ -129,7 +129,7 @@ func Sync(conn *host.Connection, localDir string, cfg config.SyncConfig, progres
 // for provenance mismatches).
 //
 // Steps, in order: the remote directory check (see ensureRemoteDir), lockfile
-// invalidation (cfg.Invalidations), rsync, the provenance marker, then a prune
+// invalidation (cfg.Invalidations), the provenance marker, rsync, then a prune
 // pass (see Prune). Notices from each step go through the callbacks on opts;
 // see SyncOptions for the nil defaults and for what DryRun skips.
 func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer, opts *SyncOptions) error {
@@ -140,6 +140,14 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	}
 	if opts == nil {
 		opts = &SyncOptions{}
+	}
+	// The marker has to say where the directory is, whatever directory a later
+	// run judges it from.
+	localDir, err := filepath.Abs(localDir)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.ErrSync,
+			"Can't tell which directory to sync",
+			"Check that the current directory still exists.")
 	}
 
 	rsyncPath, err := FindRsync()
@@ -175,6 +183,13 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	args, err := BuildArgs(conn, localDir, cfg)
 	if err != nil {
 		return err
+	}
+
+	// The marker's age is what keeps another project's cleanup away from this
+	// directory (see Prune), so it has to be fresh before rsync starts. That
+	// project may not share our lock.
+	if !opts.DryRun {
+		writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled())
 	}
 
 	cmd := exec.Command(rsyncPath, args...)
@@ -224,7 +239,7 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 		return nil
 	}
 
-	// Record where this sync came from (best-effort)
+	// Again, in case the synced files had a marker of their own.
 	writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled())
 
 	if cfg.PruneWorktreesEnabled() {

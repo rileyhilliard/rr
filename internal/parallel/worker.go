@@ -28,10 +28,13 @@ type hostWorker struct {
 	hostName     string
 	host         config.Host
 	conn         *host.Connection
-	hostLock     *lock.Lock // nil while the host isn't locked, or locking is off
+	// hostLock is nil while the host isn't locked, or locking is off. After a
+	// release that failed it's still set, for the next one to try again.
+	hostLock *lock.Lock
 
 	// What's done on the host under the lock it holds now (see release).
 	synced   bool
+	marker   string // the sync marker our sync left, "" when it couldn't be read
 	setUp    bool
 	setupErr error
 }
@@ -81,17 +84,26 @@ func connectWithin(timeout time.Duration) func(string, config.Host) (*host.Conne
 	}
 }
 
+// lockConfig is the project's lock config, or the defaults without a project.
+func (w *hostWorker) lockConfig() config.LockConfig {
+	if project := w.orchestrator.project(); project != nil {
+		return project.Lock
+	}
+	return config.DefaultConfig().Lock
+}
+
 // acquireLock takes the host's lock, waiting for it until ctx ends if another
 // run holds it, so other rr processes can't use the host while its tasks run.
 // onWait is called once if it has to wait.
 func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
-	lockCfg := config.DefaultConfig().Lock
-	if project := w.orchestrator.project(); project != nil {
-		lockCfg = project.Lock
-	}
+	lockCfg := w.lockConfig()
 	if !lockCfg.Enabled || w.conn.IsLocal {
 		return nil
 	}
+	if err := w.hostLock.Release(); err != nil { // else we'd wait for ourselves
+		return err
+	}
+	w.hostLock = nil
 
 	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
 	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...",
@@ -109,6 +121,44 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 	w.hostLock = hostLock
 	w.recordLocalJobs(hostLock)
 	return nil
+}
+
+// yieldLock lets runs of other directories that wait for the host have it,
+// then takes it back, waiting until ctx ends. onWait is called once if any of
+// them gets it. If the project's directory was synced meanwhile, the next task
+// syncs and sets up again.
+func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
+	lockCfg := w.lockConfig()
+	yielded, err := w.hostLock.Yield(ctx, lockCfg,
+		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			w.reportYield(holder)
+			onWait()
+		}),
+		lock.WithWarnFunc(w.reportLockWarning),
+	)
+	if err != nil {
+		return err
+	}
+	if yielded && !w.markerUnchanged() {
+		w.forgetSync()
+	}
+	return nil
+}
+
+// markerUnchanged reports whether the sync marker is still the one our sync
+// left. Not being able to tell counts as no. A host that runs in place is
+// never synced to.
+func (w *hostWorker) markerUnchanged() bool {
+	if w.conn.InPlace() {
+		return true
+	}
+	marker, err := rrsync.MarkerStamp(w.conn)
+	return err == nil && marker != "" && marker == w.marker
+}
+
+// forgetSync makes the next task sync and set up again.
+func (w *hostWorker) forgetSync() {
+	w.synced, w.marker, w.setUp, w.setupErr = false, "", false, nil
 }
 
 // claimHost makes sure the host is still ours to use and names task in its
@@ -131,14 +181,15 @@ func (w *hostWorker) claimHost(task string) error {
 // release gives up the host's lock. Another run may use the directory from
 // here on, so whatever runs next has to lock, sync and set up again.
 func (w *hostWorker) release() {
-	w.synced, w.setUp, w.setupErr = false, false, nil
+	w.forgetSync()
 	if w.hostLock == nil {
 		return
 	}
-	// On a dead connection this always fails, and the host is already
-	// reported as lost.
-	if err := w.hostLock.Release(); err != nil && w.conn.Alive() {
-		w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s", w.hostName, errorMessage(err)))
+	if err := w.hostLock.Release(); err != nil {
+		if w.conn.Alive() { // a dead one is already reported as lost
+			w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s", w.hostName, errorMessage(err)))
+		}
+		return
 	}
 	w.hostLock = nil
 }
@@ -162,6 +213,19 @@ func (w *hostWorker) reportLockWait(holder *lock.LockInfo) {
 	w.orchestrator.outputMgr.Warn(fmt.Sprintf("%s is locked, waiting: %s", w.hostName, desc))
 	if onWait := w.orchestrator.config.OnLockWait; onWait != nil {
 		onWait(w.hostName, holder)
+	}
+}
+
+// reportYield says other runs have the host now and this one goes on after
+// them.
+func (w *hostWorker) reportYield(holder *lock.LockInfo) {
+	msg := w.hostName + " goes to a waiting run first"
+	if holder != nil {
+		msg += ": " + holder.Describe()
+	}
+	w.orchestrator.outputMgr.Warn(msg)
+	if onYield := w.orchestrator.config.OnYield; onYield != nil {
+		onYield(w.hostName, holder)
 	}
 }
 
@@ -221,6 +285,7 @@ func (w *hostWorker) ensureSync() error {
 		return err
 	}
 	w.synced = true
+	w.marker, _ = rrsync.MarkerStamp(w.conn) // unread, it only costs another sync after a yield
 	return nil
 }
 

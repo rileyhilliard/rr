@@ -11,6 +11,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // errFailFast is the cause a run's context ends with when a failed task
@@ -202,9 +203,14 @@ func (o *Orchestrator) markReached() {
 	o.hostReached = true
 }
 
-// reportUnavailable tells the user a host left the run because of cause. task
+// reportUnavailable tells the user a host left the run because of cause. A
+// connection that turns out to be dead is the reason, whatever step it broke.
+// task
 // is the one that moves to another host because of it, nil when there is none.
-func (o *Orchestrator) reportUnavailable(hostName string, cause error, task *TaskInfo) {
+func (o *Orchestrator) reportUnavailable(hostName string, reason RequeueReason, cause error, task *TaskInfo) {
+	if sshutil.IsConnectionLost(cause) {
+		reason = ConnectionLost
+	}
 	taskName := ""
 	if task != nil {
 		taskName = task.Name
@@ -214,7 +220,7 @@ func (o *Orchestrator) reportUnavailable(hostName string, cause error, task *Tas
 		o.outputMgr.Warn(hostName + " unavailable")
 	}
 	if o.config.OnRequeue != nil {
-		o.config.OnRequeue(taskName, hostName, cause)
+		o.config.OnRequeue(taskName, hostName, reason, cause)
 	}
 }
 

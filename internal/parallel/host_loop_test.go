@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
@@ -202,42 +204,63 @@ func TestHostLoop_FailFastStillRunsAfterTask(t *testing.T) {
 }
 
 // Another run took the lock over while this one was busy (this machine slept).
-// The host isn't ours any more, so nothing else runs on it and its new
-// holder's lock stays.
-func TestHostLoop_HostWithAStolenLockLeavesTheRun(t *testing.T) {
+// The host isn't ours any more, so nothing else runs on it until that run is
+// done, and its lock stays.
+func TestHostLoop_HostWithAStolenLockWaitsItsTurn(t *testing.T) {
+	steal := func(f *lockFleet) TaskInfo {
+		stolen := filepath.Join(t.TempDir(), "stolen.json")
+		require.NoError(t, os.WriteFile(stolen, otherRunsLockInfo(t), 0o600))
+		return TaskInfo{Name: "one", Command: "cp '" + stolen + "' '" + filepath.Join(f.lockDir("a"), "info.json") + "'"}
+	}
+
+	t.Run("another host does its tasks", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a", "b")
+		f.dialing["b"] = func() { f.until("a waits", f.yielded("a")) }
+		result := f.run(context.Background(), Config{}, []string{"a", "b"}, steal(f), TaskInfo{Name: "two", Command: "true"})
+
+		assert.Equal(t, []string{"one@a", "two@b"}, ranOn(result))
+		assert.True(t, f.isLocked("a"), "the other run's lock stays")
+	})
+
+	t.Run("with no other host it carries on afterwards", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a")
+		f.when(f.yielded("a"), func() { assert.NoError(t, os.RemoveAll(f.lockDir("a"))) })
+		result := f.run(context.Background(), Config{}, []string{"a"}, steal(f), TaskInfo{Name: "two", Command: "true"})
+		assert.Equal(t, []string{"one@a", "two@a"}, ranOn(result))
+	})
+}
+
+// otherRunsLockInfo is the info.json of a run on another machine.
+func otherRunsLockInfo(t *testing.T) []byte {
+	t.Helper()
 	thief, err := lock.NewLockInfo("other run")
 	require.NoError(t, err)
 	thief.PID, thief.Hostname, thief.MachineToken = 1, "another-machine", "another-token"
 	info, err := thief.Marshal()
 	require.NoError(t, err)
-	stolen := filepath.Join(t.TempDir(), "stolen.json")
-	require.NoError(t, os.WriteFile(stolen, info, 0o600))
+	return info
+}
 
-	steal := func(f *lockFleet) TaskInfo {
-		return TaskInfo{Name: "one", Command: "cp '" + stolen + "' '" + filepath.Join(f.lockDir("a"), "info.json") + "'"}
-	}
+// The lock can also go between the last look at it and the next task. Then the
+// host leaves the run instead of running a task on somebody else's host.
+func TestClaimHost_FailsWhenTheLockIsGone(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	orch := NewOrchestrator(nil, f.hosts, []string{"a"}, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, Config{})
+	orch.connect = f.connect
+	w := &hostWorker{orchestrator: orch, hostName: "a", host: f.hosts["a"]}
+	defer w.close()
+	require.NoError(t, w.ensureConnection())
+	require.NoError(t, w.acquireLock(t.Context(), func() {}))
+	require.NoError(t, w.claimHost("one"))
 
-	t.Run("its task goes to another host", func(t *testing.T) {
-		f := newLockFleet(t, time.Hour, "a", "b")
-		f.dialing["b"] = func() { f.until("a leaves", f.requeued("a")) }
-		result := f.run(context.Background(), Config{}, []string{"a", "b"}, steal(f), TaskInfo{Name: "two", Command: "true"})
-
-		assert.Equal(t, []string{"one@a", "two@b"}, ranOn(result))
-		assert.Equal(t, map[string]string{"a": "two"}, f.requeues)
-		assert.True(t, errors.IsCode(f.causes["a"], errors.ErrLock), "got %v", f.causes["a"])
-		left, err := os.ReadFile(filepath.Join(f.lockDir("a"), "info.json"))
-		require.NoError(t, err)
-		assert.Equal(t, info, left)
-	})
-
-	t.Run("with no other host its task fails with the lock error", func(t *testing.T) {
-		f := newLockFleet(t, time.Hour, "a")
-		result := f.run(context.Background(), Config{}, []string{"a"}, steal(f), TaskInfo{Name: "two", Command: "true"})
-		assert.Equal(t, []string{"one@a", "two@a!"}, ranOn(result))
-		two := resultFor(t, result, "two")
-		assert.True(t, errors.IsCode(two.Error, errors.ErrLock), "got %v", two.Error)
-		assert.False(t, two.Ran)
-	})
+	info := otherRunsLockInfo(t)
+	file := filepath.Join(f.lockDir("a"), "info.json")
+	require.NoError(t, os.WriteFile(file, info, 0o600))
+	err := w.claimHost("two")
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+	left, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.Equal(t, info, left)
 }
 
 // A laptop that sleeps mid-run comes back to a dead connection. The next task
@@ -309,4 +332,72 @@ func TestHostLoop_MaxParallelLetsABusyHostCarryOn(t *testing.T) {
 	assert.Equal(t, len(tasks), result.Passed)
 	assert.LessOrEqual(t, counter.syncs["a"], 1)
 	assert.LessOrEqual(t, counter.syncs["b"], 1)
+}
+
+// Every way a host stops being of use for a task has its own reason, because
+// agents act on it.
+func TestHostLoop_ReportsWhyATaskMoves(t *testing.T) {
+	tests := []struct {
+		want    RequeueReason
+		cfg     Config
+		disable func(t *testing.T, f *lockFleet)
+	}{
+		{want: ConnectFailed, disable: func(_ *testing.T, f *lockFleet) { f.down["a"] = true }},
+		{want: ConnectionLost, disable: func(_ *testing.T, f *lockFleet) { f.dead["a"] = func() bool { return f.isLocked("a") } }},
+		{want: LockFailed, disable: func(t *testing.T, f *lockFleet) {
+			require.NoError(t, os.WriteFile(filepath.Join(f.roots["a"], "locks"), nil, 0o600)) // so it can't be a directory
+		}},
+		{want: SyncFailed, disable: func(_ *testing.T, f *lockFleet) { f.noSync["a"] = true }},
+		{want: MissingRequirements, cfg: Config{CheckTask: refuseOn("a")}, disable: func(*testing.T, *lockFleet) {}},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.want), func(t *testing.T) {
+			f := newLockFleet(t, time.Hour, "a", "b")
+			f.dialing["b"] = func() { f.until("a gives the task up", f.requeued("a")) }
+			tt.disable(t, f)
+			result := f.run(context.Background(), tt.cfg, []string{"a", "b"}, TaskInfo{Name: "one", Command: "true"}, TaskInfo{Name: "two", Command: "true"})
+			assert.Equal(t, []string{"one@b", "two@b"}, ranOn(result))
+			assert.Equal(t, map[string]RequeueReason{"a": tt.want}, f.reasons)
+		})
+	}
+}
+
+// The tool check can't tell a missing tool from a connection that dropped
+// under it. The task fails for the reason that's true.
+func TestHostLoop_ConnectionLostDuringTheToolCheck(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	var lost atomic.Bool
+	f.dead["a"] = lost.Load
+	result := f.run(context.Background(), Config{CheckTask: func(*host.Connection, TaskInfo) error {
+		lost.Store(true)
+		return noTool("a")
+	}}, []string{"a"}, TaskInfo{Name: "one", Command: "true"})
+	assert.Equal(t, []string{"one@none!"}, ranOn(result))
+	assert.True(t, sshutil.IsConnectionLost(resultFor(t, result, "one").Error))
+	assert.Equal(t, map[string]RequeueReason{"a": ConnectionLost}, f.reasons)
+}
+
+// A host that couldn't give its lock up is still locked by this run. When it
+// gets work again, it must not wait for that lock.
+func TestHostLoop_FailedReleaseIsTriedAgain(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a", "b")
+	var refused atomic.Int32
+	f.refuse["b"] = func(cmd string) bool {
+		return f.ended(1) && strings.Contains(cmd, "rm -rf") && refused.Add(1) <= 1
+	}
+	check := func(conn *host.Connection, task TaskInfo) error {
+		if conn.Name == "a" && task.Name == "moves" {
+			f.until("b fails to unlock", func() bool { return refused.Load() > 0 })
+			return noTool("a")
+		}
+		return nil
+	}
+	f.dialing["b"] = func() { f.until("a is locked", func() bool { return f.isLocked("a") }) } // a gets moves
+	result := f.run(context.Background(), Config{CheckTask: check}, []string{"a", "b"},
+		TaskInfo{Name: "moves", Command: "true"}, TaskInfo{Name: "quick", Command: "true", AllowedHosts: []string{"b"}})
+
+	assert.Equal(t, []string{"moves@b", "quick@b"}, ranOn(result))
+	assert.Contains(t, f.warnings["b"], "couldn't release the lock on b")
+	assert.Empty(t, f.waits)
+	assert.False(t, f.isLocked("b"))
 }

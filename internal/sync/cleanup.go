@@ -72,7 +72,8 @@ func (r cleanupRules) garbageReason(dir syncedDir) (reason PruneReason, ok bool)
 // a worktree git doesn't list any more. A marker from another machine protects
 // it, since that machine's worktrees aren't in our list. So does a source that
 // is still there: another clone of the repository has its own worktrees, and
-// git doesn't list those here. A directory without a marker was synced by an rr
+// git doesn't list those here. A marker with a relative path, which an older
+// rr could write, doesn't say where to look. A directory without a marker was synced by an rr
 // that predates them and counts as ours.
 func (r cleanupRules) isWorktreeGone(dir syncedDir) bool {
 	if r.liveWorktrees == nil || r.project == "" {
@@ -92,7 +93,7 @@ func (r cleanupRules) isWorktreeGone(dir syncedDir) bool {
 	if !dir.marker.syncedBy(r.self) {
 		return false
 	}
-	return !filepath.IsAbs(dir.marker.SourcePath) || r.isDeleted(dir.marker.SourcePath)
+	return filepath.IsAbs(dir.marker.SourcePath) && r.isDeleted(dir.marker.SourcePath)
 }
 
 // isSourceGone reports whether dir was synced from a local directory that has

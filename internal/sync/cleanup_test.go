@@ -159,7 +159,11 @@ func TestCleanup_WorktreeGone(t *testing.T) {
 		{"a marker without a source path", func(c *ruleCase) {
 			c.worktreeGone()
 			c.moveSource("")
-		}, PruneWorktreeGone},
+		}, kept},
+		{"a relative source path, as an older rr could write", func(c *ruleCase) {
+			c.worktreeGone()
+			c.moveSource(".")
+		}, kept},
 		{"a live worktree", func(c *ruleCase) { c.worktreeGone(); c.rename("myapp@live") }, kept},
 		{"another machine's worktree", func(c *ruleCase) {
 			c.worktreeGone()

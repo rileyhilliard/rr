@@ -27,8 +27,9 @@ import (
 type rootedClient struct {
 	*host.LocalClient
 	root   string
-	onExit func()      // called when a subtask's command has ended
-	dead   func() bool // whether the connection has died, nil for never
+	onExit func()                // called when a subtask's command has ended
+	dead   func() bool           // whether the connection has died, nil for never
+	refuse func(cmd string) bool // whether a command fails instead of running, nil for never
 }
 
 func (c *rootedClient) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
@@ -44,6 +45,9 @@ func (c *rootedClient) ExecStreamContext(ctx context.Context, cmd string, stdout
 }
 
 func (c *rootedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if c.refuse != nil && c.refuse(cmd) {
+		return nil, []byte("refused"), 1, nil
+	}
 	return c.LocalClient.Exec("export LOCK_ROOT='" + c.root + "'; " + cmd)
 }
 
@@ -53,17 +57,20 @@ type lockFleet struct {
 	roots   map[string]string
 	hosts   map[string]config.Host
 	down    map[string]bool
-	dialing map[string]func()      // runs before the host's dial answers
-	dead    map[string]func() bool // whether the host's connection has died
-	noSync  map[string]bool        // hosts rsync can't reach
+	dialing map[string]func()                // runs before the host's dial answers
+	dead    map[string]func() bool           // whether the host's connection has died
+	noSync  map[string]bool                  // hosts rsync can't reach
+	refuse  map[string]func(cmd string) bool // commands that fail on the host
 	lockCfg config.LockConfig
 
 	mu       sync.Mutex
 	finished int      // subtask commands that have ended
 	waits    []string // hosts reported as waiting for a lock
+	yields   []string // hosts reported as lent to another run
 	warnings map[string]string
 	requeues map[string]string // host -> subtask it handed on
-	causes   map[string]error  // host -> why
+	reasons  map[string]RequeueReason
+	causes   map[string]error // host -> why
 }
 
 func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFleet {
@@ -80,9 +87,11 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 		dialing:  map[string]func(){},
 		dead:     map[string]func() bool{},
 		noSync:   map[string]bool{},
+		refuse:   map[string]func(string) bool{},
 		lockCfg:  config.LockConfig{Enabled: true, Timeout: timeout, Stale: 10 * time.Minute, Dir: "$LOCK_ROOT/locks"},
 		warnings: map[string]string{},
 		requeues: map[string]string{},
+		reasons:  map[string]RequeueReason{},
 		causes:   map[string]error{},
 	}
 	for _, name := range names {
@@ -104,7 +113,7 @@ func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error
 		conn.Host.Local = false // so it's synced to over SSH
 		conn.Alias = "rr-test-no-such-host.invalid"
 	}
-	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], dead: f.dead[name], onExit: func() {
+	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], dead: f.dead[name], refuse: f.refuse[name], onExit: func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.finished++
@@ -168,15 +177,21 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		defer f.mu.Unlock()
 		f.waits = append(f.waits, name)
 	}
+	cfg.OnYield = func(name string, _ *lock.LockInfo) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.yields = append(f.yields, name)
+	}
 	cfg.OnLockWarn = func(name, msg string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.warnings[name] = msg
 	}
-	cfg.OnRequeue = func(task, name string, cause error) {
+	cfg.OnRequeue = func(task, name string, reason RequeueReason, cause error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.requeues[name] = task
+		f.reasons[name] = reason
 		f.causes[name] = cause
 	}
 	orch := NewOrchestrator(tasks, f.hosts, order, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, cfg)

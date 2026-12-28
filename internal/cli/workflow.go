@@ -727,6 +727,22 @@ func lockWaitingEvent(hostName string, holder *lock.LockInfo, timeout time.Durat
 	})
 }
 
+// lockYieldedEvent emits the lock/yielded event: this run let runs that were
+// waiting for hostName have it between two subtasks, and carries on there
+// after them. holder is the run that has it now, nil when unknown.
+func lockYieldedEvent(hostName string, holder *lock.LockInfo) {
+	WritePhaseEvent(PhaseEvent{
+		Type:   "phase",
+		Phase:  "lock",
+		Status: "yielded",
+		Host:   hostName,
+		Details: map[string]interface{}{
+			"message": fmt.Sprintf("Other runs were waiting for %s, so they go first. This run carries on there after them.", hostName),
+			"holders": holderDetails([]hostAttempt{{hostName: hostName, lockInfo: holder}}),
+		},
+	})
+}
+
 // lockWaitMessage says whose lock on hostName a run is waiting for, and for
 // how long it will wait.
 func lockWaitMessage(hostName string, holder *lock.LockInfo, timeout time.Duration) string {

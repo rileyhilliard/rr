@@ -19,7 +19,6 @@ import (
 	"github.com/rileyhilliard/rr/internal/parallel/logs"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/util"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // ParallelTaskOptions configures parallel task execution.
@@ -284,6 +283,7 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 		lockWaitingEvent(hostName, holder, lockTimeout)
 	}
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
+	cfg.OnYield = lockYieldedEvent
 }
 
 // interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
@@ -564,10 +564,9 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 	return tasks, nil
 }
 
-// requeuedEvent reports a subtask that has to go to another host, and why (see
-// requeueReason). taskName is empty when that host left no subtask to move.
-func requeuedEvent(taskName, hostName string, cause error) {
-	reason := requeueReason(cause)
+// requeuedEvent reports a subtask that has to go to another host, and why.
+// taskName is empty when that host left no subtask to move.
+func requeuedEvent(taskName, hostName string, reason parallel.RequeueReason, cause error) {
 	details := map[string]interface{}{"reason": reason}
 	if taskName != "" {
 		details["task"] = taskName
@@ -582,26 +581,6 @@ func requeuedEvent(taskName, hostName string, cause error) {
 		Host:    hostName,
 		Details: details,
 	})
-}
-
-// requeueReason names why a subtask left a host. missing_requirements is about
-// that one subtask; with any other reason the host is out of the run. It's
-// connection_lost when the host's connection died mid-run, sync_failed when
-// the project couldn't be synced to it, lock_lost when another run took its
-// lock over, and connect_failed when it was never reached.
-func requeueReason(cause error) string {
-	switch {
-	case sshutil.IsConnectionLost(cause):
-		return "connection_lost"
-	case errors.IsCode(cause, errors.ErrDependency):
-		return "missing_requirements"
-	case errors.IsCode(cause, errors.ErrSync):
-		return "sync_failed"
-	case errors.IsCode(cause, errors.ErrLock):
-		return "lock_lost"
-	default:
-		return "connect_failed"
-	}
 }
 
 // parallelSyncNotices hands parallel workers the same sync callbacks a single

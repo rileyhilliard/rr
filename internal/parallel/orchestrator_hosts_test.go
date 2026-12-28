@@ -58,7 +58,8 @@ func TestOrchestrator_OnRequeueReportsCause(t *testing.T) {
 		"host-a": {SSH: []string{"nonexistent-host-a-xxxx"}, Dir: "~"},
 	}
 	var causes []error
-	cfg := Config{OnRequeue: func(taskName, hostName string, cause error) {
+	cfg := Config{OnRequeue: func(taskName, hostName string, reason RequeueReason, cause error) {
+		assert.Equal(t, ConnectFailed, reason)
 		assert.Equal(t, "t1", taskName)
 		assert.Equal(t, "host-a", hostName)
 		causes = append(causes, cause)

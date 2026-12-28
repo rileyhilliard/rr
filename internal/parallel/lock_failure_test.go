@@ -88,7 +88,7 @@ func TestOrchestrator_HostThatCannotLockHandsItsWorkOver(t *testing.T) {
 
 	var mu sync.Mutex
 	var requeued []error
-	result := runTasks(t, subtasks(20), hosts, resolved, Config{OnRequeue: func(_, _ string, cause error) {
+	result := runTasks(t, subtasks(20), hosts, resolved, Config{OnRequeue: func(_, _ string, _ RequeueReason, cause error) {
 		mu.Lock()
 		defer mu.Unlock()
 		requeued = append(requeued, cause)
@@ -185,7 +185,7 @@ func TestOrchestrator_CancelWhileLockFails(t *testing.T) {
 		_ = os.WriteFile(cancelled, nil, 0o644)
 	}()
 	var requeued []string
-	cfg := Config{OnRequeue: func(task, _ string, _ error) { requeued = append(requeued, task) }}
+	cfg := Config{OnRequeue: func(task, _ string, _ RequeueReason, _ error) { requeued = append(requeued, task) }}
 	result, err := NewOrchestrator(subtasks(1), hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
 
 	require.NoError(t, err)
@@ -201,7 +201,7 @@ func TestOrchestrator_CancelAfterRequeue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	cfg := Config{OnRequeue: func(string, string, error) { cancel() }}
+	cfg := Config{OnRequeue: func(string, string, RequeueReason, error) { cancel() }}
 	result, err := NewOrchestrator(subtasks(1), hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
 
 	require.NoError(t, err)
@@ -235,7 +235,7 @@ func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
 
 			cfg := Config{FailFast: true}
 			var requeued []string
-			cfg.OnRequeue = func(task, _ string, _ error) {
+			cfg.OnRequeue = func(task, _ string, _ RequeueReason, _ error) {
 				requeued = append(requeued, task)
 				_ = exec.Command("sh", "-c", letGoodHostLeave).Run()
 			}
@@ -281,7 +281,7 @@ func TestOrchestrator_ConnectionDroppedWhileLockingHandsItsWorkOver(t *testing.T
 
 	var causes []error
 	orch := NewOrchestrator(subtasks(5), hosts, []string{"a", "b"}, resolved, Config{
-		OnRequeue: func(_, _ string, cause error) { causes = append(causes, cause) },
+		OnRequeue: func(_, _ string, _ RequeueReason, cause error) { causes = append(causes, cause) },
 	})
 	connectReal := orch.connect
 	orch.connect = func(name string, h config.Host) (*host.Connection, error) {

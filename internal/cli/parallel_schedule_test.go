@@ -14,10 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/config"
-	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/internal/parallel"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // orderProject writes a parallel task whose subtasks append their name to
@@ -178,22 +176,5 @@ func TestRunParallelTask_InterruptStopsThePull(t *testing.T) {
 			assert.Len(t, eventsWith(events, "pull", "failed"), 1)
 			assert.Equal(t, tt.wantCode == 1, hasResult(events))
 		})
-	}
-}
-
-func TestRequeueReason(t *testing.T) {
-	coded := func(code string) error { return errors.New(code, "message", "suggestion") }
-	tests := []struct {
-		cause error
-		want  string
-	}{
-		{errors.WrapWithCode(sshutil.ErrConnectionLost, errors.ErrLock, "message", "suggestion"), "connection_lost"},
-		{coded(errors.ErrDependency), "missing_requirements"},
-		{coded(errors.ErrSync), "sync_failed"},
-		{coded(errors.ErrLock), "lock_lost"},
-		{coded(errors.ErrSSH), "connect_failed"},
-	}
-	for _, tt := range tests {
-		assert.Equal(t, tt.want, requeueReason(tt.cause))
 	}
 }
