@@ -252,8 +252,13 @@ func BuildCommand(cmd string, env map[string]string, workDir string, setupComman
 // in `pytest 2>&1 | tee log` rr took the command to be done and killed pytest
 // during its teardown. Other shells wait, and may run what follows the command,
 // so they get no trap. Neither does a terminal (--tty), where a program can
-// handle Ctrl+C and carry on. The syntax has to parse in fish too.
-const zshInterruptTrap = `[ -z "$ZSH_VERSION" ] || [ -t 0 ] || trap 'exit 130' INT; `
+// handle Ctrl+C and carry on.
+//
+// It has to be harmless in every login shell. emulate is a zsh builtin, and
+// looking for it works where $ZSH_VERSION doesn't: that's an error in `bash -u`
+// when unset, and fish can't parse the ${ZSH_VERSION-} that avoids it. || true
+// is for `bash -e`.
+const zshInterruptTrap = `command -v emulate >/dev/null 2>&1 && [ ! -t 0 ] && trap 'exit 130' INT || true; `
 
 // ShellGroup wraps user shell text in a brace group so it acts as a single
 // command in an && chain. The } goes on its own line because a closing

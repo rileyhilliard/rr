@@ -459,6 +459,32 @@ func TestBuildRemoteCommand_ChainStopsOnFailure(t *testing.T) {
 	}
 }
 
+// A host's shell can turn on errexit and nounset (`shell: "bash -eu -c"`), and
+// what rr adds around the command has to run under them.
+func TestBuildCommands_StrictShell(t *testing.T) {
+	dir := t.TempDir()
+	for _, shell := range taskShells(t) {
+		commands := map[string]string{
+			"run":  BuildRemoteCommand("echo RAN", &config.Host{Dir: dir, Shell: shell + " -eu -c", Local: true}),
+			"task": BuildCommand("echo RAN", nil, dir, nil),
+		}
+		for name, cmd := range commands {
+			t.Run(filepath.Base(shell)+"/"+name, func(t *testing.T) {
+				command := osexec.Command(shell, "-eu", "-c", cmd)
+				// Not the test's own environment: under SSH, bash would source the
+				// machine's bashrc.
+				command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+				var stderr bytes.Buffer
+				command.Stderr = &stderr
+				stdout, err := command.Output()
+				require.NoError(t, err, stderr.String())
+				assert.Equal(t, "RAN\n", string(stdout))
+				assert.Empty(t, stderr.String())
+			})
+		}
+	}
+}
+
 func evalSymlinks(t *testing.T, path string) string {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(path)
