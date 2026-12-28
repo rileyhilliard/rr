@@ -143,6 +143,7 @@ DEPENDENCIES
 1. **Host is offline** - Wake or start the machine
 2. **Network issue** - Check your connection (VPN, firewall, etc.)
 3. **Wrong hostname/IP** - Verify the address in your config
+4. **The machine is frozen, or the port isn't an SSH server** - "Timed out waiting for '...' at ... to answer over SSH" means it accepted the connection but never replied
 
 **Increase probe timeout** if hosts are slow to respond (in `~/.rr/config.yaml`):
 
@@ -156,6 +157,10 @@ Or per-command:
 ```bash
 rr run --probe-timeout 10s "make test"
 ```
+
+### "Authentication with '...' didn't finish"
+
+The host answered, but signing in took longer than 2 minutes. Your SSH agent is probably waiting for you: look for an approval prompt (1Password, for example) or a security key to touch, then run the command again. If there's no prompt, `ssh -v user@host` shows where it stops.
 
 ### "handshake failed" but ssh command works
 

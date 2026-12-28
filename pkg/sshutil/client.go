@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kevinburke/ssh_config"
@@ -55,6 +54,10 @@ func emitWarning(message string) {
 //   - A hostname:port (e.g., "192.168.1.100:2222")
 //
 // Connection settings are resolved from ~/.ssh/config when available.
+//
+// timeout covers everything up to the server's host key: connecting, any
+// proxy, and the server answering. Zero means no limit. Authentication has its
+// own limit, authTimeout.
 func Dial(host string, timeout time.Duration) (*Client, error) {
 	// Resolve connection settings from SSH config
 	settings := resolveSSHSettings(host)
@@ -74,6 +77,10 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 
 	// Dial with timeout, using ProxyCommand if configured
 	address := settings.address()
+	var hostKeyLimit <-chan time.Time
+	if timeout != 0 {
+		hostKeyLimit = time.After(timeout)
+	}
 	var conn net.Conn
 	if settings.hasProxy() {
 		conn, err = startProxy(proxyCmd(host, settings), settings)
@@ -103,21 +110,14 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 		}
 	}
 
-	// SSH handshake with timeout for proxy connections.
-	// For direct TCP, net.DialTimeout already enforces the timeout on the TCP connection.
-	// For proxy connections, we need our own timeout since the proxy may connect but the
-	// SSH handshake could stall (e.g., hung bastion host).
-	var proxyTimedOut atomic.Bool
-	if settings.hasProxy() {
-		timer := time.AfterFunc(timeout, func() {
-			proxyTimedOut.Store(true)
-			conn.Close()
-		})
-		defer timer.Stop()
-	}
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	sshConn, chans, reqs, err := handshake(conn, address, config, hostKeyLimit)
 	if err != nil {
 		conn.Close()
+
+		if stderrors.Is(err, errAuthTimeout) {
+			return nil, authUnfinished(host, address)
+		}
+		hostKeyTimedOut := stderrors.Is(err, errHostKeyTimeout)
 
 		// Through a proxy, a timeout, or a dropped connection the proxy
 		// explained, is the proxy failing to reach the target. Close has
@@ -130,13 +130,17 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 			if pc, ok := conn.(*proxyConn); ok {
 				stderr = proxyStderr(pc.stderr.String())
 			}
-			if proxyTimedOut.Load() || (isConnClosed(err) && stderr != "") {
-				pe := &ProxyError{TimedOut: proxyTimedOut.Load(), Stderr: stderr, Err: err}
+			if hostKeyTimedOut || (isConnClosed(err) && stderr != "") {
+				pe := &ProxyError{TimedOut: hostKeyTimedOut, Stderr: stderr, Err: err}
 				return nil, proxyFailure(host, settings, timeout, pe)
 			}
 			if isConnClosed(err) {
 				return nil, targetClosed(host, settings, err)
 			}
+		}
+
+		if hostKeyTimedOut {
+			return nil, serverSilent(host, address, timeout)
 		}
 
 		// Check for host key mismatch error (provides detailed suggestion)
@@ -162,6 +166,99 @@ func Dial(host string, timeout time.Duration) (*Client, error) {
 		Host:    host,
 		Address: address,
 	}, nil
+}
+
+// authTimeout is how long authentication may take once the server has sent its
+// host key. It's longer than any dial timeout because the user may have to
+// approve a key in an agent or touch a security key. Waiting longer is
+// pointless: sshd's default LoginGraceTime hangs up after the same 2 minutes.
+var authTimeout = 2 * time.Minute
+
+// The two limits on a handshake, as handshake reports them.
+var (
+	errHostKeyTimeout = fmt.Errorf("no host key from the server: %w", os.ErrDeadlineExceeded)
+	errAuthTimeout    = stderrors.New("authentication didn't finish")
+)
+
+// handshake runs the SSH handshake on conn. It returns errHostKeyTimeout if
+// hostKeyLimit fires before the server's host key arrives, and errAuthTimeout
+// if authentication then takes longer than authTimeout; either way conn is
+// closed.
+//
+// The handshake runs in its own goroutine because closing conn doesn't always
+// stop it: a signature waiting on the user blocks on the agent's socket. After
+// a timeout that goroutine is left to end when the agent answers.
+func handshake(conn net.Conn, address string, config *ssh.ClientConfig, hostKeyLimit <-chan time.Time) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	answered := make(chan struct{})
+	// Once, because the client checks the host key again whenever the
+	// connection renegotiates its keys.
+	markAnswered := sync.OnceFunc(func() { close(answered) })
+	watched := *config
+	watched.HostKeyCallback = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		markAnswered()
+		return config.HostKeyCallback(hostname, remote, key)
+	}
+
+	var (
+		sshConn ssh.Conn
+		chans   <-chan ssh.NewChannel
+		reqs    <-chan *ssh.Request
+		err     error
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer markAnswered() // a handshake that failed has no host key to wait for
+		sshConn, chans, reqs, err = ssh.NewClientConn(conn, address, &watched)
+	}()
+
+	if !endedBefore(answered, hostKeyLimit) {
+		conn.Close()
+		return nil, nil, nil, errHostKeyTimeout
+	}
+	if !endedBefore(done, time.After(authTimeout)) {
+		conn.Close()
+		return nil, nil, nil, errAuthTimeout
+	}
+	return sshConn, chans, reqs, err
+}
+
+// endedBefore waits for a phase to end and reports whether it did so before
+// limit fired. A phase that ended just as the limit fired counts as ended. A
+// nil limit never fires.
+func endedBefore(ended <-chan struct{}, limit <-chan time.Time) bool {
+	select {
+	case <-ended:
+		return true
+	case <-limit:
+	}
+	select {
+	case <-ended:
+		return true
+	default:
+		return false
+	}
+}
+
+// serverSilent is a server that took the connection but sent no host key
+// within the dial timeout: a frozen machine, or something other than sshd.
+func serverSilent(host, address string, timeout time.Duration) error {
+	return errors.WrapWithCode(
+		fmt.Errorf("no SSH response from %s within %s: %w", address, timeout, os.ErrDeadlineExceeded),
+		errors.ErrSSH,
+		fmt.Sprintf("Timed out waiting for '%s' at %s to answer over SSH", host, address),
+		"It accepted the connection, then said nothing. Check the machine isn't frozen and that this is its SSH port. If it's only slow, raise probe_timeout under defaults in ~/.rr/config.yaml.")
+}
+
+// authUnfinished is a server that answered but didn't finish authenticating
+// within authTimeout. The host is reachable, so the text avoids "timeout",
+// which callers classify as an unreachable host.
+func authUnfinished(host, address string) error {
+	return errors.WrapWithCode(
+		fmt.Errorf("authentication failed: %s answered, but signing in took longer than %s", address, authTimeout),
+		errors.ErrSSH,
+		fmt.Sprintf("Authentication with '%s' didn't finish", host),
+		fmt.Sprintf("Your SSH agent may be waiting for you. Look for an approval prompt or a security key to touch, then try again. To see where it stops: ssh -v %s", host))
 }
 
 // Close closes the SSH connection.
@@ -882,7 +979,7 @@ func proxyStartFailure(host string, settings *sshSettings, startErr *proxyStartE
 }
 
 // isConnClosed reports whether a handshake error is the connection going
-// away under it: the proxy exited, or rr closed it at the timeout.
+// away under it: the proxy exited, or the server hung up.
 func isConnClosed(err error) bool {
 	if stderrors.Is(err, io.EOF) || stderrors.Is(err, io.ErrUnexpectedEOF) ||
 		stderrors.Is(err, net.ErrClosed) || stderrors.Is(err, os.ErrClosed) {
