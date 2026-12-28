@@ -369,6 +369,7 @@ func TestErrorToJSON_ConnectionCodes(t *testing.T) {
 		{"every address for one reason", unreachable(probe(host.ProbeFailTimeout), probe(host.ProbeFailTimeout)), ErrCodeSSHTimeout},
 		{"every host for one reason", unreachable(unreachable(probe(host.ProbeFailAuth)), unreachable(probe(host.ProbeFailAuth))), ErrCodeSSHAuthFailed},
 		{"different reasons", unreachable(probe(host.ProbeFailTimeout), probe(host.ProbeFailAuth)), ErrCodeSSHConnectionFail},
+		{"a probe and something else", unreachable(probe(host.ProbeFailTimeout), fmt.Errorf("lost")), ErrCodeSSHConnectionFail},
 		{"no probe", errors.WrapWithCode(fmt.Errorf("lost"), errors.ErrSSH, "Lost the connection", ""), ErrCodeSSHConnectionFail},
 		{"another failure over a connection", errors.WrapWithCode(probe(host.ProbeFailTimeout), errors.ErrLockFailed, "Lock command failed", ""), ErrCodeLockFailed},
 	}

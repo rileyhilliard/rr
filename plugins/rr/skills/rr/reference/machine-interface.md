@@ -214,7 +214,8 @@ rr init --non-interactive --host dev-box
      -> Or: ssh-copy-id <hostname>
 
    SSH_HOST_KEY:
-     -> Run: ssh -o StrictHostKeyChecking=accept-new <hostname> exit
+     -> Verify the fingerprint through a trusted channel (see the table)
+     -> New host: ssh -o StrictHostKeyChecking=accept-new <hostname> exit
 
    LOCK_HELD:
      -> Message names the holder; wait if it's a live run

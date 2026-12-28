@@ -208,7 +208,11 @@ func probeCodes(err error) []string {
 	case interface{ Unwrap() []error }:
 		var codes []string
 		for _, one := range e.Unwrap() {
-			for _, code := range probeCodes(one) {
+			oneCodes := probeCodes(one)
+			if len(oneCodes) == 0 {
+				oneCodes = []string{ErrCodeSSHConnectionFail}
+			}
+			for _, code := range oneCodes {
 				if !slices.Contains(codes, code) {
 					codes = append(codes, code)
 				}

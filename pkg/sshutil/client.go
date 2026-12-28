@@ -1039,7 +1039,7 @@ func proxyFailure(host string, settings *sshSettings, timeout time.Duration, pe 
 			check)
 	}
 
-	check := fmt.Sprintf("Check the ProxyCommand for '%s' in ~/.ssh/config, then try: ssh %s", host, host)
+	check := fmt.Sprintf("Check the ProxyCommand for '%s' in ~/.ssh/config, then try: ssh %s", ParseTarget(host).Host, SSHCommandTarget(host))
 	if pe.TimedOut {
 		return errors.WrapWithCode(pe, errors.ErrSSH,
 			fmt.Sprintf("Timed out reaching '%s' through its ProxyCommand", host),
@@ -1056,7 +1056,7 @@ func targetClosed(host string, settings *sshSettings, err error) error {
 	return errors.WrapWithCode(err, errors.ErrSSH,
 		fmt.Sprintf("'%s' closed the connection before the SSH handshake", host),
 		fmt.Sprintf("The %s reached %s, but its SSH server hung up. Check sshd is running there and isn't refusing this connection (MaxStartups, fail2ban, hosts.deny), then try: ssh %s",
-			settings.proxyDirective(), settings.address(), host))
+			settings.proxyDirective(), settings.address(), SSHCommandTarget(host)))
 }
 
 // proxyStartFailure is a proxy process that couldn't be started, so nothing

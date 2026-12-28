@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/setup"
@@ -76,7 +77,7 @@ func TestSetup_ConnectionFailures(t *testing.T) {
 			assert.Equal(t, tt.wantCode, result.Code)
 			assert.Contains(t, result.Cause, tt.cause.Error())
 			if tt.wantAdvice == "" {
-				assert.Contains(t, result.Suggestion, "ssh-copy-id -i "+publicKey+" -p 2222 me@box")
+				assert.Contains(t, result.Suggestion, "ssh-copy-id -i '"+publicKey+"' -p 2222 me@box")
 			} else {
 				assert.Equal(t, tt.wantAdvice, result.Suggestion)
 			}
@@ -158,4 +159,31 @@ func TestSetupCommand_WithoutTerminal(t *testing.T) {
 	result := ErrorToJSON(err)
 	require.NotNil(t, result)
 	assert.Equal(t, "No SSH keys on this machine", result.Message)
+}
+
+// Adding a host tests the connection too, and shows the same advice as rr
+// setup, with the flag that skips the test.
+func TestConnectionTest_KeepsTheDialsAdvice(t *testing.T) {
+	tests := map[string]func() error{
+		"rr init": func() error { _, err := testConnectionNonInteractive("me@box:2222"); return err },
+		"rr host add": func() error {
+			hostAddName, hostAddSSH = "mini", "me@box:2222"
+			t.Cleanup(func() { hostAddName, hostAddSSH = "", "" })
+			return hostAddNonInteractive(&config.GlobalConfig{Hosts: map[string]config.Host{}}, false)
+		},
+	}
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir()) // no key, so the dial stops before the network
+			t.Setenv("SSH_AUTH_SOCK", "")
+
+			var err error
+			runCaptured(t, func() { err = run() })
+
+			result := ErrorToJSON(err)
+			require.NotNil(t, result)
+			assert.Equal(t, "No SSH auth methods available", result.Message)
+			assert.Equal(t, "Check your keys are loaded: ssh-add -l"+skipProbeHint, result.Suggestion)
+		})
+	}
 }

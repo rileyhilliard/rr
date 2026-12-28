@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // Card layout constants
@@ -433,7 +434,7 @@ func (m Model) renderHostLineWithSSH(host string, status HostStatus, width int) 
 	}
 
 	// Format right side: "ssh <alias>"
-	sshCmd := "ssh " + sshAlias
+	sshCmd := "ssh " + sshutil.SSHCommandTarget(sshAlias)
 	sshStyle := lipgloss.NewStyle().Foreground(ColorTextMuted)
 	rightPart := sshStyle.Render(sshCmd)
 	rightWidth := lipgloss.Width(rightPart)

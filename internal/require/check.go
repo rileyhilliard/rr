@@ -60,7 +60,7 @@ func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) 
 				fmt.Sprintf("Lost the connection while checking for %s", tool),
 				"Run it again.")
 		}
-		return result, errors.WrapWithCode(err, errors.ErrSSH,
+		return result, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't check for %s on the host", tool),
 			"Try again, or check on the host yourself: command -v "+tool)
 	}

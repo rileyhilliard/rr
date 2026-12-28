@@ -6,12 +6,13 @@ import (
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // CopyKeyCommand returns the command that copies a public key to a host.
 func CopyKeyCommand(host, pubKeyPath string) string {
-	return "ssh-copy-id -i " + pubKeyPath + " " + sshutil.SSHCommandTarget(host)
+	return "ssh-copy-id -i " + util.ShellQuote(pubKeyPath) + " " + sshutil.SSHCommandTarget(host)
 }
 
 // CopyKey copies an SSH public key to a remote host using ssh-copy-id.

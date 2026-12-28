@@ -79,6 +79,6 @@ func TestRequirementsCheck_CheckCannotRun(t *testing.T) {
 	result := check.Run()
 
 	assert.Equal(t, StatusFail, result.Status)
-	assert.Equal(t, "Requirements (box): check failed: Lost the connection while checking for jq", result.Message)
+	assert.Equal(t, "Requirements (box): check failed: Lost the connection while checking for jq (connection lost)", result.Message)
 	assert.False(t, result.Fixable)
 }

@@ -43,11 +43,19 @@ func (c *RequirementsCheck) Run() CheckResult {
 	cache := require.NewCache() // Use fresh cache for doctor
 	results, err := require.CheckAll(c.Conn.Client, &c.Conn.Host, c.Requirements, cache, c.HostName)
 	if err != nil {
-		// Only the message: the cause can hold the whole command that ran.
+		// Only the message and the root cause: an error between them can hold
+		// the whole command that ran.
 		detail, suggestion := err.Error(), "Check SSH connection"
 		var structured *errors.Error
 		if stderrors.As(err, &structured) {
 			detail, suggestion = structured.Message, structured.Suggestion
+			if structured.Cause != nil {
+				root := structured.Cause
+				for next := stderrors.Unwrap(root); next != nil; next = stderrors.Unwrap(root) {
+					root = next
+				}
+				detail += fmt.Sprintf(" (%v)", root)
+			}
 		}
 		return CheckResult{
 			Name:       c.Name(),

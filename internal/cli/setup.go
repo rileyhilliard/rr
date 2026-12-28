@@ -139,15 +139,7 @@ func Setup(opts SetupOptions) error {
 			return offerKeyCopy(opts, target, selectedKey, err)
 		}
 
-		// The dial's own error says what to do, such as accepting the key of
-		// a host that's new to this machine.
-		var dialErr *errors.Error
-		if stderrors.As(err, &dialErr) {
-			return errors.WrapWithCode(err, dialErr.Code, dialErr.Message, dialErr.Suggestion)
-		}
-		return errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Can't connect to %s", target),
-			"Make sure the host is up and SSH is running.")
+		return connectError(err, target)
 	}
 
 	spinner.Success()
@@ -181,6 +173,19 @@ func Setup(opts SetupOptions) error {
 	fmt.Println("  rr run <cmd>   - Run commands remotely")
 
 	return nil
+}
+
+// connectError reports that target couldn't be reached. The dial's own error
+// says what to do, such as accepting the key of a host that's new to this
+// machine.
+func connectError(err error, target string) *errors.Error {
+	var dialErr *errors.Error
+	if stderrors.As(err, &dialErr) {
+		return errors.WrapWithCode(err, dialErr.Code, dialErr.Message, dialErr.Suggestion)
+	}
+	return errors.WrapWithCode(err, errors.ErrSSH,
+		fmt.Sprintf("Can't connect to %s", target),
+		"Make sure the host is up and SSH works: ssh "+sshutil.SSHCommandTarget(target))
 }
 
 // offerKeyCopy asks to copy key to target, which doesn't accept it yet (cause
