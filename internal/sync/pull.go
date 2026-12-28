@@ -278,15 +278,20 @@ func handlePullError(err error, hostName string, stderrOutput string) error {
 		return handleRsyncError(err, hostName, stderrOutput)
 	}
 
+	tail := lastLines(stderrOutput, pullErrorTailLines)
+	cause := err
+	if tail != "" {
+		cause = fmt.Errorf("%w\n  %s", err, strings.ReplaceAll(tail, "\n", "\n  "))
+	}
+
 	if strings.Contains(stderrOutput, "No such file or directory") {
-		return errors.New(errors.ErrSync,
+		return errors.WrapWithCode(cause, errors.ErrSync,
 			"Remote file or pattern not found",
 			"Check that the file exists on the remote host.")
 	}
 
 	exitCode := exitErr.ExitCode()
 	msg, suggestion, known := rsyncExitDescription(exitCode, hostName)
-	tail := lastLines(stderrOutput, pullErrorTailLines)
 
 	switch {
 	case exitCode == 3:
@@ -294,17 +299,13 @@ func handlePullError(err error, hostName string, stderrOutput string) error {
 	case exitCode == 11:
 		suggestion = "Check disk space and file permissions on the local destination"
 	case exitCode == 23:
-		suggestion = "Some files may not exist or may be unreadable on the remote host"
+		suggestion = "Some files may be missing or unreadable on the remote host, or the local destination may not be writable"
 	case !known && tail != "":
-		suggestion = "See the rsync error above for details"
+		suggestion = "rsync's own error says what went wrong"
 	case !known:
 		suggestion = "Run rsync manually to see the error details"
 	}
 
-	cause := err
-	if tail != "" {
-		cause = fmt.Errorf("%w\n  %s", err, strings.ReplaceAll(tail, "\n", "\n  "))
-	}
 	return errors.WrapWithCode(cause, errors.ErrSync, msg, suggestion)
 }
 
