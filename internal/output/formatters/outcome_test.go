@@ -664,6 +664,10 @@ func TestParseRunOutcome_PTYLineEndings(t *testing.T) {
 			command: "bunx jest",
 			log:     " FAIL  src/a.test.ts\n  ● suite › works\n\n    expect(1).toBe(2)\n\n      at src/a.test.ts:3:5\n\nTests:       1 failed, 1 total\n",
 		},
+		{name: "playwright", command: "npm test", log: string(readFixture(t, "playwright-list.txt"))},
+		{name: "node --test", command: "npm test", log: string(readFixture(t, "nodetest-spec.txt"))},
+		{name: "node --test, tap", command: "npm test", log: string(readFixture(t, "nodetest-tap.txt"))},
+		{name: "bun test", command: "npm test", log: string(readFixture(t, "buntest.txt"))},
 	}
 
 	for _, tt := range tests {
@@ -673,6 +677,36 @@ func TestParseRunOutcome_PTYLineEndings(t *testing.T) {
 
 			got := ParseRunOutcome(tt.command, []byte(strings.ReplaceAll(tt.log, "\n", "\r\n")))
 			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// A run killed at any point before its summary has no counts, and never zeros.
+func TestParseRunOutcome_CutShortBeforeSummary(t *testing.T) {
+	tests := []struct {
+		fixture string
+		command string
+		// summary is the first line of the counts.
+		summary string
+	}{
+		{fixture: "playwright-list.txt", command: "playwright test", summary: "  3 failed\n"},
+		{fixture: "playwright-line-color.txt", command: "playwright test", summary: "\x1b[31m  3 failed\x1b[39m\n"},
+		{fixture: "nodetest-spec.txt", command: "node --test", summary: "ℹ tests 12\n"},
+		{fixture: "nodetest-tap.txt", command: "node --test", summary: "# tests 12\n"},
+		{fixture: "buntest.txt", command: "bun test", summary: " 2 pass\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			beforeSummary, _, found := strings.Cut(string(readFixture(t, tt.fixture)), tt.summary)
+			require.True(t, found, "the fixture has no line %q", tt.summary)
+
+			lines := strings.SplitAfter(beforeSummary, "\n")
+			for end := range lines {
+				o := ParseRunOutcome(tt.command, []byte(strings.Join(lines[:end+1], "")))
+				require.Nil(t, o.Summary, "cut after line %d", end+1)
+				require.False(t, o.NoTests, "cut after line %d", end+1)
+			}
 		})
 	}
 }

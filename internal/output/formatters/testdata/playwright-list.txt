@@ -1,0 +1,127 @@
+
+Running 8 tests using 3 workers
+
+creating
+  ✓  3 [chromium] › tests/cart.spec.ts:3:1 › adds an item (4ms)
+  ✘  2 [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account (6ms)
+  -  5 [chromium] › tests/serial.spec.ts:9:3 › sign-up › confirms the email
+  -  6 [chromium] › tests/serial.spec.ts:10:3 › sign-up › signs in
+  ✘  1 [chromium] › tests/flaky.spec.ts:3:1 › loads eventually (6ms)
+  ✘  4 [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount (3ms)
+creating
+  ✓  8 [chromium] › tests/flaky.spec.ts:3:1 › loads eventually (retry #1) (3ms)
+  ✘  7 [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account (retry #1) (6ms)
+  -  10 [chromium] › tests/serial.spec.ts:9:3 › sign-up › confirms the email (retry #1)
+  -  11 [chromium] › tests/serial.spec.ts:10:3 › sign-up › signs in (retry #1)
+  ✘  9 [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount (retry #1) (4ms)
+  -  12 [chromium] › tests/cart.spec.ts:13:8 › checkout › charges a card
+  ✘  13 [chromium] › tests/serial.spec.ts:12:1 › times out (102ms)
+  ✘  14 [chromium] › tests/serial.spec.ts:12:1 › times out (retry #1) (101ms)
+
+
+  1) [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount ────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 80
+    Received: 90
+
+       8 |   test.describe('totals', () => {
+       9 |     test('applies the discount', () => {
+    > 10 |       expect(90).toBe(80);
+         |                  ^
+      11 |     });
+      12 |   });
+      13 |   skipped('charges a card', () => {});
+        at /home/dev/shop/tests/cart.spec.ts:10:18
+
+    Error Context: test-results/cart-checkout-totals-applies-the-discount-chromium/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 80
+    Received: 90
+
+       8 |   test.describe('totals', () => {
+       9 |     test('applies the discount', () => {
+    > 10 |       expect(90).toBe(80);
+         |                  ^
+      11 |     });
+      12 |   });
+      13 |   skipped('charges a card', () => {});
+        at /home/dev/shop/tests/cart.spec.ts:10:18
+
+    Error Context: test-results/cart-checkout-totals-applies-the-discount-chromium-retry1/error-context.md
+
+  2) [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account ─────────────────────────
+
+    Error: server said no
+      status: 500
+
+       5 |     console.log('creating');
+       6 |     await new Promise(r => setTimeout(r, 5));
+    >  7 |     throw new Error('server said no\n  status: 500');
+         |           ^
+       8 |   });
+       9 |   test('confirms the email', () => {});
+      10 |   test('signs in', () => {});
+        at /home/dev/shop/tests/serial.spec.ts:7:11
+
+    Error Context: test-results/serial-sign-up-creates-the-account-chromium/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: server said no
+      status: 500
+
+       5 |     console.log('creating');
+       6 |     await new Promise(r => setTimeout(r, 5));
+    >  7 |     throw new Error('server said no\n  status: 500');
+         |           ^
+       8 |   });
+       9 |   test('confirms the email', () => {});
+      10 |   test('signs in', () => {});
+        at /home/dev/shop/tests/serial.spec.ts:7:11
+
+    Error Context: test-results/serial-sign-up-creates-the-account-chromium-retry1/error-context.md
+
+  3) [chromium] › tests/serial.spec.ts:12:1 › times out ────────────────────────────────────────────
+
+    Test timeout of 100ms exceeded.
+
+    Error Context: test-results/serial-times-out-chromium/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Test timeout of 100ms exceeded.
+
+    Error Context: test-results/serial-times-out-chromium-retry1/error-context.md
+
+  4) [chromium] › tests/flaky.spec.ts:3:1 › loads eventually ───────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 1
+    Received: 0
+
+      2 |
+      3 | test('loads eventually', ({}, testInfo) => {
+    > 4 |   expect(testInfo.retry).toBe(1);
+        |                          ^
+      5 | });
+      6 |
+        at /home/dev/shop/tests/flaky.spec.ts:4:26
+
+    Error Context: test-results/flaky-loads-eventually-chromium/error-context.md
+
+  3 failed
+    [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount ─────────────────
+    [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account ──────────────────────────
+    [chromium] › tests/serial.spec.ts:12:1 › times out ─────────────────────────────────────────────
+  1 flaky
+    [chromium] › tests/flaky.spec.ts:3:1 › loads eventually ────────────────────────────────────────
+  1 skipped
+  2 did not run
+  1 passed (1.3s)

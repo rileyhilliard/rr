@@ -1,0 +1,57 @@
+bun test v1.4.2 (744846f84)
+
+test/ok.test.ts:
+(pass) works [0.03ms]
+
+test/cart.test.ts:
+(pass) adds an item
+ 5 | });
+ 6 | 
+ 7 | describe('checkout', () => {
+ 8 |   describe('totals', () => {
+ 9 |     test('applies the discount', () => {
+10 |       expect({ total: 90 }).toEqual({ total: 80 });
+                                 ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "total": 80,
++   "total": 90,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/home/dev/shop/test/cart.test.ts:10:29)
+(fail) checkout > totals > applies the discount [0.20ms]
+(skip) checkout > charges a card
+(todo) checkout > refunds
+11 |     });
+12 |   });
+13 |   skipped('charges a card', () => {});
+14 |   planned('refunds');
+15 |   test('throws', () => {
+16 |     throw new Error('server said no\n  status: 500');
+                                                        ^
+error: server said no
+  status: 500
+      at <anonymous> (/home/dev/shop/test/cart.test.ts:16:52)
+(fail) checkout > throws [0.04ms]
+(fail) checkout > times out [50.01ms]
+  ^ this test timed out after 50ms.
+
+test/load.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+error: Cannot find module './missing' from '/home/dev/shop/test/load.test.ts'
+-------------------------------
+
+
+ 2 pass
+ 1 skip
+ 1 todo
+ 4 fail
+ 1 error
+ 3 expect() calls
+Ran 8 tests across 3 files. [60.00ms]

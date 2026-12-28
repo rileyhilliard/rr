@@ -1,0 +1,132 @@
+
+[2mRunning [22m8[2m tests using [22m3[2m workers[22m
+
+[1A[2K[1/8] [chromium] › tests/flaky.spec.ts:3:1 › loads eventually
+[1A[2K[2/8] [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account
+[1A[2K[3/8] [chromium] › tests/cart.spec.ts:3:1 › adds an item
+[1A[2K[2m[chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account[22m
+creating
+
+[1A[2K[4/8] [chromium] › tests/serial.spec.ts:9:3 › sign-up › confirms the email
+[1A[2K[5/8] [chromium] › tests/serial.spec.ts:10:3 › sign-up › signs in
+[1A[2K[6/8] [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount
+[1A[2K[7/8] (retries) [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account[33m (retry #1)[39m
+[1A[2K[8/8] (retries) [chromium] › tests/flaky.spec.ts:3:1 › loads eventually[33m (retry #1)[39m
+[1A[2K[9/8] (retries) [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount[33m (retry #1)[39m
+[1A[2Kcreating
+
+[1A[2K[31m  1) [chromium] › tests/flaky.spec.ts:3:1 › loads eventually [2m───────────────────────────────────────[22m[39m
+
+    Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m
+
+    Expected: [32m1[39m
+    Received: [31m0[39m
+
+     [90m 2 |[39m
+     [90m 3 |[39m test([32m'loads eventually'[39m[33m,[39m ({}[33m,[39m testInfo) [33m=>[39m {
+    [31m[1m>[22m[39m[90m 4 |[39m   expect(testInfo[33m.[39mretry)[33m.[39mtoBe([35m1[39m)[33m;[39m
+     [90m   |[39m                          [31m[1m^[22m[39m
+     [90m 5 |[39m })[33m;[39m
+     [90m 6 |[39m
+    [2m    at /home/dev/shop/tests/flaky.spec.ts:4:26[22m
+
+[2m    Error Context: test-results/flaky-loads-eventually-chromium/error-context.md[22m
+
+
+[1A[2K[31m  2) [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account [2m─────────────────────────[22m[39m
+
+    Error: server said no
+      status: 500
+
+     [90m  5 |[39m     console[33m.[39mlog([32m'creating'[39m)[33m;[39m
+     [90m  6 |[39m     [36mawait[39m [36mnew[39m [33mPromise[39m(r [33m=>[39m setTimeout(r[33m,[39m [35m5[39m))[33m;[39m
+    [31m[1m>[22m[39m[90m  7 |[39m     [36mthrow[39m [36mnew[39m [33mError[39m([32m'server said no\n  status: 500'[39m)[33m;[39m
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m  8 |[39m   })[33m;[39m
+     [90m  9 |[39m   test([32m'confirms the email'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+     [90m 10 |[39m   test([32m'signs in'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+    [2m    at /home/dev/shop/tests/serial.spec.ts:7:11[22m
+
+[2m    Error Context: test-results/serial-sign-up-creates-the-account-chromium/error-context.md[22m
+
+[90m    Retry #1 [2m───────────────────────────────────────────────────────────────────────────────────────[22m[39m
+
+    Error: server said no
+      status: 500
+
+     [90m  5 |[39m     console[33m.[39mlog([32m'creating'[39m)[33m;[39m
+     [90m  6 |[39m     [36mawait[39m [36mnew[39m [33mPromise[39m(r [33m=>[39m setTimeout(r[33m,[39m [35m5[39m))[33m;[39m
+    [31m[1m>[22m[39m[90m  7 |[39m     [36mthrow[39m [36mnew[39m [33mError[39m([32m'server said no\n  status: 500'[39m)[33m;[39m
+     [90m    |[39m           [31m[1m^[22m[39m
+     [90m  8 |[39m   })[33m;[39m
+     [90m  9 |[39m   test([32m'confirms the email'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+     [90m 10 |[39m   test([32m'signs in'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+    [2m    at /home/dev/shop/tests/serial.spec.ts:7:11[22m
+
+[2m    Error Context: test-results/serial-sign-up-creates-the-account-chromium-retry1/error-context.md[22m
+
+
+[1A[2K[10/8] (retries) [chromium] › tests/serial.spec.ts:9:3 › sign-up › confirms the email[33m (retry #1)[39m
+[1A[2K[11/8] (retries) [chromium] › tests/serial.spec.ts:10:3 › sign-up › signs in[33m (retry #1)[39m
+[1A[2K[31m  3) [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount [2m────────────────[22m[39m
+
+    Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m
+
+    Expected: [32m80[39m
+    Received: [31m90[39m
+
+     [90m  8 |[39m   test[33m.[39mdescribe([32m'totals'[39m[33m,[39m () [33m=>[39m {
+     [90m  9 |[39m     test([32m'applies the discount'[39m[33m,[39m () [33m=>[39m {
+    [31m[1m>[22m[39m[90m 10 |[39m       expect([35m90[39m)[33m.[39mtoBe([35m80[39m)[33m;[39m
+     [90m    |[39m                  [31m[1m^[22m[39m
+     [90m 11 |[39m     })[33m;[39m
+     [90m 12 |[39m   })[33m;[39m
+     [90m 13 |[39m   test[33m.[39mskip([32m'charges a card'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+    [2m    at /home/dev/shop/tests/cart.spec.ts:10:18[22m
+
+[2m    Error Context: test-results/cart-checkout-totals-applies-the-discount-chromium/error-context.md[22m
+
+[90m    Retry #1 [2m───────────────────────────────────────────────────────────────────────────────────────[22m[39m
+
+    Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoBe[2m([22m[32mexpected[39m[2m) // Object.is equality[22m
+
+    Expected: [32m80[39m
+    Received: [31m90[39m
+
+     [90m  8 |[39m   test[33m.[39mdescribe([32m'totals'[39m[33m,[39m () [33m=>[39m {
+     [90m  9 |[39m     test([32m'applies the discount'[39m[33m,[39m () [33m=>[39m {
+    [31m[1m>[22m[39m[90m 10 |[39m       expect([35m90[39m)[33m.[39mtoBe([35m80[39m)[33m;[39m
+     [90m    |[39m                  [31m[1m^[22m[39m
+     [90m 11 |[39m     })[33m;[39m
+     [90m 12 |[39m   })[33m;[39m
+     [90m 13 |[39m   test[33m.[39mskip([32m'charges a card'[39m[33m,[39m () [33m=>[39m {})[33m;[39m
+    [2m    at /home/dev/shop/tests/cart.spec.ts:10:18[22m
+
+[2m    Error Context: test-results/cart-checkout-totals-applies-the-discount-chromium-retry1/error-context.md[22m
+
+
+[1A[2K[12/8] [chromium] › tests/cart.spec.ts:13:8 › checkout › charges a card
+[1A[2K[13/8] [chromium] › tests/serial.spec.ts:12:1 › times out
+[1A[2K[14/8] (retries) [chromium] › tests/serial.spec.ts:12:1 › times out[33m (retry #1)[39m
+[1A[2K[31m  4) [chromium] › tests/serial.spec.ts:12:1 › times out [2m────────────────────────────────────────────[22m[39m
+
+    [31mTest timeout of 100ms exceeded.[39m
+
+[2m    Error Context: test-results/serial-times-out-chromium/error-context.md[22m
+
+[90m    Retry #1 [2m───────────────────────────────────────────────────────────────────────────────────────[22m[39m
+
+    [31mTest timeout of 100ms exceeded.[39m
+
+[2m    Error Context: test-results/serial-times-out-chromium-retry1/error-context.md[22m
+
+
+[1A[2K[31m  3 failed[39m
+[31m    [chromium] › tests/cart.spec.ts:9:5 › checkout › totals › applies the discount [2m─────────────────[22m[39m
+[31m    [chromium] › tests/serial.spec.ts:4:3 › sign-up › creates the account [2m──────────────────────────[22m[39m
+[31m    [chromium] › tests/serial.spec.ts:12:1 › times out [2m─────────────────────────────────────────────[22m[39m
+[33m  1 flaky[39m
+[33m    [chromium] › tests/flaky.spec.ts:3:1 › loads eventually [2m────────────────────────────────────────[22m[39m
+[33m  1 skipped[39m
+[33m  2 did not run[39m
+[32m  1 passed[39m[2m (1.3s)[22m

@@ -1,0 +1,72 @@
+bun test v1.4.2 (744846f84)
+
+test/a.test.ts:
+note: starting
+1 | import { test, describe, expect, beforeAll } from 'bun:test';
+2 | import { boom } from './helper';
+3 | test('type error', () => { console.log('note: starting'); (undefined as any).foo(); });
+                                                               ^
+TypeError: undefined is not an object (evaluating '(void 0).foo')
+      at <anonymous> (/home/dev/shop/test/a.test.ts:3:60)
+(fail) type error [0.17ms]
+1 | export function boom() { throw new TypeError('bad input'); }
+                                                            ^
+TypeError: bad input
+      at boom (/home/dev/shop/test/helper.ts:1:57)
+      at <anonymous> (/home/dev/shop/test/a.test.ts:4:24)
+(fail) helper [0.06ms]
+1 | import { test, describe, expect, beforeAll } from 'bun:test';
+2 | import { boom } from './helper';
+3 | test('type error', () => { console.log('note: starting'); (undefined as any).foo(); });
+4 | test('helper', () => { boom(); });
+5 | test('string', () => { throw 'plain'; });
+                                 ^
+error: plain
+      at <anonymous> (/home/dev/shop/test/a.test.ts:5:30)
+(fail) string [0.03ms]
+1 | import { test, describe, expect, beforeAll } from 'bun:test';
+2 | import { boom } from './helper';
+3 | test('type error', () => { console.log('note: starting'); (undefined as any).foo(); });
+4 | test('helper', () => { boom(); });
+5 | test('string', () => { throw 'plain'; });
+6 | test('rejects', async () => { await Promise.reject(new RangeError('too far')); });
+                                                           ^
+RangeError: too far
+      at <anonymous> (/home/dev/shop/test/a.test.ts:6:56)
+(fail) rejects [0.14ms]
+AssertionError: expected 1 assertion, but test ended with 0 assertions
+(fail) done [0.02ms]
+4 | test('helper', () => { boom(); });
+5 | test('string', () => { throw 'plain'; });
+6 | test('rejects', async () => { await Promise.reject(new RangeError('too far')); });
+7 | test('done', () => { expect.assertions(1); });
+8 | describe('db', () => {
+9 |   beforeAll(() => { throw new Error('no database'); });
+                                                     ^
+error: no database
+      at <anonymous> (/home/dev/shop/test/a.test.ts:9:50)
+(fail) db > (unnamed) [0.05ms]
+ 7 | test('done', () => { expect.assertions(1); });
+ 8 | describe('db', () => {
+ 9 |   beforeAll(() => { throw new Error('no database'); });
+10 |   test('reads', () => {});
+11 | });
+12 | test('cause', () => { throw new Error('outer', { cause: new Error('inner') }); });
+                                                                                 ^
+error: outer
+      at <anonymous> (/home/dev/shop/test/a.test.ts:12:77)
+(fail) cause [0.04ms]
+(pass) ok [really]
+
+test/late.test.ts:
+(pass) fine [0.04ms]
+1 | import { test } from 'bun:test';
+2 | test('fine', () => { setTimeout(() => { throw new Error('late'); }, 1); });
+                                                                  ^
+error: late
+      at <anonymous> (/home/dev/shop/test/late.test.ts:2:63)
+(fail) waits [1.19ms]
+
+ 2 pass
+ 8 fail
+Ran 10 tests across 2 files. [13.00ms]
