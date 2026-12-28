@@ -1155,7 +1155,7 @@ stateDiagram-v2
     style Failed fill:#fee2e2,stroke:#ef4444,stroke-width:2px
 ```
 
-A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. A lock the host can't create, write or remove is `ErrLockFailed` (`LOCK_FAILED`), where waiting doesn't help. A lock command that never ran because the connection dropped is `ErrSSH`. In a pool, a host with either of the last two drops out like one that can't be reached: the load-balanced workflow tries the others, and a parallel worker hands its subtask back to the queue. With no host left, the run or its subtasks fail with the lock error.
+A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `rr unlock` can help. A lock the host can't create, write or remove is `ErrLockFailed` (`LOCK_FAILED`), where waiting doesn't help. A lock command that never ran because the connection dropped is `ErrSSH`. In a pool, a host with either of the last two drops out like one that can't be reached: the load-balanced workflow tries the others, and a parallel worker leaves the queue to the others. With no host left, the run or its subtasks fail with the lock error.
 
 **Lock file structure:**
 

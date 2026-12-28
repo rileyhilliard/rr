@@ -47,7 +47,7 @@ type Config struct {
 	// because its host became unavailable, with the reason
 	// (sshutil.IsConnectionLost when the host's connection died after the
 	// worker connected), so the CLI can report it as a structured event.
-	// taskName is empty when a host was never reached and no task was queued.
+	// taskName is empty when the host dropped out with no task queued for it.
 	OnRequeue func(taskName, hostName string, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
