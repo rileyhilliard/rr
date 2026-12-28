@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A remote command that ignored SIGINT kept running after its `timeout`, because closing an SSH session doesn't stop the command. rr now kills it.
+- Ctrl+C on a remote command left its background processes running on the host. rr now stops them once the command has exited. A command that's still cleaning up after Ctrl+C is left to finish, as before.
 - `--tag` picked the alphabetically first host with the tag and ignored the order of the project's `hosts:` list. It now takes the first tagged host in that order, as a run without `--tag` does.
 
 ### Changed
