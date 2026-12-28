@@ -67,11 +67,11 @@ func joinQueue(conn *host.Connection, cfg config.LockConfig, run QueuedRun, afte
 	// sort by one clock. Two that arrive in the same second go in any order.
 	// An after that's further ahead than ticketTTL is from before the clock
 	// was set back; following it would put every new run ahead of this one.
-	cmd := fmt.Sprintf(`q=%q; e=$(date +%%s); a=%d
+	cmd := "content=" + util.ShellQuote(t.content) + "\n" + fmt.Sprintf(`q=%q; e=$(date +%%s); a=%d
 if [ "$a" -ge "$e" ] && [ "$a" -le $((e + %d)) ]; then e=$((a + 1)); fi
 n="$e-%s"
-mkdir -p "$q" && { printf '%%s\n' %s > "$q/$n" || { rm -f "$q/$n"; false; }; } && printf '%%s\n' "$n"`,
-		t.dir, after, int(ticketTTL.Seconds()), ticketNameTail(run), util.ShellQuote(t.content))
+mkdir -p "$q" && { printf '%%s\n' "$content" > "$q/$n" || { rm -f "$q/$n"; false; }; } && printf '%%s\n' "$n"`,
+		t.dir, after, int(ticketTTL.Seconds()), ticketNameTail(run))
 	stdout, stderr, exitCode, err := conn.Client.Exec(cmd)
 	if err != nil || exitCode != 0 {
 		debugf("couldn't join the queue on %s, waiting without a place in it: exitCode=%d, stderr=%q, err=%v",
@@ -220,8 +220,8 @@ func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]t
 	if own != nil && own.name != "" {
 		// Our ticket can be gone if another run expired it (this machine
 		// slept). It comes back in its old place, with its content.
-		cmd += fmt.Sprintf("own=%q\n"+`if [ -s "$q/$own" ]; then touch "$q/$own"; else mkdir -p "$q" && printf '%%s\n' %s > "$q/$own"; fi`+"\n",
-			own.name, util.ShellQuote(own.content))
+		cmd += "content=" + util.ShellQuote(own.content) + "\n" + fmt.Sprintf("own=%q\n", own.name) +
+			`if [ -s "$q/$own" ]; then touch "$q/$own"; else mkdir -p "$q" && printf '%s\n' "$content" > "$q/$own"; fi` + "\n"
 	}
 	cmd += eachTicket(`printf '%s\n' "$n"`, `rm -f "$q/$n"`)
 	stdout, _, _, err := conn.Client.Exec(cmd)
