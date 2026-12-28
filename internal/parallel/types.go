@@ -44,7 +44,8 @@ type Config struct {
 	// package importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
 
-	// ProbeTimeout bounds each connection attempt to a host (0 = default).
+	// ProbeTimeout bounds each connection attempt to a host (0 = the
+	// configured probe_timeout).
 	ProbeTimeout time.Duration
 
 	// CheckTask, if set, reports whether a connected host can run a task (its
@@ -61,7 +62,7 @@ type Config struct {
 	// because its host became unavailable, with the reason
 	// (sshutil.IsConnectionLost when the host's connection died after the
 	// worker connected), so the CLI can report it as a structured event.
-	// taskName is empty when a host was never reached and no task was queued.
+	// taskName is empty when the host dropped out with no task queued for it.
 	OnRequeue func(taskName, hostName string, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or

@@ -34,9 +34,10 @@ var resumeWaitLimit = time.Hour
 // is ignored: ctx decides when to stop. Don't call l's other methods while
 // Yield runs; to stop it, cancel ctx.
 //
-// It returns an ErrInterrupted error when ctx is done first, and an ErrLock
-// error when the host doesn't come back within an hour, a lock command fails,
-// or l was already released. After an error l is released and Release does
+// It returns an ErrInterrupted error when ctx is done first, an ErrLock error
+// when the host doesn't come back within an hour, an ErrLockFailed error when
+// the host refuses the lock or l was already released, and an ErrSSH error
+// when a lock command can't run. After an error l is released and Release does
 // nothing, unless giving the lock up is what failed: Release then tries again.
 func (l *Lock) Yield(ctx context.Context, cfg config.LockConfig, opts ...AcquireOption) (yielded bool, err error) {
 	if l == nil || !host.HasClient(l.conn) || l.Info == nil {
@@ -44,7 +45,7 @@ func (l *Lock) Yield(ctx context.Context, cfg config.LockConfig, opts ...Acquire
 	}
 	info, state := l.infoForResume()
 	if state == lockReleased {
-		return false, errors.New(errors.ErrLock,
+		return false, errors.New(errors.ErrLockFailed,
 			"Can't yield the lock on "+l.conn.Name+": this run already released it",
 			"This is unexpected - please report this bug!")
 	}

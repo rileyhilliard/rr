@@ -1,6 +1,7 @@
 package cli
 
 import (
+	stderrors "errors"
 	"fmt"
 	"time"
 
@@ -10,12 +11,16 @@ import (
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/setup"
 	"github.com/rileyhilliard/rr/internal/ui"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // SetupOptions holds options for the setup command.
 type SetupOptions struct {
 	Host           string // Host to set up
 	NonInteractive bool   // Skip prompts
+
+	// Probe tests the connection. Defaults to host.Probe.
+	Probe func(sshAlias string, timeout time.Duration) (time.Duration, error)
 }
 
 // Setup configures SSH keys and tests connection to a host.
@@ -103,9 +108,20 @@ func Setup(opts SetupOptions) error {
 	spinner := ui.NewSpinner("Testing SSH connection")
 	spinner.Start()
 
-	latency, err := host.Probe(opts.Host, 10*time.Second)
+	probe := opts.Probe
+	if probe == nil {
+		probe = host.Probe
+	}
+	latency, err := probe(opts.Host, 10*time.Second)
 	if err != nil {
 		spinner.Fail()
+
+		// The host may accept the key already: what's missing is an answer to
+		// the agent's prompt, so copying the key wouldn't help.
+		var dialErr *errors.Error
+		if stderrors.Is(err, sshutil.ErrAuthUnfinished) && stderrors.As(err, &dialErr) {
+			return dialErr
+		}
 
 		// Check if it's an auth failure
 		probeErr, ok := err.(*host.ProbeError)

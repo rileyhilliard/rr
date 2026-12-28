@@ -419,7 +419,7 @@ func TestTryAcquire_FailsWhenItCannotGiveTheLockBack(t *testing.T) {
 	}
 
 	held, err := TryAcquire(conn, cfg, "rr test")
-	require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+	require.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
 	require.NotErrorIs(t, err, ErrLocked)
 	assert.Nil(t, held)
 	assert.Contains(t, err.Error(), "rm: disk is on fire")
@@ -448,9 +448,9 @@ func TestLockInfo_Dir(t *testing.T) {
 	assert.NotContains(t, string(data), `"dir"`, "left out when unknown")
 }
 
-// scriptedClient runs commands on this machine like a local host's client,
+// queueScriptClient runs commands on this machine like a local host's client,
 // in the shell a test picks, and lets the test act around each one.
-type scriptedClient struct {
+type queueScriptClient struct {
 	*host.LocalClient
 	shell  string
 	before func(cmd string)
@@ -459,7 +459,7 @@ type scriptedClient struct {
 	lost   bool                  // the connection is gone, so nothing runs
 }
 
-func (c *scriptedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+func (c *queueScriptClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
 	if c.before != nil {
 		c.before(cmd)
 	}
@@ -484,9 +484,9 @@ func (c *scriptedClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, 
 }
 
 // scriptedConn is connIn with a client the test controls.
-func scriptedConn(dir string) (*host.Connection, *scriptedClient) {
+func scriptedConn(dir string) (*host.Connection, *queueScriptClient) {
 	conn := connIn(dir)
-	client := &scriptedClient{LocalClient: host.NewLocalClient(), shell: "/bin/sh"}
+	client := &queueScriptClient{LocalClient: host.NewLocalClient(), shell: "/bin/sh"}
 	conn.Client = client
 	return conn, client
 }
@@ -507,7 +507,7 @@ func TestQueue_WorksInEveryShell(t *testing.T) {
 			repo, repoClient := scriptedConn(repoDir)
 			other, otherClient := scriptedConn(otherDir)
 			var complaints []string
-			for _, client := range []*scriptedClient{repoClient, otherClient} {
+			for _, client := range []*queueScriptClient{repoClient, otherClient} {
 				client.shell = shell
 			}
 			writeTicket(t, cfg, "1000000000-1-aaaaaaaa", "")

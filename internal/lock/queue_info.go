@@ -34,7 +34,7 @@ const maxTicketBytes = 64 * 1024
 // the pid and time in its name.
 //
 // It returns an ErrSSH error when the command can't run on the host, and an
-// ErrLock error when conn has no client or the queue dir can't be read. A
+// ErrLockFailed error when conn has no client or the queue dir can't be read. A
 // host nobody has waited on has no queue dir, which is an empty queue.
 func ListQueue(conn *host.Connection, cfg config.LockConfig) ([]QueuedRun, error) {
 	if err := host.ValidateConnectionForLock(conn); err != nil {
@@ -53,7 +53,7 @@ ls "$q/" >/dev/null || exit 1
 			"Check your SSH connection.")
 	}
 	if exitCode != 0 {
-		return nil, errors.New(errors.ErrLock,
+		return nil, errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't read the queue on %s: %s", conn.Name, strings.TrimSpace(string(stderr))),
 			fmt.Sprintf("Check that %s on that host is a directory you can read.", queueDir(cfg)))
 	}

@@ -54,7 +54,7 @@ func TestListQueue_Unreadable(t *testing.T) {
 		require.NoError(t, os.WriteFile(queueDir(cfg), nil, 0o644))
 
 		_, err := ListQueue(conn, cfg)
-		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
 		assert.Contains(t, err.Error(), queueDir(cfg))
 	})
 
@@ -70,6 +70,6 @@ func TestListQueue_Unreadable(t *testing.T) {
 	t.Run("no connection", func(t *testing.T) {
 		cfg, _ := freeLocalLock(t, time.Second)
 		_, err := ListQueue(nil, cfg)
-		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
 	})
 }

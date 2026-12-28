@@ -143,6 +143,7 @@ DEPENDENCIES
 1. **Host is offline** - Wake or start the machine
 2. **Network issue** - Check your connection (VPN, firewall, etc.)
 3. **Wrong hostname/IP** - Verify the address in your config
+4. **The machine is frozen, or the port isn't an SSH server** - "Timed out waiting for '...' at ... to answer over SSH" means it accepted the connection but never replied
 
 **Increase probe timeout** if hosts are slow to respond (in `~/.rr/config.yaml`):
 
@@ -156,6 +157,10 @@ Or per-command:
 ```bash
 rr run --probe-timeout 10s "make test"
 ```
+
+### "Authentication with '...' didn't finish"
+
+The host answered, but signing in took longer than 2 minutes. Your SSH agent is probably waiting for you: look for an approval prompt (1Password, for example) or a security key to touch, then run the command again. If there's no prompt, `ssh -v user@host` shows where it stops.
 
 ### "handshake failed" but ssh command works
 
@@ -391,6 +396,16 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 1. **Another `rr` run is using the host** - Wait for it, or add more hosts so rr can pick a free one
 2. **A holder hung without exiting** - Its heartbeat keeps the lock fresh; release it by hand
 3. **A killed rr's job is still running on a local host** - If rr was SIGKILLed during a run on a `local: true` host, the job it started keeps running, and its lock stays held until the job exits, even though rr's pid is dead and the heartbeat stopped. The group is `job_pgid` in `<lock.dir>/rr.lock/info.json`: list it with `pgrep -l -g <job_pgid>` and stop it with `kill -- -<job_pgid>`, or wait for it
+
+### "Couldn't create the lock directory"
+
+**Symptom:** The command fails at once with `LOCK_FAILED` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When the directory can be made but not written to, as on a full disk, the message starts with `Couldn't write the lock info file`.
+
+No other run holds the lock, so waiting or `rr unlock` won't help. The host refused to create or write it, and the message ends with its own reason. Make `lock.dir` writable for the user rr connects as, free some disk space, or set `lock.dir` to another directory. Everyone who shares the host needs the same `lock.dir`, or their runs won't see each other's locks.
+
+With several hosts, rr skips a host like this with a `connect` `warn` event and uses the others, in parallel tasks too. It fails with this error only when no other host is left, and doesn't fall back to running locally.
+
+`rr unlock` also fails with `LOCK_FAILED` when it can't remove a lock that is there. Remove `<lock.dir>/rr.lock` on the host as a user who may. A host it can't reach is `SSH_CONNECTION_FAILED`.
 
 ### "Stopped waiting for the lock on X"
 

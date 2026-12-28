@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -207,12 +206,12 @@ func singleRunInstead(opts ParallelTaskOptions) (int, error) {
 }
 
 // noHostReached reports whether every subtask failed because no host could be
-// connected to, so nothing ran anywhere. A host that answered but was busy or
-// missing a tool counts as reached.
+// connected to, so nothing ran anywhere. A host that answered but was busy, refused
+// the lock or missed a tool counts as reached.
 func noHostReached(result *parallel.Result) bool {
 	for i := range result.TaskResults {
 		tr := &result.TaskResults[i]
-		if tr.Host != parallel.NoHost || errors.IsCode(tr.Error, errors.ErrLock) ||
+		if tr.Host != parallel.NoHost || errors.IsCode(tr.Error, errors.ErrLock) || errors.IsCode(tr.Error, errors.ErrLockFailed) ||
 			errors.IsCode(tr.Error, errors.ErrDependency) || errors.IsCode(tr.Error, errors.ErrInterrupted) {
 			return false
 		}
@@ -256,12 +255,4 @@ func shardedHelp(name string, task *config.TaskConfig) string {
 func plainRun(run string) string {
 	cmd, _ := config.ExpandArgs(run, nil)
 	return cmd
-}
-
-// probeTimeoutOr returns the timeout for connecting to a host in a fan-out.
-func probeTimeoutOr(flag time.Duration, resolved *config.ResolvedConfig) time.Duration {
-	if flag > 0 {
-		return flag
-	}
-	return resolved.Global.Defaults.ProbeTimeout
 }

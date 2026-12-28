@@ -112,6 +112,9 @@ an error envelope instead:
 
 - `LOCK_HELD`: the message names the holder, and `rr ps` shows every host. If
   the holder is gone, `rr unlock <host>`.
+- `LOCK_FAILED`: the host couldn't create or write the lock. No other run holds
+  it, so don't wait or unlock. Fix permissions or disk space on the host,
+  or set `lock.dir`.
 - `INTERRUPTED` (exit 130): rr was stopped while waiting for a lock; nothing ran.
 - Wrong directory: check the host's `dir` in `~/.rr/config.yaml`. A local host
   has no `dir`: it runs in the project directory, and the sync phase reports

@@ -16,10 +16,12 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -550,33 +552,68 @@ hosts:
 
 // A hung server accepts connections and says nothing. The host next to it is
 // still reported.
-func TestPs_GivesUpOnAHungHost(t *testing.T) {
+func TestPs_GivesUpOnASilentServer(t *testing.T) {
 	psProject(t, "hosts: [dev]")
 	listener, err := net.Listen("tcp", "127.0.0.1:0") // the OS accepts; nobody answers
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
+
+	answers := askWithin(t, 20*time.Second, map[string]config.Host{
+		"hung": {SSH: []string{listener.Addr().String()}, Dir: "~/rr/app"},
+		"dev":  {Local: true},
+	}, t.TempDir())
+
+	assert.Equal(t, "unreachable", answers["hung"].Status)
+	assert.Contains(t, answers["hung"].Error, "within 100ms")
+	assert.Equal(t, "free", answers["dev"].Status)
+}
+
+// A host can also freeze after it let rr in. Reading a pipe nobody writes to
+// does the same to the lock's info file.
+func TestPs_GivesUpOnAHostThatFreezes(t *testing.T) {
+	psProject(t, "hosts: [dev]")
 	defer func(d time.Duration) { psReadTimeout = d }(psReadTimeout)
 	psReadTimeout = 900 * time.Millisecond
-
-	asked := make(chan []PsHost, 1)
 	lockBase := t.TempDir()
-	go func() {
-		asked <- askHosts([]string{"hung", "dev"}, map[string]config.Host{
-			"hung": {SSH: []string{listener.Addr().String()}, Dir: "~/rr/app"},
-			"dev":  {Local: true},
-		}, config.LockConfig{Dir: lockBase}, 100*time.Millisecond)
-	}()
-	var answers []PsHost
-	select {
-	case answers = <-asked:
-	case <-time.After(20 * time.Second):
-		t.Fatal("still waiting for the hung host")
+	info := filepath.Join(lockBase, "rr.lock", "info.json")
+	require.NoError(t, os.Mkdir(filepath.Dir(info), 0o755))
+	if out, err := exec.Command("mkfifo", info).CombinedOutput(); err != nil {
+		t.Skipf("no mkfifo here: %s", out)
 	}
+	// Opening it for reading and writing ends the read that's still waiting.
+	t.Cleanup(func() {
+		if pipe, err := os.OpenFile(info, os.O_RDWR, 0); err == nil {
+			_, _ = pipe.WriteString("{}\n")
+			time.Sleep(50 * time.Millisecond)
+			_ = pipe.Close()
+		}
+	})
 
-	require.Len(t, answers, 2)
-	assert.Equal(t, "unreachable", answers[0].Status)
-	assert.Contains(t, answers[0].Error, "'hung' didn't answer within 1s")
-	assert.Equal(t, "free", answers[1].Status)
+	answers := askWithin(t, 20*time.Second, map[string]config.Host{"dev": {Local: true}}, lockBase)
+
+	assert.Equal(t, "unreachable", answers["dev"].Status)
+	assert.Contains(t, answers["dev"].Error, "'dev' didn't answer within 1s")
+}
+
+// askWithin asks every host with a probe timeout of 100ms, and fails the test
+// when that takes longer than limit.
+func askWithin(t *testing.T, limit time.Duration, hosts map[string]config.Host, lockBase string) map[string]PsHost {
+	t.Helper()
+	asked := make(chan []PsHost, 1)
+	go func() {
+		asked <- askHosts(slices.Sorted(maps.Keys(hosts)), hosts, config.LockConfig{Dir: lockBase}, 100*time.Millisecond)
+	}()
+	select {
+	case answers := <-asked:
+		byName := make(map[string]PsHost, len(answers))
+		for _, a := range answers {
+			byName[a.Name] = a
+		}
+		return byName
+	case <-time.After(limit):
+		t.Fatal("still waiting for the hung host")
+		return nil
+	}
 }
 
 // droppedClient is a connection that died right after it was made.

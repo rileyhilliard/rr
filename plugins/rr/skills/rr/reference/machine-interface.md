@@ -37,7 +37,7 @@ When the host's lock is held, rr emits one `waiting` event before it waits, nami
 
 That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiting runs queue, and the one that has waited longest goes next. `rr ps` shows the queue.
 
-A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout`. Events from different hosts can interleave, but each is one whole line. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has run, an interrupt gives the usual result event and exit 1, with the subtasks that never started listed in `failures` as `INTERRUPTED`.
+A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout`. Events from different hosts can interleave, but each is one whole line. A host that no subtask may run on is never connected to or locked. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has started, or has failed because its host was unreachable or its lock wait timed out, an interrupt gives the usual result event and exit 1, with the subtasks that never started listed in `failures` as `INTERRUPTED`.
 
 A holder whose lock info can't be read has only `host`, with no `same_machine`: rr doesn't know where it runs.
 
@@ -147,6 +147,7 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
 | `SSH_CONNECTION_FAILED` | SSH connection error | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
 | `LOCK_HELD` | Another run held the host until the wait timed out | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone |
+| `LOCK_FAILED` | The host can't create or write the lock (`lock.dir` isn't writable, or the disk is full), and no other run holds it. From `rr unlock`: the lock is there but can't be removed | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir`. From `rr unlock`: fix permissions on the lock directory |
 | `COMMAND_FAILED` | Remote command failed | Check command output |
 | `DEPENDENCY_MISSING` | A required tool is missing: local or remote `rsync`, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
 | `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several; nothing ran. rr exits 130 | Don't retry on your own; the user stopped it |
@@ -216,6 +217,10 @@ rr init --non-interactive --host dev-box
      -> Message names the holder; wait if it's a live run
      -> Run: rr unlock <host>  (or rr unlock --all)
      -> Retry original command
+
+   LOCK_FAILED (from any command but rr unlock):
+     -> No other run holds the lock; don't wait or run rr unlock
+     -> Fix permissions or disk space on the host (message has its own error), or set lock.dir
 
    INTERRUPTED:
      -> The user stopped rr while it waited for a lock; don't retry

@@ -93,7 +93,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	}
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
 	if sharded {
-		parallelCfg.ProbeTimeout = probeTimeoutOr(opts.ProbeTimeout, resolved)
+		parallelCfg.ProbeTimeout = opts.ProbeTimeout
 	}
 	parallelCfg.CheckTask = checkTaskTools(resolved)
 

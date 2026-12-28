@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,6 +167,8 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		result *Result
 		err    error
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	done := make(chan outcome, 1)
 	go func() {
 		result, err := orch.Run(ctx)
@@ -176,6 +179,12 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		require.NoError(f.t, o.err)
 		return o.result
 	case <-time.After(20 * time.Second):
+		// Stop the run's commands before the test's directories go away.
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+		}
 		f.t.Fatal("the run didn't end")
 		return nil
 	}
@@ -227,12 +236,13 @@ func TestLockedHost_OtherHostsFinishWithoutIt(t *testing.T) {
 func TestLockedHost_JoinsWhenItsLockFrees(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	held := f.hold("a")
-	f.when(f.waiting("a"), func() { _ = held.Release() })
 
 	// The subtask b takes first ends only once a has run the other one, so
-	// the run can't end unless a joins.
-	marker := filepath.Join(t.TempDir(), "ran-on-a")
-	either := `case "$PWD" in ` + f.hosts["a"].Dir + `) touch '` + marker + `';; *) while [ ! -e '` + marker + `' ]; do sleep 0.02; done;; esac`
+	// the run can't end unless a joins. a's lock frees only once b has one,
+	// so a can't run both.
+	onA, onB := filepath.Join(t.TempDir(), "ran-on-a"), filepath.Join(t.TempDir(), "started-on-b")
+	f.when(func() bool { _, err := os.Stat(onB); return err == nil && f.waiting("a")() }, func() { _ = held.Release() })
+	either := `case "$PWD" in ` + f.hosts["a"].Dir + `) touch '` + onA + `';; *) touch '` + onB + `'; while [ ! -e '` + onA + `' ]; do sleep 0.02; done;; esac`
 	result := f.run(context.Background(), Config{}, []string{"a", "b"},
 		TaskInfo{Name: "one", Command: either}, TaskInfo{Name: "two", Command: either})
 
@@ -299,15 +309,40 @@ func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {
 // A host still waiting for its lock doesn't keep the run open for a subtask
 // it may not run.
 func TestLockedHost_StopsWaitingWhenOnlyOtherHostsTasksRemain(t *testing.T) {
-	f := newLockFleet(t, time.Hour, "a", "b")
+	f := newLockFleet(t, time.Hour, "a", "b", "c")
 	f.hold("a")
 	f.down["b"] = true
 
-	result := f.run(context.Background(), Config{}, []string{"a", "b"},
+	result := f.run(context.Background(), Config{}, []string{"a", "b", "c"},
+		TaskInfo{Name: "any", Command: "true", AllowedHosts: []string{"a", "c"}},
 		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"b"}},
 		TaskInfo{Name: "pinned-too", Command: "true", AllowedHosts: []string{"b"}})
 
-	assert.Equal(t, []string{"pinned-too@none!", "pinned@none!"}, ranOn(result))
+	assert.Equal(t, []string{"any@c", "pinned-too@none!", "pinned@none!"}, ranOn(result))
+}
+
+// Taking a lock blocks other runs on that host, so a host no subtask may run
+// on is left alone, and doesn't use up a max_parallel slot.
+func TestHostNoSubtaskMayRunOn_IsNeverLocked(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a", "b", "c")
+	var dialed atomic.Bool
+	f.dialing["a"] = func() { dialed.Store(true) }
+
+	result := f.run(context.Background(), Config{MaxParallel: 1}, []string{"a", "b", "c"},
+		TaskInfo{Name: "one", Command: "true", AllowedHosts: []string{"b"}},
+		TaskInfo{Name: "two", Command: "true", AllowedHosts: []string{"b", "c"}})
+
+	assert.Equal(t, []string{"one@b", "two@b"}, ranOn(result))
+	assert.False(t, dialed.Load(), "rr connected to a host it had no use for")
+}
+
+func TestPinToUnknownHost_FailsTheSubtask(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	result := f.run(context.Background(), Config{}, []string{"a"},
+		TaskInfo{Name: "lost", Command: "true", AllowedHosts: []string{"elsewhere"}})
+
+	assert.Equal(t, []string{"lost@none!"}, ranOn(result))
+	assert.ErrorContains(t, result.TaskResults[0].Error, "no available host allowed for this task")
 }
 
 func TestLockedHost_FailFastEndsTheWait(t *testing.T) {
@@ -388,8 +423,13 @@ func TestUnreachableHost_ReportedWithoutHoldingSubtasks(t *testing.T) {
 	})
 
 	t.Run("doesn't name a subtask pinned elsewhere", func(t *testing.T) {
-		f := newLockFleet(t, time.Hour, "a", "b")
+		f := newLockFleet(t, time.Hour, "a", "b", "c")
 		f.down["a"] = true
+		f.dialing["a"] = func() { // a's dial fails once c has run the subtask a could have
+			for !f.ended(1) {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
 		f.hold("b")
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -399,7 +439,8 @@ func TestUnreachableHost_ReportedWithoutHoldingSubtasks(t *testing.T) {
 			_, reported := f.requeues["a"]
 			return reported
 		}, cancel)
-		f.run(ctx, Config{}, []string{"a", "b"},
+		f.run(ctx, Config{}, []string{"a", "b", "c"},
+			TaskInfo{Name: "any", Command: "true", AllowedHosts: []string{"a", "c"}},
 			TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"b"}}, TaskInfo{Name: "pinned-too", Command: "true", AllowedHosts: []string{"b"}})
 		assert.Equal(t, map[string]string{"a": ""}, f.requeues)
 	})

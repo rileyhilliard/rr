@@ -197,6 +197,15 @@ func (w *hostWorker) ensureConnection(_ context.Context) error {
 	return nil
 }
 
+// connectTimeout is how long each connection attempt to a host may take: the
+// run's own limit, else the configured probe_timeout, else 0 for the default.
+func connectTimeout(cfg Config, resolved *config.ResolvedConfig) time.Duration {
+	if cfg.ProbeTimeout > 0 || resolved == nil || resolved.Global == nil {
+		return cfg.ProbeTimeout
+	}
+	return resolved.Global.Defaults.ProbeTimeout
+}
+
 // connectWithin returns the function that opens a host's connection, giving
 // each SSH alias timeout to answer, or the default when it's 0.
 func connectWithin(timeout time.Duration) func(string, config.Host) (*host.Connection, error) {

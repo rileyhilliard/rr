@@ -142,7 +142,7 @@ func TestRelease_FailsWhenTheHolderCannotBeRead(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, mock.Close())
 	for range 2 {
-		require.True(t, rrerrors.IsCode(held.Release(), rrerrors.ErrLock))
+		require.True(t, rrerrors.IsCode(held.Release(), rrerrors.ErrSSH))
 	}
 }
 

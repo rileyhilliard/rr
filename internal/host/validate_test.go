@@ -115,7 +115,7 @@ func TestValidateConnectionForLock(t *testing.T) {
 			err := ValidateConnectionForLock(tt.conn)
 			if tt.wantErr {
 				require.Error(t, err)
-				assert.True(t, errors.IsCode(err, errors.ErrLock))
+				assert.True(t, errors.IsCode(err, errors.ErrLockFailed))
 			} else {
 				assert.NoError(t, err)
 			}
