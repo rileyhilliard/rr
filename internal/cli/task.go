@@ -42,6 +42,7 @@ type TaskInfo struct {
 	Steps       []string `json:"steps,omitempty"`
 	Subtasks    []string `json:"subtasks,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
+	Shards      int      `json:"shards,omitempty"` // runs with no args split this many ways
 }
 
 // TaskOptions holds options for task execution.
@@ -313,7 +314,7 @@ func effectiveTaskCommand(task *config.TaskConfig, args []string) (string, error
 	if task.Run == "" {
 		return "", nil
 	}
-	return exec.ApplyTaskArgs(task.Run, args)
+	return exec.ApplyTaskArgs(task.SingleRun(), args)
 }
 
 // runTaskWithDeps executes a task and its dependencies using the dependency executor.
@@ -687,6 +688,7 @@ func outputTasksJSON(cfg *config.Config) error {
 			Name:        name,
 			Description: task.Description,
 			Hosts:       task.Hosts,
+			Shards:      task.Shards,
 		}
 
 		if config.IsParallelTask(&task) {
@@ -764,6 +766,10 @@ func outputTasksText(cfg *config.Config) error {
 			fmt.Printf("    %s\n", mutedStyle.Render(fmt.Sprintf("(%d steps)", len(task.Steps))))
 		}
 
+		if config.IsShardedTask(&task) {
+			fmt.Printf("    %s\n", mutedStyle.Render(fmt.Sprintf("shards: %d over the hosts, or one run with args", task.Shards)))
+		}
+
 		// Host restrictions if any
 		if len(task.Hosts) > 0 {
 			fmt.Printf("    %s\n", mutedStyle.Render("hosts: "+util.JoinOrNone(task.Hosts)))
@@ -833,6 +839,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 	var repeatFlag int
 	var tailFlag int
 	var ttyFlag bool
+	var fanOut fanOutFlags
 
 	cmd := &cobra.Command{
 		Use:   name + " [args...]",
@@ -846,6 +853,19 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 				req.skipDeps = skipDepsFlag
 				if err := checkTTYRequest(req); err != nil {
 					return err
+				}
+			}
+			if config.IsShardedTask(&task) {
+				run := shardedRun{
+					name: name, task: &task, args: args, host: hostFlag, tag: tagFlag,
+					probeTimeout: probeTimeoutFlag, local: localFlag, repeat: repeatFlag, flags: fanOut,
+				}
+				shards, err := run.fanOutShards(cmd.Flags().Changed)
+				if err != nil {
+					return err
+				}
+				if shards > 0 {
+					return exitCodeError(run.fanOut(shards))
 				}
 			}
 			return runTaskCommand(name, args, hostFlag, tagFlag, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag)
@@ -872,6 +892,10 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 	if config.HasDependencies(&task) {
 		cmd.Flags().BoolVar(&skipDepsFlag, "skip-deps", false, "skip dependencies, run only this task")
 		cmd.Flags().StringVar(&fromFlag, "from", "", "start from this task in the dependency chain")
+	}
+
+	if config.IsShardedTask(&task) {
+		fanOut.register(cmd, task.Shards)
 	}
 
 	cmd.SetFlagErrorFunc(taskFlagErrorFunc(name))
@@ -978,15 +1002,17 @@ func parallelNoArgsFlagErrorFunc(name string) func(*cobra.Command, error) error 
 
 // runParallelTaskCommand is the implementation for parallel task commands.
 func runParallelTaskCommand(_ string, opts ParallelTaskOptions) error {
-	exitCode, err := RunParallelTask(opts)
+	return exitCodeError(RunParallelTask(opts))
+}
+
+// exitCodeError turns a run's exit code and error into a command's error.
+func exitCodeError(exitCode int, err error) error {
 	if err != nil {
 		return err
 	}
-
 	if exitCode != 0 {
 		return errors.NewExitError(exitCode)
 	}
-
 	return nil
 }
 
@@ -1011,7 +1037,9 @@ func buildTaskLongDescription(name string, task config.TaskConfig) string {
 		desc += "\n"
 	}
 
-	if task.Run != "" {
+	if config.IsShardedTask(&task) {
+		desc += shardedHelp(name, &task)
+	} else if task.Run != "" {
 		desc += fmt.Sprintf("Command: %s\n", task.Run)
 		desc += "\nExtra arguments are appended to the command.\n"
 		desc += fmt.Sprintf("Example: rr %s -- -v  =>  %s -v\n", name, task.Run)
@@ -1141,7 +1169,7 @@ func runTaskRepeated(taskName string, repeatCount int, hostFlag, tagFlag string,
 
 	// Build the command from task config. --repeat takes no args, so {args}
 	// placeholders expand as for a plain run with none ({args:-x} gives x).
-	cmd, _ := config.ExpandArgs(task.Run, nil)
+	cmd, _ := config.ExpandArgs(task.SingleRun(), nil)
 	if cmd == "" && len(task.Steps) > 0 {
 		// For multi-step tasks, build a command that runs all steps
 		cmd = buildStepsCommand(task.Steps)

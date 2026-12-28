@@ -776,7 +776,7 @@ func TestOrchestrator_UnavailableHostTracking(t *testing.T) {
 
 			// Mark hosts as unavailable
 			for _, host := range tt.markUnavailable {
-				orch.markHostUnavailable(host)
+				orch.markHostUnavailable(host, nil)
 			}
 
 			// Check individual host
@@ -892,7 +892,7 @@ func TestOrchestrator_UnavailableHostConcurrency(t *testing.T) {
 		// Goroutine to mark host unavailable
 		go func(h string) {
 			defer wg.Done()
-			orch.markHostUnavailable(h)
+			orch.markHostUnavailable(h, nil)
 		}(hostName)
 
 		// Goroutine to check host availability

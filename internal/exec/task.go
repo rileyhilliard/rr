@@ -81,7 +81,7 @@ func ExecuteTask(ctx context.Context, conn *host.Connection, task *config.TaskCo
 
 	// Single-command task
 	if task.Run != "" {
-		cmd, err := ApplyTaskArgs(task.Run, args)
+		cmd, err := ApplyTaskArgs(task.SingleRun(), args)
 		if err != nil {
 			return nil, err
 		}

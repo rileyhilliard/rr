@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
@@ -42,6 +43,13 @@ type Config struct {
 	// parallel syncs get the same notices as single runs without this
 	// package importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
+
+	// ProbeTimeout bounds each connection attempt to a host (0 = default).
+	ProbeTimeout time.Duration
+
+	// CheckHost, if set, is called once per host right after connecting. An
+	// error takes the host out of the run, and its tasks go to other hosts.
+	CheckHost func(conn *host.Connection) error
 
 	// OnRequeue, if set, is called when a task goes back to the queue
 	// because its host became unavailable, with the reason
@@ -106,6 +114,9 @@ type TaskResult struct {
 func (r *TaskResult) ID() string {
 	return taskID(r.TaskName, r.TaskIndex)
 }
+
+// NoHost is TaskResult.Host for a task that never got a host to run on.
+const NoHost = "none"
 
 // Success returns true if the task passed (exit code 0).
 func (r *TaskResult) Success() bool {

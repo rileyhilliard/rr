@@ -273,7 +273,7 @@ type TaskConfig struct {
 	FailFast bool `yaml:"fail_fast" mapstructure:"fail_fast"`
 
 	// MaxParallel limits concurrent task execution. 0 means unlimited.
-	// Only applies when Parallel is set.
+	// Only applies when Parallel or Shards is set.
 	MaxParallel int `yaml:"max_parallel" mapstructure:"max_parallel"`
 
 	// Timeout is the maximum duration for this task (e.g., "10m", "1h"),
@@ -296,6 +296,11 @@ type TaskConfig struct {
 	// Simple: pull: [coverage.xml, htmlcov/]
 	// With destinations: pull: [{src: dist/*.whl, dest: ./artifacts/}]
 	Pull []PullItem `yaml:"pull,omitempty" mapstructure:"pull"`
+
+	// Shards splits a run of the whole task into this many commands and
+	// spreads them over the hosts (see ShardRun). A run with args is one
+	// command on one host. FailFast and MaxParallel apply to the shards.
+	Shards int `yaml:"shards,omitempty" mapstructure:"shards"`
 
 	// ForwardArgs appends extra CLI arguments to each subtask's run command.
 	// Only valid for parallel tasks where all subtasks use a single run command (not steps).

@@ -419,6 +419,10 @@ func validateTask(name string, task TaskConfig) error {
 		return err
 	}
 
+	if err := validateShards(name, task); err != nil {
+		return err
+	}
+
 	// Parallel tasks are mutually exclusive with run and steps
 	if hasParallel {
 		if hasRun {

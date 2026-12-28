@@ -44,7 +44,7 @@ func TestBuildSubtaskInfos_CarriesPull(t *testing.T) {
 	}}
 	parent := &config.TaskConfig{Parallel: []string{"shard-1", "shard-2"}}
 
-	infos, err := buildSubtaskInfos(proj, parent, []string{"shard-1", "shard-2"}, nil)
+	infos, err := buildSubtaskInfos(proj, parent, []string{"shard-1", "shard-2"}, nil, 0)
 	require.NoError(t, err)
 	require.Len(t, infos, 2)
 	assert.Equal(t, pull, infos[0].Pull)

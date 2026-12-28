@@ -184,11 +184,20 @@ func (w *hostWorker) ensureConnection(_ context.Context) error {
 	// Create a selector for this specific host
 	hosts := map[string]config.Host{w.hostName: w.host}
 	selector := host.NewSelector(hosts)
+	if timeout := w.orchestrator.config.ProbeTimeout; timeout > 0 {
+		selector.SetTimeout(timeout)
+	}
 
 	// Try to connect
 	conn, err := selector.Select(w.hostName)
 	if err != nil {
 		return err
+	}
+	if check := w.orchestrator.config.CheckHost; check != nil {
+		if err := check(conn); err != nil {
+			_ = conn.Close()
+			return err
+		}
 	}
 
 	w.conn = conn

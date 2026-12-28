@@ -2,6 +2,7 @@ package parallel
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type Orchestrator struct {
 	// When a host's SSH connection fails, it's marked unavailable and
 	// any tasks assigned to it are returned to the queue for other hosts
 	unavailableHosts map[string]bool
+	unavailableCause error // why the last of them went down
 	unavailableMu    sync.Mutex
 
 	// workerHosts is the subset of hostList that got a worker goroutine in
@@ -196,17 +198,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 				}
 				// All hosts down - mark remaining tasks as failed
 				for _, task := range pending {
-					result := TaskResult{
-						TaskName:  task.Name,
-						TaskIndex: task.Index,
-						Command:   task.Command,
-						Host:      "none",
-						ExitCode:  1,
-						Error:     fmt.Errorf("all hosts unavailable"),
-						StartTime: time.Now(),
-						EndTime:   time.Now(),
-					}
-					resultChan <- result
+					resultChan <- o.noHostResult(task)
 				}
 				return
 			}
@@ -220,7 +212,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 				// Task was re-queued: its host went unavailable, or a worker
 				// on a host the task is not allowed on bounced it.
 				if !o.hasAvailableHostFor(task) {
-					resultChan <- noHostResult(task)
+					resultChan <- o.noHostResult(task)
 					continue
 				}
 				pending = append(pending, task)
@@ -249,7 +241,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 				// task's allowed hosts are all down): fail it now instead
 				// of bouncing it between workers forever.
 				if !o.hasAvailableHostFor(task) {
-					resultChan <- noHostResult(task)
+					resultChan <- o.noHostResult(task)
 					continue
 				}
 
@@ -294,7 +286,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 		o.resultsMu.Lock()
 		o.results = append(o.results, result)
 		o.resultsMu.Unlock()
-		if result.Host != "none" {
+		if result.Host != NoHost {
 			hostsUsed[result.Host] = true
 		}
 		collected++
@@ -393,7 +385,7 @@ func (o *Orchestrator) hostWorkerWithRequeue(
 			}
 
 			// Now mark the host unavailable
-			o.markHostUnavailable(hostName)
+			o.markHostUnavailable(hostName, result.Error)
 
 			// This worker is done (host unavailable)
 			return
@@ -493,10 +485,11 @@ func (o *Orchestrator) recordHostSetup(hostName string, err error) {
 
 // markHostUnavailable marks a host as unavailable (e.g., SSH connection failed).
 // Tasks assigned to unavailable hosts are re-queued for other hosts.
-func (o *Orchestrator) markHostUnavailable(hostName string) {
+func (o *Orchestrator) markHostUnavailable(hostName string, cause error) {
 	o.unavailableMu.Lock()
 	defer o.unavailableMu.Unlock()
 	o.unavailableHosts[hostName] = true
+	o.unavailableCause = cause
 }
 
 // isHostUnavailable checks if a host has been marked unavailable.
@@ -623,18 +616,26 @@ func (o *Orchestrator) hasAvailableHostFor(task TaskInfo) bool {
 	return false
 }
 
-// noHostResult is the failure recorded when no live host may run a task.
-func noHostResult(task TaskInfo) TaskResult {
-	err := fmt.Errorf("all hosts unavailable")
+// noHostResult is the failure recorded when no live host may run a task. It
+// carries why the last host went down, so the caller sees that error's code.
+func (o *Orchestrator) noHostResult(task TaskInfo) TaskResult {
+	msg := "all hosts unavailable"
 	if len(task.AllowedHosts) > 0 {
-		err = fmt.Errorf("no available host allowed for this task (hosts: %v)", task.AllowedHosts)
+		msg = fmt.Sprintf("no available host allowed for this task (hosts: %v)", task.AllowedHosts)
+	}
+	o.unavailableMu.Lock()
+	cause := o.unavailableCause
+	o.unavailableMu.Unlock()
+	err := stderrors.New(msg)
+	if cause != nil {
+		err = fmt.Errorf("%s: %w", msg, cause)
 	}
 	now := time.Now()
 	return TaskResult{
 		TaskName:  task.Name,
 		TaskIndex: task.Index,
 		Command:   task.Command,
-		Host:      "none",
+		Host:      NoHost,
 		ExitCode:  1,
 		Error:     err,
 		StartTime: now,
@@ -652,16 +653,7 @@ func (o *Orchestrator) drainUnconsumedTasks(taskQueue <-chan TaskInfo, resultCha
 	for {
 		select {
 		case task := <-taskQueue:
-			resultChan <- TaskResult{
-				TaskName:  task.Name,
-				TaskIndex: task.Index,
-				Command:   task.Command,
-				Host:      "none",
-				ExitCode:  1,
-				Error:     fmt.Errorf("all hosts unavailable"),
-				StartTime: time.Now(),
-				EndTime:   time.Now(),
-			}
+			resultChan <- o.noHostResult(task)
 		default:
 			return
 		}

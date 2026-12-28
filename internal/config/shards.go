@@ -1,0 +1,91 @@
+package config
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+
+	"github.com/rileyhilliard/rr/internal/util"
+)
+
+// A task with `shards: N` runs its whole suite as N commands, each told which
+// part to run. By default rr tells the test runner with --shard=i/N, which
+// Vitest, Jest, Playwright and Bun understand. A run command that contains
+// {shard} or {shards} says it its own way, for example pytest-split's
+// `--splits {shards} --group {shard}`.
+
+// shardPlaceholderRe matches {shard} (this shard's number, from 1) and
+// {shards} (how many there are).
+var shardPlaceholderRe = regexp.MustCompile(`\{shards?\}`)
+
+// IsShardedTask reports whether a run of the whole task is split into shards.
+func IsShardedTask(task *TaskConfig) bool {
+	return task != nil && task.Shards > 1
+}
+
+// ShardTaskName names one shard of a task. The count is part of the name, so
+// timings recorded for a shard aren't reused after the count changes.
+func ShardTaskName(name string, shard, shards int) string {
+	return fmt.Sprintf("%s-%d-of-%d", name, shard, shards)
+}
+
+// ShardRun returns the run command for one shard. Its {args} placeholders are
+// still in place, so args are applied to it as to any run command.
+func ShardRun(run string, shard, shards int) string {
+	if shardPlaceholderRe.MatchString(run) {
+		return fillShard(run, shard, shards)
+	}
+	flag := fmt.Sprintf("--shard=%d/%d", shard, shards)
+	placed := false
+	withFlag := argsPlaceholderRe.ReplaceAllStringFunc(run, func(m string) string {
+		if m == "{{args}}" {
+			return m
+		}
+		placed = true
+		return m + " " + flag
+	})
+	if placed {
+		return withFlag
+	}
+	return run + " " + flag
+}
+
+// SingleRun returns the task's run command for running it whole, as one
+// command. On a task with `shards:`, {shard} and {shards} become 1.
+func (t *TaskConfig) SingleRun() string {
+	if t.Shards < 1 {
+		return t.Run
+	}
+	return fillShard(t.Run, 1, 1)
+}
+
+func fillShard(run string, shard, shards int) string {
+	return shardPlaceholderRe.ReplaceAllStringFunc(run, func(m string) string {
+		if m == "{shards}" {
+			return strconv.Itoa(shards)
+		}
+		return strconv.Itoa(shard)
+	})
+}
+
+// validateShards checks a task's `shards:` and that its command has a place
+// for the shard to go.
+func validateShards(name string, task TaskConfig) error {
+	if task.Shards == 0 {
+		return nil
+	}
+	if task.Shards < 0 {
+		return fmt.Errorf("task '%s' has shards: %d, but it needs to be 1 or more", name, task.Shards)
+	}
+	if len(task.Parallel) > 0 || len(task.Steps) > 0 || task.Run == "" {
+		return fmt.Errorf("task '%s' has 'shards' but no 'run' - only a single run command can be split into shards", name)
+	}
+	if len(task.Depends) > 0 {
+		return fmt.Errorf("task '%s' has both 'shards' and 'depends' - shards run on several hosts, and dependencies run on one. Drop 'depends' or put the setup in the run command", name)
+	}
+	_, hasArgs := ExpandArgs(task.Run, nil)
+	if util.IsCompoundCommand(task.Run) && !hasArgs && !shardPlaceholderRe.MatchString(task.Run) {
+		return fmt.Errorf("task '%s' has 'shards' on a compound command, so rr can't tell where --shard goes. Put {args} where the test runner's arguments belong, or {shard} and {shards} where the shard number and count do", name)
+	}
+	return nil
+}

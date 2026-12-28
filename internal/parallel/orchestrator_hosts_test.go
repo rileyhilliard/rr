@@ -63,11 +63,11 @@ func TestOrchestrator_HasAvailableHostFor(t *testing.T) {
 	assert.True(t, orch.hasAvailableHostFor(pinned))
 	assert.True(t, orch.hasAvailableHostFor(TaskInfo{Name: "any"}))
 
-	orch.markHostUnavailable("m4-mini")
+	orch.markHostUnavailable("m4-mini", nil)
 	assert.False(t, orch.hasAvailableHostFor(pinned), "pinned task's only host is down")
 	assert.True(t, orch.hasAvailableHostFor(TaskInfo{Name: "any"}))
 
-	orch.markHostUnavailable("m1-linux")
+	orch.markHostUnavailable("m1-linux", nil)
 	assert.False(t, orch.hasAvailableHostFor(TaskInfo{Name: "any"}))
 }
 

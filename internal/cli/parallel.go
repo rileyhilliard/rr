@@ -39,6 +39,11 @@ type ParallelTaskOptions struct {
 	Local       bool          // Force local execution
 	Timeout     time.Duration // Per-task timeout
 	Args        []string      // Extra args forwarded to subtasks when forward_args is true
+
+	// Shards runs TaskName, a task with 'shards:', split into this many
+	// subtasks. 0 runs a parallel task.
+	Shards       int
+	ProbeTimeout time.Duration // SSH connection timeout, 0 for the configured one
 }
 
 // RunParallelTask executes a parallel task group.
@@ -50,49 +55,19 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 1, err
 	}
 
-	// Get the parallel task
-	task, err := config.GetTask(resolved.Project, opts.TaskName)
+	sharded := opts.Shards > 0
+	if sharded && target.local {
+		return runWholeLocally(resolved.Project, opts)
+	}
+
+	task, flattenedNames, tasks, err := planSubtasks(resolved, &opts)
 	if err != nil {
 		return 1, err
 	}
 
-	if !config.IsParallelTask(task) {
-		return 1, errors.New(errors.ErrConfig,
-			fmt.Sprintf("Task '%s' is not a parallel task", opts.TaskName),
-			"Parallel tasks must have a 'parallel' field with subtask names.")
-	}
-
-	// Flatten nested parallel references into a list of executable tasks
-	flattenedNames, err := config.FlattenParallelTasks(opts.TaskName, resolved.Project.Tasks)
-	if err != nil {
-		return 1, errors.WrapWithCode(err, errors.ErrConfig,
-			"Failed to flatten parallel tasks",
-			"Check for circular references or missing tasks.")
-	}
-
-	rewriteForwardArgs(resolved, task, &opts)
-
-	// Build TaskInfo for each flattened subtask
-	tasks, err := buildSubtaskInfos(resolved.Project, task, flattenedNames, opts.Args)
+	hostOrder, hosts, err := parallelHosts(resolved, target, opts)
 	if err != nil {
 		return 1, err
-	}
-
-	// Resolve hosts - hostOrder preserves priority from config (none for a
-	// local target)
-	hostOrder, hosts, err := resolveTargetHosts(resolved, target, opts.Host)
-	if err != nil {
-		return 1, err
-	}
-
-	// Filter by tag if specified
-	if opts.Tag != "" {
-		hosts, hostOrder = filterHostsByTag(hosts, hostOrder, opts.Tag)
-		if len(hosts) == 0 {
-			return 1, errors.New(errors.ErrConfig,
-				fmt.Sprintf("No hosts found with tag '%s'", opts.Tag),
-				"Check your host tags in ~/.rr/config.yaml.")
-		}
 	}
 
 	if err := applySubtaskHosts(tasks, target, hostOrder); err != nil {
@@ -125,6 +100,10 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		SyncOptions: syncNotices.optionsFor,
 	}
 	setParallelEventHooks(&parallelCfg, resolved.Project.Lock.Timeout)
+	if sharded {
+		parallelCfg.ProbeTimeout = probeTimeoutOr(opts.ProbeTimeout, resolved)
+		parallelCfg.CheckHost = checkHostTools(resolved, opts.TaskName)
+	}
 
 	// Apply CLI overrides
 	if opts.FailFast {
@@ -195,6 +174,10 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 130, stopErr
 	}
 
+	if sharded && ctx.Err() == nil && noHostReached(result) {
+		return singleRunInstead(opts)
+	}
+
 	// Pull every subtask's files, pass or fail: a failed shard's junit and
 	// coverage files are what you need to debug it. Skipped on Ctrl+C.
 	if ctx.Err() == nil {
@@ -202,6 +185,58 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	}
 
 	return renderParallelResult(result, logWriter, opts.TaskName, target.reason), nil
+}
+
+// parallelHosts returns the hosts the run may use, in config priority order
+// (none for a bare local target), narrowed by --host and --tag.
+func parallelHosts(resolved *config.ResolvedConfig, target execTarget, opts ParallelTaskOptions) ([]string, map[string]config.Host, error) {
+	hostOrder, hosts, err := resolveTargetHosts(resolved, target, opts.Host)
+	if err != nil || opts.Tag == "" {
+		return hostOrder, hosts, err
+	}
+	hosts, hostOrder = filterHostsByTag(hosts, hostOrder, opts.Tag)
+	if len(hosts) == 0 {
+		return nil, nil, errors.New(errors.ErrConfig,
+			fmt.Sprintf("No hosts found with tag '%s'", opts.Tag),
+			"Check your host tags in ~/.rr/config.yaml.")
+	}
+	return hostOrder, hosts, nil
+}
+
+// planSubtasks works out what the run consists of: the parallel task (for a
+// sharded task, the group its shards form), the tasks it names once nested
+// groups are flattened, and one TaskInfo per command. It rewrites forwarded
+// path args in opts to project-relative form.
+func planSubtasks(resolved *config.ResolvedConfig, opts *ParallelTaskOptions) (*config.TaskConfig, []string, []parallel.TaskInfo, error) {
+	task, err := config.GetTask(resolved.Project, opts.TaskName)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	var names []string
+	switch {
+	case opts.Shards > 0:
+		names = []string{opts.TaskName}
+		task = shardGroup(opts.TaskName, task)
+	case !config.IsParallelTask(task):
+		return nil, nil, nil, errors.New(errors.ErrConfig,
+			fmt.Sprintf("Task '%s' is not a parallel task", opts.TaskName),
+			"Parallel tasks must have a 'parallel' field with subtask names.")
+	default:
+		names, err = config.FlattenParallelTasks(opts.TaskName, resolved.Project.Tasks)
+		if err != nil {
+			return nil, nil, nil, errors.WrapWithCode(err, errors.ErrConfig,
+				"Failed to flatten parallel tasks",
+				"Check for circular references or missing tasks.")
+		}
+	}
+
+	rewriteForwardArgs(resolved, task, opts)
+	infos, err := buildSubtaskInfos(resolved.Project, task, names, opts.Args, opts.Shards)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return task, names, infos, nil
 }
 
 // setParallelEventHooks makes workers report re-queues, lock waits and lock
@@ -426,12 +461,33 @@ func checkSubtaskHosts(tasks []parallel.TaskInfo, hostOrder []string) error {
 // subtask's {args} placeholder or appended (shell-quoted) to simple commands.
 // {args:-default} defaults apply even when no args are forwarded.
 // Multi-step subtasks cannot accept forwarded args.
-func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string) ([]parallel.TaskInfo, error) {
+//
+// A subtask with 'shards:' expands to one TaskInfo per shard, unless args are
+// forwarded to it: then it's a filtered run and stays whole. shards overrides
+// both, splitting every subtask that many ways (0 = no override).
+func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string, shards int) ([]parallel.TaskInfo, error) {
 	tasks := make([]parallel.TaskInfo, 0, len(flattenedNames))
-	for i, subtaskName := range flattenedNames {
+	for _, subtaskName := range flattenedNames {
 		subtask, err := config.GetTask(proj, subtaskName)
 		if err != nil {
 			return nil, err
+		}
+
+		forwarded := args
+		if !forwardTask.ForwardArgs {
+			forwarded = nil // still expands {args:-default} placeholders
+		}
+		split := shards
+		if split == 0 && config.IsShardedTask(subtask) && len(forwarded) == 0 {
+			split = subtask.Shards
+		}
+		if split > 0 {
+			infos, err := shardInfos(subtaskName, subtask, split, forwarded, len(tasks))
+			if err != nil {
+				return nil, err
+			}
+			tasks = append(tasks, infos...)
+			continue
 		}
 
 		cmd := subtask.Run
@@ -446,11 +502,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 		}
 
 		if subtask.Run != "" {
-			forwarded := args
-			if !forwardTask.ForwardArgs {
-				forwarded = nil // still expands {args:-default} placeholders
-			}
-			cmd, err = exec.ApplyTaskArgs(subtask.Run, forwarded)
+			cmd, err = exec.ApplyTaskArgs(subtask.SingleRun(), forwarded)
 			if err != nil {
 				return nil, errors.New(errors.ErrConfig,
 					fmt.Sprintf("subtask '%s' is a compound command and has no {args} placeholder for forwarded args", subtaskName),
@@ -460,7 +512,7 @@ func buildSubtaskInfos(proj *config.Config, forwardTask *config.TaskConfig, flat
 
 		tasks = append(tasks, parallel.TaskInfo{
 			Name:         subtaskName,
-			Index:        i,
+			Index:        len(tasks),
 			Command:      cmd,
 			Env:          subtask.Env,
 			AllowedHosts: subtask.Hosts,
@@ -479,6 +531,8 @@ func requeuedEvent(taskName, hostName string, cause error) {
 	reason := "connect_failed"
 	if sshutil.IsConnectionLost(cause) {
 		reason = "connection_lost"
+	} else if errors.IsCode(cause, errors.ErrDependency) {
+		reason = "missing_requirements"
 	}
 	details := map[string]interface{}{
 		"reason": reason,
@@ -710,7 +764,7 @@ func filterHostsByTag(hosts map[string]config.Host, hostOrder []string, tag stri
 
 // renderDryRunPlan shows what would be executed without actually running.
 func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
-	fmt.Printf("Dry run for parallel task: %s\n\n", taskName)
+	fmt.Printf("Dry run for task: %s\n\n", taskName)
 
 	if setup != "" {
 		fmt.Println("Setup (runs once per host):")
