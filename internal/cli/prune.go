@@ -140,8 +140,8 @@ func pruneHost(hostName string, hostCfg config.Host, projectRoot string, lockCfg
 }
 
 // pruneConnectedHost prunes the host behind conn, holding its lock. The markers
-// can't tell that a run is using its directory: one is written only after a
-// sync, and rr exec writes none. A busy host is left for later. A dry run
+// can't tell that a run is using its directory: they only say when one last
+// started. A busy host is left for later. A dry run
 // changes nothing, so it doesn't need the lock.
 func pruneConnectedHost(conn *host.Connection, projectRoot string, lockCfg config.LockConfig, opts rrsync.PruneOptions) hostPruneOutcome {
 	outcome := hostPruneOutcome{Host: conn.Name}

@@ -552,10 +552,10 @@ Every checkout and worktree you sync leaves a copy on the host, with its own `no
 | Reason | What goes |
 |--------|-----------|
 | `worktree_gone` | A `<repo>@<worktree>` directory of this project whose git worktree no longer exists, in this clone or another one |
-| `source_gone` | A directory synced from this machine more than an hour ago whose local directory no longer exists. If several worktrees share it (`worktree_isolation: false`), it also has to be idle |
-| `idle` | A directory synced from this machine and not synced again for 14 days. The next run there does a full sync |
+| `source_gone` | A directory synced from this machine more than an hour ago whose local directory no longer exists. If other checkouts or machines sync there too, it also has to be idle |
+| `idle` | A directory synced from this machine and not used for 14 days, by a sync or by `rr exec`. The next run there does a full sync |
 
-The last two rules cover every project on this machine that syncs into the same parent directory, so `~/rr/${PROJECT}` keeps all of `~/rr` tidy. rr goes by the `.rr-source` marker each sync writes. It never removes the current project's directory, one synced from another machine, a copy without a marker (unless it's a `<repo>@<worktree>` of this project), or your home directory. A source on a disk that isn't attached doesn't count as gone.
+The last two rules cover every project on this machine that syncs into the same parent directory, so `~/rr/${PROJECT}` keeps all of `~/rr` tidy. rr goes by the `.rr-source` marker each sync writes. It never removes the current project's directory, one synced from another machine, a copy without a marker (unless it's a `<repo>@<worktree>` of this project), or your home directory. A source under `/Volumes`, `/mnt` or `/media` whose disk isn't attached doesn't count as gone. Anywhere else, an empty folder above the missing source could be a detached disk too, so the directory stays until it's idle.
 
 A removed directory moves to `.rr-trash-<uid>` beside the others and is deleted in the background, so a sync doesn't wait for it.
 
@@ -574,7 +574,7 @@ rr tells machines apart by the hardware UUID on macOS and `/etc/machine-id` on L
 
 Without either ID, `worktree_gone` goes by the hostname. That covers directories last synced by an rr version without clone IDs, from an earlier clone of the project, or from a clone where rr can't read or write that file. If the hostname has changed since, rr leaves them, so remove them by hand.
 
-`rr prune` does the same on every host of the project. Use it for hosts you haven't synced to in a while, and once after upgrading from rr 0.30 or older: syncs leave directories from before the upgrade alone, because their markers don't say whether the project allows cleanup.
+`rr prune` does the same on every host of the project. Use it for hosts you haven't synced to in a while, and once after upgrading from rr 0.30 or older. Syncs still remove this project's deleted worktrees from before the upgrade, but they leave other old directories alone, because those markers don't say whether the project allows cleanup.
 
 ```bash
 rr prune --dry-run       # list what would be removed, and why

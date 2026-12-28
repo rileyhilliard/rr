@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
@@ -294,9 +295,10 @@ func TestParallelSyncNotices_Structured(t *testing.T) {
 	defer func() { prettyMode = oldPretty }()
 	prettyMode = false
 
-	notices := &parallelSyncNotices{}
+	notices := &parallelSyncNotices{idleAfter: time.Hour}
 	stderr := captureStderr(t, func() {
 		opts := notices.optionsFor("box-a")
+		assert.Equal(t, time.Hour, opts.PruneIdleAfter)
 		opts.Invalidated("node_modules", "package-lock.json")
 		opts.Warn(rrsync.SyncWarning{Message: "different source", Details: map[string]interface{}{"reason": "source_mismatch"}})
 		opts.Pruned(rrsync.PrunedDir{Dir: "~/rr/proj@old", Reason: rrsync.PruneWorktreeGone})
@@ -322,9 +324,10 @@ func TestParallelSyncNotices_PrettyDeferred(t *testing.T) {
 	defer func() { prettyMode = oldPretty }()
 	prettyMode = true
 
-	notices := &parallelSyncNotices{}
+	notices := &parallelSyncNotices{idleAfter: time.Hour}
 	during := captureStdout(t, func() {
 		opts := notices.optionsFor("box-a")
+		assert.Equal(t, time.Hour, opts.PruneIdleAfter)
 		opts.Invalidated("node_modules", "package-lock.json")
 		opts.Pruned(rrsync.PrunedDir{Dir: "~/rr/proj@old", Reason: rrsync.PruneWorktreeGone})
 	})

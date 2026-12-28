@@ -114,6 +114,13 @@ func reasons(dirs []sync.PrunedDir) map[string]sync.PruneReason {
 	return got
 }
 
+// deletedProject is the path of a project that was deleted from a folder with
+// others in it.
+func deletedProject(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(filepath.Dir(project(t, "version: 1\n")), "deleted", "app")
+}
+
 // project makes a local project directory with the given .rr.yaml.
 func project(t *testing.T, content string) string {
 	t.Helper()
@@ -122,7 +129,7 @@ func project(t *testing.T, content string) string {
 
 func TestPruneSSH_RemovesWhatNothingNeeds(t *testing.T) {
 	h := newPruneHost(t)
-	gone := filepath.Join(t.TempDir(), "deleted")
+	gone := deletedProject(t)
 	live := project(t, "version: 1\n")
 	keeps := project(t, "version: 1\nsync:\n  prune_worktrees: false\n")
 	month := 30 * 24 * time.Hour
@@ -166,7 +173,7 @@ func TestPruneSSH_RemovesWhatNothingNeeds(t *testing.T) {
 
 func TestPruneSSH_DeletesBigAndReadOnlyTrees(t *testing.T) {
 	h := newPruneHost(t)
-	gone := filepath.Join(t.TempDir(), "deleted")
+	gone := deletedProject(t)
 	h.addDir("many files", gone, 2*time.Hour, allowPrune)
 	h.addDir("read-only", gone, 2*time.Hour, allowPrune)
 	h.exec("cd " + util.ShellQuote(h.parent) + ` &&
@@ -184,8 +191,9 @@ func TestSyncSSH_PrunesAfterwards(t *testing.T) {
 	h := newPruneHost(t)
 	RequireRemoteRsync(t, h.conn)
 	localDir := TempSyncDirWithFiles(t, map[string]string{"file.txt": "x"})
-	gone := filepath.Join(t.TempDir(), "deleted")
+	gone := deletedProject(t)
 	h.addDir("orphan", gone, 2*time.Hour, allowPrune)
+	h.addDir("unused", project(t, "version: 1\n"), 15*24*time.Hour, allowPrune)
 	stuck := fmt.Sprintf("stuck-%d.1", time.Now().Add(-48*time.Hour).Unix())
 
 	syncWith := func(prune bool) (pruned []sync.PrunedDir, warnings []sync.SyncWarning) {
@@ -215,7 +223,7 @@ func TestSyncSSH_PrunesAfterwards(t *testing.T) {
 
 	h.exec("mkdir -p " + util.ShellQuote(h.parent+"/"+h.trash()+"/"+stuck))
 	pruned, warnings = syncWith(true)
-	assert.Equal(t, map[string]sync.PruneReason{"orphan": sync.PruneSourceGone}, reasons(pruned))
+	assert.Equal(t, map[string]sync.PruneReason{"orphan": sync.PruneSourceGone, "unused": sync.PruneIdle}, reasons(pruned))
 	assert.Equal(t, true, recordedChoice())
 	require.Len(t, warnings, 1, "a failed cleanup is a warning, never a failed sync")
 	assert.Equal(t, "prune_failed", warnings[0].Code)
@@ -281,7 +289,7 @@ func (c *pruneCommand) run(idleDays int, args ...string) (hosts []prunedHost, st
 // The whole command: hosts and the idle limit from the config, JSON out.
 func TestPruneCommandSSH(t *testing.T) {
 	c := newPruneCommand(t, "[h]")
-	c.addDir("orphan", filepath.Join(t.TempDir(), "deleted"), 2*time.Hour, olderRR)
+	c.addDir("orphan", deletedProject(t), 2*time.Hour, olderRR)
 	c.addDir("idle", c.projectDir, 4*24*time.Hour, olderRR)
 
 	pruned := func(idleDays int, args ...string) map[string]sync.PruneReason {
@@ -301,11 +309,32 @@ func TestPruneCommandSSH(t *testing.T) {
 	assert.False(t, RemoteDirExists(t, c.conn, c.lockDir+"/rr.lock"), "the lock was given back")
 }
 
+// rr exec doesn't sync, so nothing else tells other projects' cleanup that the
+// directory is in use.
+func TestExecSSH_CountsAsUsingTheDirectory(t *testing.T) {
+	c := newPruneCommand(t, "[h]")
+	name := filepath.Base(c.projectDir)
+	c.addDir(name, c.projectDir, 20*24*time.Hour, allowPrune)
+	pruneFromElsewhere := func() map[string]sync.PruneReason {
+		t.Helper()
+		pruned, err := sync.Prune(c.conn, t.TempDir(), sync.PruneOptions{IdleAfter: idleLimit, DryRun: true})
+		require.NoError(t, err)
+		return reasons(pruned)
+	}
+	require.Equal(t, map[string]sync.PruneReason{name: sync.PruneIdle}, pruneFromElsewhere())
+	c.run(3, "--dry-run") // writes the global config
+
+	_, stderr, exitCode := runRRBinary(t, c.bin, c.projectDir, c.home, "exec", "--no-strict-host-key-checking", "true")
+	require.Zero(t, exitCode, stderr)
+
+	assert.Empty(t, pruneFromElsewhere())
+}
+
 func TestPruneCommandSSH_BusyHost(t *testing.T) {
 	run := func(t *testing.T, hosts string) (outcomes []prunedHost, errorCode, message string) {
 		t.Helper()
 		c := newPruneCommand(t, hosts)
-		c.addDir("orphan", filepath.Join(t.TempDir(), "deleted"), 2*time.Hour, nil)
+		c.addDir("orphan", deletedProject(t), 2*time.Hour, nil)
 		held, err := lock.TryAcquire(c.conn, config.LockConfig{Enabled: true, Stale: time.Minute, Dir: c.lockDir}, "make test")
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, held.Release()) })

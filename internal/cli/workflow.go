@@ -478,6 +478,7 @@ func syncPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 		return nil
 	}
 	if opts.SkipSync {
+		rrsync.MarkUsed(ctx.Conn)
 		reporter.PhaseSkipped("sync", "skipped")
 		return nil
 	}

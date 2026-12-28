@@ -35,6 +35,8 @@ const (
 // trash, all in one round trip. A record is three fields: name, kind and text,
 // each ended by a NUL, the one byte neither a file name nor a marker can hold.
 // The NUL before the first record cuts off anything the login shell printed.
+// A directory that can't be entered may have a marker, so it's listed with an
+// empty one, which counts as broken.
 // Hidden directories don't match the glob, and symlinks are skipped: removing
 // one frees nothing, and what it points at isn't in $1.
 const listScript = `printf '\0'
@@ -43,7 +45,9 @@ CDPATH= cd "$1" || exit 1
 for dir in *; do
   if [ ! -d "$dir" ] || [ -L "$dir" ]; then continue; fi
   marker="$dir/` + sourceMarkerFile + `"
-  if [ -e "$marker" ] || [ -L "$marker" ]; then
+  if [ ! -x "$dir" ]; then
+    printf '%s\0` + recordMarked + `\0\0' "$dir"
+  elif [ -e "$marker" ] || [ -L "$marker" ]; then
     printf '%s\0` + recordMarked + `\0' "$dir"
     LC_ALL=C tr -d '\000' 2>/dev/null <"$marker"
     printf '\0'

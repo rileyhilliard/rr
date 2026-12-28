@@ -73,8 +73,10 @@ func (r cleanupRules) garbageReason(dir syncedDir) (reason PruneReason, ok bool)
 // it, since that machine's worktrees aren't in our list. So does a source that
 // is still there: another clone of the repository has its own worktrees, and
 // git doesn't list those here. A marker with a relative path, which an older
-// rr could write, doesn't say where to look. A directory without a marker was synced by an rr
-// that predates them and counts as ours.
+// rr could write, doesn't say where to look. A copy made on the host carries
+// another directory's name in its marker, and stays. So does a directory other
+// checkouts sync to, until it's idle. A directory without a marker was synced
+// by an rr that predates them and counts as ours.
 func (r cleanupRules) isWorktreeGone(dir syncedDir) bool {
 	if r.liveWorktrees == nil || r.project == "" {
 		return false
@@ -90,7 +92,8 @@ func (r cleanupRules) isWorktreeGone(dir syncedDir) bool {
 	if !r.requested && optedOut(*dir.marker) {
 		return false
 	}
-	if !dir.marker.syncedBy(r.self) {
+	isCopy := dir.marker.RemoteDir != "" && dir.marker.RemoteDir != dir.name
+	if isCopy || dir.marker.Shared || !dir.marker.syncedBy(r.self) {
 		return false
 	}
 	return filepath.IsAbs(dir.marker.SourcePath) && r.isDeleted(dir.marker.SourcePath)
@@ -102,31 +105,35 @@ func (r cleanupRules) isSourceGone(dir syncedDir) bool {
 	if !r.canJudge(dir) {
 		return false
 	}
-	age := r.now.Sub(dir.marker.SyncedAt)
+	age := r.now.Sub(dir.marker.lastUsed())
 	if age <= sourceGoneGrace || !r.isDeleted(dir.marker.SourcePath) {
 		return false
 	}
-	// With worktree_isolation off, the main checkout and every worktree sync to
-	// one directory, and the marker only names the last one. That worktree
-	// being gone doesn't mean the others are done with it.
-	if dir.marker.Worktree != "" && !strings.Contains(dir.name, "@") {
+	if mayBeShared(dir) || r.isParentEmpty(dir.marker.SourcePath) {
 		return r.isPastIdleLimit(age)
 	}
 	return true
 }
 
-// isIdle reports whether dir's source is still here but hasn't been synced for
-// longer than the limit. The project's config today counts as well as the
+// mayBeShared reports whether checkouts other than the one the marker names
+// may sync to dir. With worktree_isolation off, the main checkout and every
+// worktree do, and only one of them may have done so yet.
+func mayBeShared(dir syncedDir) bool {
+	return dir.marker.Shared || (dir.marker.Worktree != "" && !strings.Contains(dir.name, "@"))
+}
+
+// isIdle reports whether dir's source is still here but dir hasn't been used
+// for longer than the limit. The project's config today counts as well as the
 // setting its last sync recorded.
 func (r cleanupRules) isIdle(dir syncedDir) bool {
-	if !r.canJudge(dir) || !r.isPastIdleLimit(r.now.Sub(dir.marker.SyncedAt)) {
+	if !r.canJudge(dir) || !r.isPastIdleLimit(r.now.Sub(dir.marker.lastUsed())) {
 		return false
 	}
 	exists, err := r.local.exists(dir.marker.SourcePath)
 	return err == nil && exists && r.local.allowsPrune(dir.marker.SourcePath)
 }
 
-// isPastIdleLimit reports whether a directory last synced that long ago is
+// isPastIdleLimit reports whether a directory last used that long ago is
 // idle. None is when the limit is off.
 func (r cleanupRules) isPastIdleLimit(age time.Duration) bool {
 	return r.idleAfter > 0 && age > r.idleAfter
@@ -168,22 +175,42 @@ func (r cleanupRules) isDeleted(path string) bool {
 // exists: a place where disks get mounted, or a symlink that leads nowhere,
 // says nothing about what the disk holds.
 func (r cleanupRules) mayBeUnmounted(path string) bool {
-	parent := filepath.Dir(path)
-	for {
-		exists, err := r.local.exists(parent)
-		if err != nil {
-			return true
-		}
-		if exists || parent == filepath.Dir(parent) {
-			break
-		}
-		parent = filepath.Dir(parent)
+	parent, err := r.nearestParent(path)
+	if err != nil {
+		return true
 	}
 	resolved, err := r.local.resolve(parent)
 	if err != nil {
 		return true
 	}
 	return r.isMountPlace(parent) || r.isMountPlace(resolved)
+}
+
+// isParentEmpty reports whether the nearest parent of a missing path that
+// exists has nothing in it, or can't be listed. That's what the mount point of
+// a detached disk looks like, and also a folder whose last project was deleted.
+func (r cleanupRules) isParentEmpty(path string) bool {
+	parent, err := r.nearestParent(path)
+	if err != nil {
+		return true
+	}
+	empty, err := r.local.isEmptyDir(parent)
+	return err != nil || empty
+}
+
+// nearestParent returns the closest directory above path that exists.
+func (r cleanupRules) nearestParent(path string) (string, error) {
+	parent := filepath.Dir(path)
+	for {
+		exists, err := r.local.exists(parent)
+		if err != nil {
+			return "", err
+		}
+		if exists || parent == filepath.Dir(parent) {
+			return parent, nil
+		}
+		parent = filepath.Dir(parent)
+	}
 }
 
 // mountRoots are the directories systems mount extra disks under.

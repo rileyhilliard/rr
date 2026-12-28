@@ -196,6 +196,11 @@ func TestListRemoteDirs(t *testing.T) {
 		writeMarkerFile(t, filepath.Join(parent, ".hidden"), marker)
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "broken", sourceMarkerFile), nil, 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "nul", sourceMarkerFile), []byte("\x00app\x00unmarked\x00"), 0o644))
+		locked := filepath.Join(parent, "locked")
+		require.NoError(t, os.Mkdir(locked, 0o700))
+		writeMarkerFile(t, locked, marker)
+		require.NoError(t, os.Chmod(locked, 0))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 		require.NoError(t, os.WriteFile(filepath.Join(parent, "a file"), nil, 0o644))
 		require.NoError(t, os.Symlink(filepath.Join(parent, "with marker"), filepath.Join(parent, "a link")))
 		trashed := fmt.Sprintf("old app-%d.9", time.Now().Add(-2*time.Hour).Unix())
@@ -209,6 +214,7 @@ func TestListRemoteDirs(t *testing.T) {
 			{name: oddName, marker: &marker},
 			{name: "broken", markerBroken: true},
 			{name: "nul", markerBroken: true},
+			{name: "locked", markerBroken: true},
 		}, dirs)
 		require.Len(t, trash, 1)
 		assert.Equal(t, trashName()+"/"+trashed, trash[0].path)

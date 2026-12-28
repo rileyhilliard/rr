@@ -16,8 +16,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/util"
 )
 
-// sourceMarkerFile is written to the remote sync root after every sync,
-// recording where the tree came from. rsync protects it via a filter rule
+// sourceMarkerFile is written to the remote sync root before and after every
+// rsync, recording where the tree came from. The first write keeps other
+// projects' cleanup away while rsync runs. rsync protects it via a filter rule
 // in BuildArgs so --delete never removes it.
 const sourceMarkerFile = ".rr-source"
 
@@ -42,6 +43,20 @@ type SourceMarker struct {
 	// whether rr may remove this directory once nothing needs it. Nil means an
 	// rr from before the field wrote the marker, so the choice isn't known.
 	AutoPrune *bool `json:"auto_prune,omitempty"`
+	// Shared means that more than one checkout or machine syncs to this
+	// directory. The rest of the marker describes only the last of them, so
+	// what became of that one doesn't settle whether the directory is needed.
+	Shared bool `json:"shared,omitempty"`
+	// UsedAt is when a run that didn't sync last used the directory. See MarkUsed.
+	UsedAt time.Time `json:"used_at,omitzero"`
+}
+
+// lastUsed is when the directory was last synced to or run in.
+func (s SourceMarker) lastUsed() time.Time {
+	if s.UsedAt.After(s.SyncedAt) {
+		return s.UsedAt
+	}
+	return s.SyncedAt
 }
 
 // SyncWarning is a non-fatal condition surfaced during sync.
@@ -143,26 +158,31 @@ func markerRemotePath(conn *host.Connection) string {
 
 // checkSourceMarker warns when the remote dir was last synced from a
 // different local tree or machine - the observable version of what used to
-// be a silent clobber.
-func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) {
-	if opts == nil || opts.Warn == nil || conn == nil || conn.Client == nil {
-		return
+// be a silent clobber. It reports whether more than one tree syncs there, which
+// is also the answer when the marker can't be read.
+func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) (shared bool) {
+	if conn == nil || conn.Client == nil {
+		return false
 	}
 
-	catCmd := fmt.Sprintf("cat %s 2>/dev/null", util.ShellQuotePreserveTilde(markerRemotePath(conn)))
-	stdout, _, exitCode, err := conn.Client.Exec(catCmd)
-	if err != nil || exitCode != 0 {
-		return // no marker (first sync or old rr) - nothing to compare
+	stamp, err := MarkerStamp(conn)
+	if err != nil {
+		return true
 	}
-
+	if stamp == "" {
+		return false // no marker (first sync or old rr) - nothing to compare
+	}
 	var prev SourceMarker
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(stdout))), &prev); err != nil {
-		return
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stamp)), &prev); err != nil {
+		return true
 	}
 
 	current := filepath.Clean(localDir)
 	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine(localDir)) {
-		return
+		return prev.Shared
+	}
+	if opts == nil || opts.Warn == nil {
+		return true
 	}
 
 	prevDesc := prev.SourcePath
@@ -188,6 +208,7 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 			"current_source":    current,
 		},
 	})
+	return true
 }
 
 // MarkerStamp returns the raw text of the remote directory's provenance
@@ -215,9 +236,10 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 }
 
 // writeSourceMarker records this sync's provenance on the remote. autoPrune is
-// the project's sync.prune_worktrees setting.
+// the project's sync.prune_worktrees setting, and shared is what
+// checkSourceMarker found.
 // Best-effort: failures never fail the sync.
-func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool) {
+func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared bool) {
 	if conn == nil || conn.Client == nil {
 		return
 	}
@@ -225,6 +247,36 @@ func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool) {
 	marker := buildSourceMarker(localDir, localMachine(localDir))
 	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
 	marker.AutoPrune = &autoPrune
+	marker.Shared = shared
+	storeMarker(conn, marker)
+}
+
+// markUsedInterval is how old a marker's last use has to be before MarkUsed
+// writes a new one. The idle limit counts in days.
+const markUsedInterval = time.Hour
+
+// MarkUsed records that a run which doesn't sync, such as rr exec, uses the
+// host's project directory. Without it cleanup takes a directory that's only
+// used that way for an idle one. Best-effort, like the marker itself: a
+// directory without a readable marker is left as it is.
+func MarkUsed(conn *host.Connection) {
+	stamp, err := MarkerStamp(conn)
+	if err != nil || stamp == "" {
+		return
+	}
+	var marker SourceMarker
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stamp)), &marker); err != nil {
+		return
+	}
+	if time.Since(marker.lastUsed()) < markUsedInterval {
+		return
+	}
+	marker.UsedAt = time.Now()
+	storeMarker(conn, marker)
+}
+
+// storeMarker writes marker to the host's project directory.
+func storeMarker(conn *host.Connection, marker SourceMarker) {
 	data, err := json.Marshal(marker)
 	if err != nil {
 		return

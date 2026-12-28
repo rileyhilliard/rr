@@ -43,7 +43,7 @@ rr is pre-1.0, so breaking changes ship in minor releases. [CHANGELOG.md](../CHA
 - Set `sync.prune_worktrees: false` in that project's `.rr.yaml`.
 - Set `defaults.prune_idle_days: 0` in `~/.rr/config.yaml` to keep idle directories of every project.
 
-Directories last synced by an older rr are left alone by syncs. Clear those once by hand, and look at the list first, because this can't be undone:
+Syncs treat directories last synced by an older rr as before: only this project's deleted worktrees go. Clear the rest once by hand, and look at the list first, because this can't be undone:
 
 ```bash
 rr prune --dry-run

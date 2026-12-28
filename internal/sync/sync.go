@@ -178,7 +178,7 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	_ = os.MkdirAll(controlSocketDir, 0700)
 
 	// Warn if the remote dir was last synced from a different tree/machine
-	checkSourceMarker(conn, localDir, opts)
+	shared := checkSourceMarker(conn, localDir, opts)
 
 	args, err := BuildArgs(conn, localDir, cfg)
 	if err != nil {
@@ -189,7 +189,7 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	// directory (see Prune), so it has to be fresh before rsync starts. That
 	// project may not share our lock.
 	if !opts.DryRun {
-		writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled())
+		writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared)
 	}
 
 	cmd := exec.Command(rsyncPath, args...)
@@ -240,7 +240,7 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	}
 
 	// Again, in case the synced files had a marker of their own.
-	writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled())
+	writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared)
 
 	if cfg.PruneWorktreesEnabled() {
 		pruneAfterSync(conn, localDir, opts)

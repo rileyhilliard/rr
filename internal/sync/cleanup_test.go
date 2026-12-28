@@ -151,6 +151,19 @@ func TestCleanup_WorktreeGone(t *testing.T) {
 			c.worktreeGone()
 			c.tree.errs = map[string]error{"/Users/me/code/gone": fs.ErrPermission}
 		}, kept},
+		{"the last worktree in a folder of them", func(c *ruleCase) {
+			c.worktreeGone()
+			c.tree.empty = map[string]bool{"/Users/me/code": true}
+		}, PruneWorktreeGone},
+		{"a copy made on the host", func(c *ruleCase) {
+			c.worktreeGone()
+			c.dir.name = "myapp@gone-backup"
+			c.rules.requested = true
+		}, kept},
+		{"another clone syncs there too", func(c *ruleCase) {
+			c.worktreeGone()
+			c.dir.marker.Shared = true
+		}, kept},
 		{"a worktree on a disk that isn't attached", func(c *ruleCase) {
 			c.worktreeGone()
 			c.moveSource("/Volumes/Ext/gone")
@@ -223,6 +236,17 @@ func TestCleanup_SourceGone(t *testing.T) {
 			c.rules.idleAfter = 0
 			c.rules.requested = true
 		}), kept},
+		{"another checkout or machine syncs there too", gone(func(c *ruleCase) {
+			c.dir.marker.Shared = true
+			c.rules.requested = true
+		}), kept},
+		{"shared with another checkout, and unused for longer than the limit", gone(func(c *ruleCase) {
+			c.dir.marker.Shared = true
+			c.idle()
+		}), PruneSourceGone},
+		{"a run without a sync used it a moment ago", gone(func(c *ruleCase) {
+			c.dir.marker.UsedAt = testNow.Add(-time.Minute)
+		}), kept},
 		{"a worktree's own directory doesn't wait for the limit", gone(func(c *ruleCase) {
 			c.sharedDir()
 			c.rename("other@feature")
@@ -280,9 +304,15 @@ func TestCleanup_SourceOnUnmountedDisk(t *testing.T) {
 		{"deleted from a disk that is attached", missing("/Volumes/Ext/app", func(c *ruleCase) {
 			c.tree.paths["/Volumes/Ext"] = true
 		}), PruneSourceGone},
-		{"an empty directory that isn't a mount point", missing("/Users/me/work/app", func(c *ruleCase) {
-			c.tree.paths["/Users/me/work"] = true
-			c.tree.empty = map[string]bool{"/Users/me/work": true}
+		{"a mount point somewhere else, or a folder whose only project was deleted", missing("/data/projects/app", func(c *ruleCase) {
+			c.tree.paths["/data"] = true
+			c.tree.empty = map[string]bool{"/data": true}
+			c.rules.requested = true
+		}), kept},
+		{"the same folder, unused for longer than the limit", missing("/data/projects/app", func(c *ruleCase) {
+			c.tree.paths["/data"] = true
+			c.tree.empty = map[string]bool{"/data": true}
+			c.idle()
 		}), PruneSourceGone},
 	})
 }
@@ -306,6 +336,9 @@ func TestCleanup_Idle(t *testing.T) {
 			c.oldMarker()
 			c.rules.requested = true
 		}), PruneIdle},
+		{"not synced for long, but a run used it since", idle(func(c *ruleCase) {
+			c.dir.marker.UsedAt = testNow.Add(-24 * time.Hour)
+		}), kept},
 		{"synced exactly the limit ago", func(c *ruleCase) {
 			c.dir.marker.SyncedAt = testNow.Add(-c.rules.idleAfter)
 		}, kept},

@@ -103,8 +103,8 @@ func (h prunableHost) prune(opts rrsync.PruneOptions) hostPruneOutcome {
 	return pruneConnectedHost(h.conn, h.localDir, h.lockCfg, opts)
 }
 
-// Only the host's lock says that a run is using its directory: the marker is
-// written after a sync, and rr exec doesn't write one at all.
+// Only the host's lock says that a run is using its directory: the marker
+// says when one last started.
 func TestPruneHost_TakesTheHostLock(t *testing.T) {
 	removed := func(h prunableHost) []rrsync.PrunedDir {
 		return []rrsync.PrunedDir{{Dir: h.gone, Reason: rrsync.PruneWorktreeGone}}
