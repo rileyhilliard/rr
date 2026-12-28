@@ -557,6 +557,67 @@ func TestLoadResolved_ExplicitConfigFromAnotherRepo(t *testing.T) {
 	}
 }
 
+// A config that doesn't parse still says which project this is, so rr doctor
+// shows where it syncs rather than where the current directory would.
+func TestLoad_InvalidConfigStillNamesProject(t *testing.T) {
+	base := t.TempDir()
+	config := filepath.Join(mkdirs(t, base, "myapp"), ConfigFileName)
+	require.NoError(t, os.WriteFile(config, []byte("version: [1\n"), 0o644))
+	t.Chdir(mkdirs(t, base, "myapp/src"))
+	newProjectCache(t)
+	require.Equal(t, "~/rr/src", ExpandRemote("~/rr/${PROJECT}"), "named before the config is found")
+
+	_, err := Load(config)
+	require.Error(t, err)
+
+	assert.Equal(t, "myapp", ProjectName())
+}
+
+// worktree_isolation: false belongs to the project that sets it. If isolation
+// stayed off for the next project, a worktree of that one would sync over its
+// main checkout's remote directory.
+func TestLoadResolved_WorktreeIsolationDoesNotCarryOver(t *testing.T) {
+	setup := func(t *testing.T) (isolationOff, worktree string) {
+		t.Helper()
+		parent := filepath.Dir(gitRepo(t))
+		repo := filepath.Join(parent, "myrepo")
+		initRepo(t, repo)
+		worktree = filepath.Join(parent, "feature")
+		git(t, repo, "worktree", "add", "-q", "-b", "feature", worktree)
+
+		isolationOff = filepath.Join(mkdirs(t, parent, "shared"), ConfigFileName)
+		require.NoError(t, os.WriteFile(isolationOff,
+			[]byte("version: 1\nsync:\n  worktree_isolation: false\n"), 0o644))
+		t.Chdir(worktree)
+		newProjectCache(t)
+		return isolationOff, worktree
+	}
+
+	t.Run("to a project without the key", func(t *testing.T) {
+		isolationOff, worktree := setup(t)
+		writeRRYAML(t, worktree)
+
+		_, err := LoadResolved(isolationOff)
+		require.NoError(t, err)
+		_, err = LoadResolved("")
+		require.NoError(t, err)
+
+		assert.Equal(t, "myrepo@feature", ProjectName())
+	})
+
+	t.Run("to no project config", func(t *testing.T) {
+		isolationOff, _ := setup(t)
+
+		_, err := LoadResolved(isolationOff)
+		require.NoError(t, err)
+		resolved, err := LoadResolved("")
+		require.NoError(t, err)
+		require.Empty(t, resolved.ProjectRoot)
+
+		assert.Equal(t, "myrepo@feature", ProjectName())
+	})
+}
+
 // A relative --config path names the same project as no flag at all, and keeps
 // naming it after the process changes directory: the name is only looked up
 // when something first expands it.
@@ -597,16 +658,24 @@ func TestLoadResolved_ConfigInRepoSubdirectoryKeepsRepoName(t *testing.T) {
 	worktree := filepath.Join(parent, "feature")
 	git(t, repo, "worktree", "add", "-q", "-b", "feature", worktree)
 
-	for _, origin := range []string{"", "git@example.com:user/upstream.git"} {
-		base := "myrepo"
-		if origin != "" {
-			git(t, repo, "remote", "add", "origin", origin)
-			base = "upstream"
+	origins := []struct {
+		name string
+		url  string
+		base string
+	}{
+		{name: "no origin", base: "myrepo"},
+		{name: "origin", url: "git@example.com:user/upstream.git", base: "upstream"},
+		{name: "origin that names no repo", url: filepath.Join(parent, "up", ".git"), base: "myrepo"},
+	}
+	for _, origin := range origins {
+		base := origin.base
+		if origin.url != "" {
+			git(t, repo, "config", "remote.origin.url", origin.url)
 		}
 		for checkout, want := range map[string]string{repo: base, worktree: base + "@feature"} {
 			writeRRYAML(t, mkdirs(t, checkout, "app"))
 			for _, cwd := range []string{"app", "app/src"} {
-				t.Run(want+" from "+cwd, func(t *testing.T) {
+				t.Run(origin.name+", "+want+" from "+cwd, func(t *testing.T) {
 					t.Chdir(mkdirs(t, checkout, cwd))
 					newProjectCache(t)
 
@@ -668,10 +737,58 @@ func TestProjectName_ThroughSymlink(t *testing.T) {
 	}
 }
 
-// A config in / has no directory name to use, and "/" would put the project's
-// remote directory above every other project's.
-func TestProjectDirName_FilesystemRoot(t *testing.T) {
-	assert.Equal(t, "project", projectDirName("/"))
+// Some projects have no directory name to use. Taken literally, "/" or ".."
+// would put the project's remote directory above every other project's.
+func TestProjectName_NoUsableName(t *testing.T) {
+	// fakeGit puts a git on PATH that answers as in a repo whose checkout is /,
+	// which a test can't create.
+	fakeGit := func(t *testing.T) {
+		t.Helper()
+		dir := t.TempDir()
+		script := `#!/bin/sh
+case "$*" in
+  "rev-parse --git-dir --git-common-dir --show-toplevel") printf '/.git\n/.git\n/\n' ;;
+  "rev-parse --path-format=absolute --git-common-dir") echo /.git ;;
+  *) exit 1 ;;
+esac
+`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T)
+	}{
+		{name: "current directory is /, no project config", setup: func(t *testing.T) {
+			t.Chdir("/")
+		}},
+		{name: "project config in /", setup: func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			setProjectRoot("/")
+		}},
+		{name: "repo at / without an origin", setup: func(t *testing.T) {
+			fakeGit(t)
+			t.Chdir(t.TempDir())
+		}},
+		{name: "origin is a parent directory", setup: func(t *testing.T) {
+			repo := gitRepo(t)
+			git(t, repo, "remote", "add", "origin", "..")
+			t.Chdir(repo)
+		}},
+		{name: "origin is the current directory", setup: func(t *testing.T) {
+			repo := gitRepo(t)
+			git(t, repo, "remote", "add", "origin", ".")
+			t.Chdir(repo)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newProjectCache(t)
+			tt.setup(t)
+			assert.Equal(t, "project", ProjectName())
+		})
+	}
 }
 
 // Directories that can't be read are compared as text.

@@ -47,12 +47,11 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 
-	// Apply the project's worktree-isolation preference so ${PROJECT}
-	// expansion reflects it from here on. Every entry point that loads a
-	// project config picks this up without extra wiring.
-	if cfg.Sync.WorktreeIsolation != nil {
-		SetWorktreeIsolation(*cfg.Sync.WorktreeIsolation)
-	}
+	// Apply the project's worktree-isolation preference (on by default) so
+	// ${PROJECT} expansion reflects it from here on. Every entry point that
+	// loads a project config picks this up without extra wiring.
+	isolation := cfg.Sync.WorktreeIsolation
+	SetWorktreeIsolation(isolation == nil || *isolation)
 
 	return cfg, nil
 }
@@ -370,6 +369,7 @@ func LoadResolved(explicitPath string) (*ResolvedConfig, error) {
 	if projectPath == "" {
 		// No project config found
 		setProjectRoot("")
+		SetWorktreeIsolation(true)
 		resolved.Project = DefaultConfig()
 		resolved.Source = GlobalOnly
 	} else {

@@ -333,29 +333,31 @@ func loadProjectFacts() projectFacts {
 // projectBaseNameIn names the project whose config is in root (empty without
 // a project config): the git repo's name, else the directory's.
 func projectBaseNameIn(root string) string {
-	if name := getGitRepoName(root); name != "" {
-		return name
+	name := getGitRepoName(root)
+	if name == "" {
+		name = projectDirName(root)
 	}
-	return projectDirName(root)
-}
-
-// projectDirName returns root's own name, or the current directory's when root
-// is empty.
-func projectDirName(root string) string {
-	if root == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return fallbackProjectName
-		}
-		return filepath.Base(cwd)
-	}
-	name := filepath.Base(root)
-	if name == string(filepath.Separator) {
-		// A config in / has no directory name. "/" would make ~/rr/${PROJECT}
-		// the parent of every project, and a sync deletes what isn't its own.
+	switch name {
+	case "", ".", "..", string(filepath.Separator):
+		// Not a directory name of its own (a project in /, for one). It would
+		// make ~/rr/${PROJECT} the parent of every project, or a directory
+		// above that, and a sync deletes what isn't its own.
 		return fallbackProjectName
 	}
 	return name
+}
+
+// projectDirName returns root's own name, or the current directory's when root
+// is empty. Empty when the current directory is unknown.
+func projectDirName(root string) string {
+	if root != "" {
+		return filepath.Base(root)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(cwd)
 }
 
 // getProject returns the project name for ${PROJECT} expansion.
@@ -413,12 +415,15 @@ func ListWorktreeNames(dir string) (names map[string]bool, ok bool) {
 func getGitRepoName(dir string) string {
 	// Try to get remote URL
 	url, err := gitOutput(dir, "remote", "get-url", "origin")
-	if err != nil {
-		// No git remote: name it after the main checkout's directory.
-		return mainCheckoutName(dir)
+	if err == nil {
+		if name := extractRepoName(url); name != "" {
+			return name
+		}
 	}
 
-	return extractRepoName(url)
+	// No git remote, or one that names no repo (a clone of /path/to/repo/.git):
+	// name it after the main checkout's directory.
+	return mainCheckoutName(dir)
 }
 
 // mainCheckoutName returns the directory name of the main checkout of dir's
