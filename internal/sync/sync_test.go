@@ -1238,6 +1238,53 @@ func TestStreamOutput_MixedDelimiters(t *testing.T) {
 	assert.Contains(t, output.String(), "line4")
 }
 
+// A line longer than the scanner's 64 KB limit must not stop the reader:
+// rsync would block on a full pipe while holding the lock.
+func TestStreamOutput_VeryLongLineDoesNotStall(t *testing.T) {
+	const longLen = 70000
+	pr, pw := io.Pipe()
+
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		defer pw.Close()
+		_, _ = pw.Write([]byte(strings.Repeat("x", longLen) + "\n"))
+		_, _ = pw.Write([]byte("rsync error: later line\n"))
+	}()
+
+	var output strings.Builder
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		streamOutput(pr, &output)
+	}()
+
+	select {
+	case <-writerDone:
+	case <-time.After(10 * time.Second):
+		_ = pr.Close()
+		t.Fatal("writer blocked: nothing read the pipe after the long line")
+	}
+	select {
+	case <-streamDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("streamOutput did not return after the writer finished")
+	}
+
+	lines := strings.Split(strings.TrimSuffix(output.String(), "\n"), "\n")
+	require.Greater(t, len(lines), 2, "long line should arrive in chunks")
+	assert.Equal(t, "rsync error: later line", lines[len(lines)-1])
+	assert.Equal(t, longLen, len(strings.Join(lines[:len(lines)-1], "")), "no bytes of the long line may be lost")
+}
+
+func TestScanLinesWithCR_ChunksLongLine(t *testing.T) {
+	data := []byte(strings.Repeat("a", maxLineChunk+10))
+	adv, tok, err := scanLinesWithCR(data, false)
+	require.NoError(t, err)
+	assert.Equal(t, maxLineChunk, adv)
+	assert.Len(t, tok, maxLineChunk)
+}
+
 func TestScanLinesWithCR(t *testing.T) {
 	tests := []struct {
 		name     string
