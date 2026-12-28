@@ -66,8 +66,9 @@ func TestHostLoop_IdleHostGivesUpItsLock(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran-on-b")
 	// last ends only once b has run its task and is unlocked again.
 	last := "while [ ! -e '" + marker + "' ] || [ -e '" + f.lockDir("b") + "' ]; do sleep 0.02; done"
+	f.dialing["b"] = func() { f.until("a is locked", func() bool { return f.isLocked("a") }) } // a gets last
 	result := f.run(context.Background(), Config{}, []string{"a", "b"},
-		TaskInfo{Name: "last", Command: last, AllowedHosts: []string{"a"}},
+		TaskInfo{Name: "last", Command: last},
 		TaskInfo{Name: "quick", Command: "touch '" + marker + "'", AllowedHosts: []string{"b"}})
 	assert.Equal(t, []string{"last@a", "quick@b"}, ranOn(result))
 }
