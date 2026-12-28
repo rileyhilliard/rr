@@ -49,7 +49,7 @@ Integration tests need SSH access. Options:
 ```bash
 ./scripts/ci-ssh-server.sh start
 eval $(./scripts/ci-ssh-server.sh env)
-go test -v ./tests/integration/... ./pkg/sshutil/...
+go test -v ./tests/integration/... ./pkg/sshutil/... ./internal/cli/... ./internal/host/...
 ./scripts/ci-ssh-server.sh stop
 ```
 
@@ -83,13 +83,13 @@ Commands emit structured JSON by default: phase events on stderr, command output
 
 ### Debug logging
 
-Set `RR_DEBUG=1` to print debug logs from the lock package (acquire, release, stale detection):
+Set `RR_DEBUG=1` to print debug logs from the lock package (acquire, release, stale detection, the queue), the watcher that stops orphaned remote commands (`pkg/sshutil/watcher.go`), and the task durations in `~/.rr/history`:
 
 ```bash
 RR_DEBUG=1 rr run "make test"
 ```
 
-No other package reads `RR_DEBUG`. For host selection and SSH problems, use `rr doctor` and `rr status --pretty`.
+Nothing else reads `RR_DEBUG`. For host selection and SSH problems, use `rr doctor` and `rr status --pretty`.
 
 ### Common debugging scenarios
 
@@ -109,11 +109,17 @@ rr doctor
 **Lock problems:**
 
 ```bash
-# Check lock status (default lock.dir is /tmp/rr-locks)
+# Who holds each host and who is waiting
+rr ps --pretty
+
+# Look at the lock directory itself (default lock.dir is /tmp/rr-locks)
 ssh your-host "ls -la /tmp/rr-locks/rr.lock/"
 
 # See lock holder
 ssh your-host "cat /tmp/rr-locks/rr.lock/info.json"
+
+# See the waiting runs' tickets
+ssh your-host "ls -la /tmp/rr-locks/rr.queue/"
 
 # Force release (careful!)
 rr unlock your-host
@@ -173,16 +179,18 @@ internal/
   exec/              # Command execution
   lock/              # Distributed locking
   parallel/          # Parallel task orchestration and per-task logs
+  hook/              # rr hook: matches an agent's shell command against `replaces:`
   deps/              # Task dependency resolution
   require/           # `require:` tool checks on remote hosts
   monitor/           # TUI dashboard
   output/            # Stream handling, test output formatters
   ui/                # TUI components
   doctor/            # Diagnostic checks
-  setup/             # SSH key setup
+  setup/             # SSH key setup, project stack detection
   errors/            # Structured errors
   logger/            # Debug logger (RR_DEBUG)
-  util/              # Shell quoting and string helpers
+  tty/               # Local terminal handling for --tty
+  util/              # Shell quoting and string helpers, machine ID
 pkg/sshutil/         # Reusable SSH utilities
 tests/integration/   # Integration tests
 scripts/             # CI SSH server, e2e tests, completions, install, git hook fallbacks
@@ -212,13 +220,12 @@ goreleaser release --snapshot --clean
 
 ## Release process
 
-1. Merge the release changes to `main`
+1. Merge the release changes to `main`, with the version's CHANGELOG.md entry
 2. Create a git tag: `git tag v1.2.3`
 3. Push the tag: `git push origin v1.2.3`
 4. `.github/workflows/release.yml` runs GoReleaser
 5. Binaries are uploaded to GitHub releases
 6. The Homebrew cask in `rileyhilliard/homebrew-tap` is updated automatically
-7. Add the version's entry to CHANGELOG.md
 
 See [releasing.md](releasing.md) for details.
 
@@ -229,7 +236,8 @@ The design is documented in [ARCHITECTURE.md](ARCHITECTURE.md), including:
 - The config schema and the global/project config split
 - The `rr run` flow (connect, lock, sync, execute)
 - Host selection and fallback
-- Lock management (atomic mkdir, stale detection)
+- Lock management (atomic mkdir, stale detection, queue)
+- Parallel and sharded tasks, and the agent hook
 - Output formatter detection
 - The `rr monitor` collection architecture
 

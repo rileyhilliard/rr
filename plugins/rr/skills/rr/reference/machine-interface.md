@@ -20,6 +20,8 @@ During `rr run`, `rr exec`, or `rr <task>`, phase events are emitted as JSON lin
 {"type":"phase","phase":"exec","status":"started","details":{"command":"make test"},"ts":"..."}
 ```
 
+That's a run with one candidate host. With several, rr takes the lock while it connects, so a run on a remote host has no `lock` events of its own.
+
 After the command finishes:
 ```json
 {"type":"result","status":"success","exit_code":0,"host":"m4-mini","duration_s":12.3,"details":{"exec_duration_s":10.1,"log_file":"/home/me/.rr/logs/run-20260115-103000/output.log"},"ts":"..."}
@@ -52,7 +54,7 @@ The connect event says where the command runs and why:
 | `--local` | `status: complete`, `host: local` (see below) | `local_flag` | none |
 | Local mode: `.rr.yaml` enables `local_fallback` and lists no `host`/`hosts`, or `local_fallback` is on and no hosts are configured at all; no `--host`/`--tag` | `status: complete`, `host: local` (see below) | `local_mode` | none |
 | No host reachable, `local_fallback` on | `status: warn`, `host: local` (see below), `details.local_fallback: true` | `hosts_unreachable` | `{reason}` |
-| Every host locked, `local_fallback` on | `status: warn`, `host: local` (see below), `details.local_fallback: true` | `all_hosts_locked` | `{reason, waited_s, holders}` |
+| Every host locked, `local_fallback: always`, and the local host (if any) isn't busy | `status: warn`, `host: local` (see below), `details.local_fallback: true` | `all_hosts_locked` | `{reason, waited_s, holders}` |
 
 The result of a `--local` or local-mode run carries the same value in `details.local_reason`; `details.fallback` appears only for runtime fallbacks, never alongside it. `--local` and local mode need no configured hosts. Transition note: rr binaries older than v0.27.0 report a `--local` run as a connect `warn` event with `reason: hosts_unreachable`. Treat that as `local_flag` when you passed `--local`.
 
@@ -74,6 +76,8 @@ In a parallel run, a host that can't be used is dropped for the rest of the run,
 
 These are informational: the run carries on, and a subtask fails only when no host is left for it. A subtask that was running when its connection dropped isn't moved, since it may have partly run. It fails with `Lost the connection before the command finished`. For a single `rr run` or task, that same error shows up as `details.error` on a failed result with `exit_code: -1`, and `log_file` still points at the partial output (tasks with `depends` don't write a run log, so they have no `log_file`).
 
+A single run with several hosts passes over a host whose lock it can't take in the same way: a `connect` `warn` with the `host`, `details.message` and `details.error`, and no `details.reason`. A `connect` `warn` with only `details.message` says rr removed a lock whose holder is gone.
+
 ### Config warnings
 
 Config problems that don't stop a run are reported once per invocation as a `config` phase event, before any other event:
@@ -82,7 +86,7 @@ Config problems that don't stop a run are reported once per invocation as a `con
 {"type":"phase","phase":"config","status":"warn","details":{"file":".rr.yaml","key":"output","message":"The 'output' section has no effect and is no longer supported","suggestion":"Remove the 'output:' block from .rr.yaml. Use --pretty for human-readable output."}}
 ```
 
-They cover unknown keys (usually typos), the removed `output:` section, the removed `defaults.host` global key, `pull:` on a parallel task, and `output:` on a non-parallel task. The deprecated `--verbose` flag emits the same event shape with `details.flag: "--verbose"` instead of `file`/`key`.
+They cover unknown keys (usually typos), the removed `output:` section, the removed `defaults.host` global key, `pull:` on a parallel task, `setup:` on a task with only `depends`, and `output:` on a non-parallel task. The deprecated `--verbose` flag emits the same event shape with `details.flag: "--verbose"` instead of `file`/`key`.
 
 ## Phase Event Schema
 
@@ -90,9 +94,9 @@ They cover unknown keys (usually typos), the removed `output:` section, the remo
 |-------|------|-------------|
 | `type` | string | `"phase"` or `"result"` |
 | `phase` | string | `"config"`, `"connect"`, `"sync"`, `"lock"`, `"exec"`, `"pull"` |
-| `status` | string | Phase: `"started"`, `"complete"`, `"failed"`, `"skipped"`, `"warn"`, `"waiting"` (lock and connect), `"yielded"` (lock), plus `"pruned"`/`"invalidated"` for sync. Result: `"success"`, `"failed"` |
+| `status` | string | Phase: `"started"`, `"complete"`, `"failed"`, `"skipped"`, `"warn"`, `"waiting"` (lock and connect), `"yielded"` (lock), `"info"` (exec: `details` has the `remote_cwd` or `path_rewrites` in use), plus `"pruned"`/`"invalidated"` for sync. Result: `"success"`, `"failed"` |
 | `host` | string | Host name (on complete/failed, lock `waiting` and `yielded`, and connect `warn`; on sync notices during parallel runs, the host that synced) |
-| `duration_s` | float | Duration in seconds (on complete) |
+| `duration_s` | float | Duration in seconds (on complete, and on a single run's result) |
 | `exit_code` | int | Process exit code (on result) |
 | `error` | string | Error message (on failed) |
 | `details` | object | Additional context (varies by phase) |
@@ -113,16 +117,16 @@ The `details` object on the result event can include:
 | `piped_exit_code` | `true` when zero tests ran and the command has a pipe, so the exit code may come from a later stage |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |
 | `local_reason` | `local_flag` or `local_mode` on a `--local` or local-mode run |
-| `fallback` | `{reason}` when rr ran locally because no host was reachable (`hosts_unreachable`), or `{reason, waited_s, holders}` when every host was locked (`all_hosts_locked`) |
+| `fallback` | `{reason}` when rr ran locally because no host was reachable (`hosts_unreachable`), or `{reason, waited_s, holders}` when every host was locked (`all_hosts_locked`; no `waited_s` when it didn't wait) |
 | `path_rewrites` | Count of local absolute paths rewritten to remote paths |
 | `remote_cwd` | Subdirectory (relative to the project root) the command ran in |
 | `broken_pipe` | `true` when the stdout consumer closed early (e.g. `\| head`) |
 
-Parallel tasks emit a single result event with no `host`. Its details hold `total`, `passed`, `failed` (all three count subtasks), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and parsed test failures or an `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
+Parallel tasks emit a single result event with no `host` or `duration_s`. Its details hold `total`, `passed`, `failed` (all three count subtasks), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and either `tests`, the parsed failures as `[{name, file, message}]`, or `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
 
-During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
+During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between or the run let the host go and came back to it. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
-A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` lists them. Nothing is wrong and there's nothing to do.
+A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the one that holds it now. Nothing is wrong and there's nothing to do.
 
 ## Informational Commands (JSON Envelope)
 
@@ -165,7 +169,7 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
 | `LOCK_HELD` | Another run held the host until the wait timed out | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone |
 | `LOCK_FAILED` | The host can't create or write the lock (`lock.dir` isn't writable, or the disk is full), and no other run holds it. From `rr unlock`: the lock is there but can't be removed | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir`. From `rr unlock`: fix permissions on the lock directory |
 | `COMMAND_FAILED` | Remote command failed | Check command output |
-| `DEPENDENCY_MISSING` | A required tool is missing: local or remote `rsync`, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
+| `DEPENDENCY_MISSING` | A required tool is missing: `rsync` on this machine, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
 | `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several; nothing ran. rr exits 130 | Don't retry on your own; the user stopped it |
 | `UNKNOWN` | Unclassified error | Read `message` |
 
@@ -173,9 +177,11 @@ Codes are set where the error is created, never guessed from the message. Transi
 
 ## Exit Code Contract
 
-When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart.
+When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. A task stopped by its `timeout` has `exit_code: 124`, and one whose `setup` failed has setup's exit code, both with `details.error`. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart.
 
 `rr doctor` and `rr provision` are the exceptions: their envelope says `success: true` when the command itself ran, and the exit code has the verdict. `rr provision` exits 1 when a host can't be checked or an install fails (see each `error`). `rr doctor` exits 1 when any check fails and 0 when there are only warnings. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
+
+`rr ps`, `rr prune` and `rr unlock` can print both: per-host data on stdout with `success: true`, then an error envelope on stderr, with exit 1. `rr ps` does it when no host answered (`SSH_CONNECTION_FAILED`), `rr prune` when a host was busy (`LOCK_HELD`) or failed (`RSYNC_FAILED`), and `rr unlock` when a lock couldn't be released.
 
 ## Non-Interactive Commands
 
@@ -273,7 +279,8 @@ IF .rr.yaml exists AND rr status shows healthy hosts:
 IF no .rr.yaml OR all hosts unhealthy:
   -> Check local_fallback (never / on-unreachable / always)
   -> on-unreachable or always: rr runs locally when no host is reachable
-     (always also falls back when every host stays locked past lock.wait_timeout)
+     (always also falls back when every host is locked: right away, or after
+     lock.wait_timeout when one of the holders was started from this machine)
   -> never: run commands locally yourself
 ```
 

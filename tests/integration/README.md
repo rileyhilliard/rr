@@ -23,7 +23,7 @@ Spin up a disposable SSH server with ephemeral keys. Works locally and in CI.
 
 # Set env vars and run tests
 eval $(./scripts/ci-ssh-server.sh env)
-go test -v ./tests/integration/... ./pkg/sshutil/...
+go test -v ./tests/integration/... ./pkg/sshutil/... ./internal/cli/... ./internal/host/...
 
 # Clean up
 ./scripts/ci-ssh-server.sh stop
@@ -63,7 +63,7 @@ RR_TEST_SKIP_SSH=1 go test ./tests/integration/...
 # Docker approach (recommended)
 ./scripts/ci-ssh-server.sh start
 eval $(./scripts/ci-ssh-server.sh env)
-go test -v ./tests/integration/... ./pkg/sshutil/...
+go test -v ./tests/integration/... ./pkg/sshutil/... ./internal/cli/... ./internal/host/...
 ./scripts/ci-ssh-server.sh stop
 
 # Or use make targets

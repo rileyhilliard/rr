@@ -295,6 +295,15 @@ func ValidateResolved(r *ResolvedConfig, opts ...ValidationOption) error {
 					fmt.Sprintf("Available hosts: %s. Add it to ~/.rr/config.yaml or remove it from .rr.yaml.", strings.Join(hostNames, ", ")))
 			}
 		}
+
+		// A typo in defaults.hosts would quietly shrink every task's choice.
+		for _, h := range r.Project.Defaults.Hosts {
+			if _, ok := r.Global.Hosts[h]; !ok {
+				return errors.New(errors.ErrHostNotFound,
+					fmt.Sprintf("'defaults.hosts' names host '%s' which doesn't exist in global config", h),
+					fmt.Sprintf("Available hosts: %s. Add it to ~/.rr/config.yaml or remove it from 'defaults.hosts' in .rr.yaml.", strings.Join(getHostNames(r.Global.Hosts), ", ")))
+			}
+		}
 	}
 
 	return nil

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `defaults.hosts` in `.rr.yaml` is the `hosts:` list for every task that has none of its own, so keeping most tasks off a small machine takes one line. A task's own list replaces it, and `hosts: []` lifts it. `rr run` and `rr exec` don't use it.
+
+### Fixed
+
+- `rr <task> --repeat` ignored the task's `hosts:` and could run it on any of the project's hosts. It now stays on the task's hosts, and `--host` outside them is refused.
+- `--repeat`, on a task or on `rr run`, skipped the `require:` check, so a missing tool looked like a failed test. It's reported as `DEPENDENCY_MISSING` now.
+- The docs' pytest-split example lost tests in projects that use pytest-randomly: each shard shuffled the suite its own way, some tests never ran, and every shard passed. If you copied it, add `-p no:randomly` to the command.
+- The docs said a host's `shell` applies to tasks. It only applies to `rr run` and `rr exec`, and tasks don't read `~/.bashrc` or `~/.zshrc` either. Set up a task's `PATH` with the host's `setup_commands` or `env`.
+- `--help` for `rr status`, `rr monitor`, `rr host list`, `rr host remove` and `rr unlock --all` described things these commands don't do. `rr host remove` now says that it also deletes the host's remote directory.
+
 ## [0.31.0] - 2026-12-28
 
 ### Breaking Changes

@@ -21,8 +21,8 @@ rr host add --name <name> --ssh "<alias>" --dir '~/rr/${PROJECT}' --skip-probe
 ```
 
 `--ssh` takes several comma-separated aliases (LAN first, then VPN); rr prefers
-earlier ones. Drop `--skip-probe` to test the connection and detect PATH
-differences while adding.
+earlier ones. Drop `--skip-probe` to test the connection to the first one
+before adding.
 
 To run on this machine (no remote, or in rotation with remotes, for example so
 concurrent agents queue on one lock):
@@ -57,11 +57,15 @@ Check the generated file:
   on one host. Vitest, Jest, Playwright and Bun work as they are, as in
   `run: npx vitest run {args}`, or `run: npm test -- {args}` when npm runs them.
   For others put `{shard}` and `{shards}` in `run:`. Node's own runner is
-  `node --test --test-shard={shard}/{shards} {args}`. `go test` can't split a
+  `node --test --test-shard={shard}/{shards} {args}`. With pytest-split, add
+  `-p no:randomly`: pytest-randomly gives each shard its own test order, so some
+  tests never run and every shard still passes. `go test` can't split a
   suite: make a `parallel:` task with one subtask per group of packages.
   `rr test --dry-run` shows what each shard runs.
 - **Hosts.** With no `hosts:` list, every global host is used. List hosts to
-  restrict the project to them, in preference order.
+  restrict the project to them, in preference order. If a host is too small for
+  most tasks, leave it out of `defaults.hosts` and give the tasks that can use
+  it their own `hosts:`.
 - **Sync.** A custom `sync.exclude` list replaces rr's defaults, so keep the
   defaults in it. Add large build outputs and data dirs. `.gitignore` is applied
   too.

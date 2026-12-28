@@ -90,6 +90,11 @@ type ProjectDefaults struct {
 	// Env contains environment variables applied to all tasks.
 	// These override host env but are overridden by task-specific env.
 	Env map[string]string `yaml:"env" mapstructure:"env"`
+
+	// Hosts is the hosts: list for every task that has none of its own.
+	// Loading copies it into those tasks (see applyDefaultHosts), so the rest
+	// of rr only reads TaskConfig.Hosts.
+	Hosts []string `yaml:"hosts,omitempty" mapstructure:"hosts"`
 }
 
 // Config represents the project-level .rr.yaml configuration file.

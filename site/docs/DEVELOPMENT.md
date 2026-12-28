@@ -13,7 +13,7 @@
 | `src/lib/collection.ts` | The only `astro:content` import outside routes |
 | `src/lib/markdown.ts` | Docs Markdown conventions: `@steamfield/ui/markdown`'s hast plugins and Shiki transformer, plus rr's link rewrite and h1 drop |
 | `src/lib/og.ts` | The social card layout and its fonts |
-| `src/components/landing/` | Landing sections (static React) and the islands: `MonitorStage`, `QueueBoard`, `CommandTabs`, `TerminalPlayer`, `InstallTabs` |
+| `src/components/landing/` | Landing sections (static React) and the islands: `MonitorStage`, `FlowDiagram`, `QueueBoard`, `CommandTabs`, `TerminalPlayer`, `InstallTabs` |
 | `src/scripts/site.ts` | Copy buttons, section-view and command-tab analytics, copy page and the TOC highlight |
 | `src/layouts/` | `BaseLayout` (head, header, footer) and `DocsLayout` (sidebar, TOC, pager) |
 

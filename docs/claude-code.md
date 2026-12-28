@@ -34,7 +34,7 @@ Once installed, Claude understands:
 Ask Claude to set up rr for your project. It runs `rr setup` from the project root, which:
 
 1. Detects the stack (`go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`) and writes a `.rr.yaml` with matching `require:` and `tasks:` when the project has none
-2. Reports the configured hosts and the remaining steps in order: adding hosts (remote machines, or this machine as a local host), checking SSH, testing execution, checking the tools each host needs
+2. Reports the configured hosts and the remaining steps in order: adding hosts (remote machines, or this machine as a local host), checking SSH, testing execution, checking the tools each host needs, splitting the test suite, pointing coding agents to rr
 3. Prints a guide for each step and its common failures
 
 The guide ships in the rr binary, so Claude only reads it when it runs `rr setup`. You can run `rr setup --pretty` yourself for the same report.
@@ -87,7 +87,7 @@ An agent that knows about rr still types `npx vitest run` or `go test ./...` out
    echo '{"tool_name":"Bash","tool_input":{"command":"npx vitest run"}}' | rr hook
    ```
 
-The agent can still run something locally by putting `RR_LOCAL=1` in front, which the message tells it. That covers the command and the rest of its line. Commands no task covers aren't affected, and neither is anything `rr hook` can't read. If you commit the hook and a teammate doesn't have rr installed, their agent shows a hook error but runs the command. To avoid the error, use `if command -v rr >/dev/null; then rr hook; fi` as the command.
+The agent can still run something locally by putting `RR_LOCAL=1` in front, which the message tells it. That covers the command and the rest of its line. Commands no task covers aren't affected, and neither is anything `rr hook` can't read. It also lets everything run when `CI` is set or the project has no host to run on. If you commit the hook and a teammate doesn't have rr installed, their agent shows a hook error but runs the command. To avoid the error, use `if command -v rr >/dev/null; then rr hook; fi` as the command.
 
 ## Plugin Structure
 
@@ -123,7 +123,7 @@ cp -r /path/to/rr/plugins/rr/skills/* ~/.claude/skills/
 | Host management | Adding, removing, listing hosts, including this machine as a local host |
 | Sync | Exclude/preserve patterns, rsync flags |
 | Locking | How distributed locks work, seeing who holds a host, unlocking stuck locks |
-| Tasks | Defining and running named tasks, passing args, parallel tasks, dependencies |
+| Tasks | Defining and running named tasks, passing args, parallel and sharded tasks, dependencies |
 | Output | JSON events, result details, error codes, exit codes |
 | Load balancing | Multi-host setup, failover behavior |
 | Troubleshooting | Common issues and fixes |

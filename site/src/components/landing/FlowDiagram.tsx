@@ -24,7 +24,7 @@ const HOLD_MS = 3000;
 /** Agent 1's subtasks hold every host and agents 2 and 3 wait. */
 const STILL_AT = 9000;
 const SUMMARY =
-  "Four coding agents on one laptop call rr. Each call is its own rr process, with no server in between. Agent 1 runs a parallel task, and its rr locks all three hosts, one subtask each. Agents 2 and 3 find every host locked and wait on the laptop, retrying every two seconds. When agent 1's run ends and the locks release, agent 2 has waited longest and takes the first host; agent 3 finds that taken and takes the second. Agent 4 arrives later and takes the free third host without waiting.";
+  "Four coding agents on one laptop call rr. Each call is its own rr process, with no server in between. Agent 1 runs a parallel task, and its rr locks all three hosts, one subtask each. Agents 2 and 3 find every host locked and wait on the laptop, retrying every two seconds. Each host's lock releases as its subtask ends. Agent 2 has waited longest and takes the first free host; agent 3 finds that taken and takes the second. Agent 4 arrives later and takes the free third host without waiting.";
 
 type Rect = { x: number; y: number; w: number; h: number };
 type Point = { x: number; y: number };
@@ -532,9 +532,7 @@ function Host({ g, i, view }: { g: Geometry; i: number; view: HostView }) {
       ? { text: "rsync", className: "fill-sync" }
       : view.phase === "test"
         ? { text: `tests ${Math.round(view.progress * 100)}%`, className: "fill-info" }
-        : view.phase === "hold"
-          ? { text: g.compact ? "done, held" : "done, held for the run", className: "fill-muted" }
-          : { text: "idle", className: "fill-muted" };
+        : { text: "idle", className: "fill-muted" };
   const who = holder
     ? g.compact
       ? holder.agent
@@ -595,9 +593,6 @@ function Host({ g, i, view }: { g: Geometry; i: number; view: HostView }) {
           rx={1}
           className={view.phase === "sync" ? "fill-sync" : "fill-info"}
         />
-      )}
-      {view.phase === "hold" && (
-        <rect x={box.x + pad} y={barY} width={barW} height={4} rx={1} className="fill-muted" />
       )}
     </g>
   );

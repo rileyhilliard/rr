@@ -237,13 +237,14 @@ Examples:
 var statusCmd = &cobra.Command{
 	Use:   "status",
 	Short: "Show connection and sync status",
-	Long: `Display the current status of remote hosts and sync state.
+	Long: `Check the connection to each of the project's hosts.
 
 Shows:
-  - Host connectivity
-  - Last sync time
-  - Lock status
-  - Configuration summary
+  - Each SSH alias, whether it connects and how fast
+  - The host a run tries first
+  - The remote directory this project syncs to
+
+For who holds each host's lock, use 'rr ps'.
 
 Examples:
   rr status
@@ -258,7 +259,7 @@ var monitorCmd = &cobra.Command{
 	Use:   "monitor",
 	Short: "Real-time system metrics dashboard for hosts",
 	Long: `Start an interactive TUI dashboard showing real-time system metrics
-for all configured hosts.
+for the project's hosts, or every configured host outside a project.
 
 Displays CPU, RAM, GPU (if available), and network metrics with
 color-coded status indicators and responsive layout.
@@ -436,7 +437,8 @@ var hostRemoveCmd = &cobra.Command{
 	Long: `Remove a host from your configuration.
 
 If no name is provided, shows a picker to select the host to remove.
-If you remove the default host, another host will be selected as the new default.
+If the host is reachable, this also deletes its remote directory, with
+${PROJECT} expanded for the directory you're in. It asks before removing.
 
 Examples:
   rr host remove           # Interactive selection
@@ -457,9 +459,9 @@ var hostListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
 	Short:   "List configured hosts",
-	Long: `List all hosts configured in your .rr.yaml file.
+	Long: `List all hosts configured in ~/.rr/config.yaml.
 
-Shows each host's name, SSH connections, and whether it's the default.
+Shows each host's name, SSH connections and directory.
 
 Examples:
   rr host list
@@ -650,7 +652,7 @@ func init() {
 	hostListCmd.Flags().BoolVar(&hostListJSON, "json", false, "output in JSON format")
 
 	// unlock command flags
-	unlockCmd.Flags().BoolVarP(&unlockAllFlag, "all", "a", false, "unlock all configured hosts")
+	unlockCmd.Flags().BoolVarP(&unlockAllFlag, "all", "a", false, "unlock the project's hosts, or every configured host outside a project")
 
 	// tasks command flags
 	tasksCmd.Flags().BoolVar(&tasksJSON, "json", false, "output in JSON format")

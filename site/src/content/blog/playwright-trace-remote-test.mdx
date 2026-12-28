@@ -59,4 +59,4 @@ tasks:
 
 Run `rr browser-test` from the project root, then look under `../browser-evidence/` for the failing test's archive. Choose a fresh destination when keeping evidence from separate runs. A pull copies files into the destination and can leave older, differently named traces there. A pull error is reported separately from the test's exit code.
 
-If you split the suite, put the pull on each subtask and give each shard its own remote Playwright output directory. Two shards that use `test-results/` on the same host can erase one another's evidence before rr gets to the pull. [rr artifact pulls](/docs/configuration/#pulling-files-back) and [how to split a test suite across machines](/blog/split-test-suite-across-machines/)
+If you split the suite, keep the pull on the task that has `shards:`, or put it on each subtask of a parallel task. rr pulls a shard's files as soon as the shard ends, before the next one on that host clears `test-results/`. Each shard's files land in a directory of their own under `dest`. [rr artifact pulls](/docs/configuration/#pulling-files-back) and [how to split a test suite across machines](/blog/split-test-suite-across-machines/)

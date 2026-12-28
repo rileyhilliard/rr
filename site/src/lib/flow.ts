@@ -3,7 +3,7 @@
 // on each host. A plain run tries the locks in `hosts:` order and takes the first
 // free host; when all are locked it waits on the laptop and retries every POLL_MS
 // (roundRobinWait in internal/cli/loadbalance.go). A parallel task starts one
-// worker per host, each holding its host's lock until the whole task ends
+// worker per host, each holding its host's lock until no subtask is left for it
 // (internal/parallel). This simulates the scenario once, in fixed steps, and the
 // diagram draws any moment of it.
 
@@ -18,7 +18,7 @@ export type FlowRun = {
   result: { ok: boolean; text: string };
 };
 
-export type SegmentKind = "probe-locked" | "probe-ok" | "sync" | "test" | "hold" | "result";
+export type SegmentKind = "probe-locked" | "probe-ok" | "sync" | "test" | "result";
 export type Segment = {
   run: number;
   host: number;
@@ -46,8 +46,8 @@ export const FLOW_RUNS: FlowRun[] = [
     arrive: 400,
     tasks: [
       { name: "test-api", syncMs: 900, testMs: 8400 },
-      { name: "test-web", syncMs: 900, testMs: 8000 },
-      { name: "test-jobs", syncMs: 900, testMs: 8200 },
+      { name: "test-web", syncMs: 900, testMs: 9800 },
+      { name: "test-jobs", syncMs: 900, testMs: 11100 },
     ],
     result: { ok: true, text: "3/3 passed" },
   },
@@ -78,7 +78,6 @@ type Worker =
   | { kind: "probe"; host: number; start: number; ms: number }
   | { kind: "waiting"; next: number }
   | { kind: "busy"; host: number; until: number }
-  | { kind: "holding"; host: number; since: number }
   | { kind: "done" };
 
 /** Runs the scenario: every lock attempt, sync, test and result as timed segments. */
@@ -143,17 +142,8 @@ export function simulate(runs: FlowRun[], hostCount: number): Segment[] {
         } else if (worker.kind === "waiting" && t >= worker.next) {
           mine[w] = { kind: "probe", host: parallel ? w : 0, start: t, ms: RETRY_PROBE_MS };
         } else if (worker.kind === "busy" && t >= worker.until) {
-          mine[w] = { kind: "holding", host: worker.host, since: t };
-        }
-      });
-      // Locks release when the run ends: a plain run's at once, a parallel task's
-      // only when every subtask is done.
-      if (mine.length > 0 && mine.every((w) => w.kind === "holding")) {
-        for (const [w, worker] of mine.entries()) {
-          if (worker.kind !== "holding") continue;
-          if (worker.since < t) {
-            segments.push({ run: i, host: worker.host, kind: "hold", start: worker.since, end: t });
-          }
+          // Every task here has a host of its own, so the host is free as soon
+          // as its task ends.
           holder[worker.host] = undefined;
           segments.push({
             run: i,
@@ -162,9 +152,9 @@ export function simulate(runs: FlowRun[], hostCount: number): Segment[] {
             start: t,
             end: t + RESULT_MS,
           });
-          (workers[i] as Worker[])[w] = { kind: "done" };
+          mine[w] = { kind: "done" };
         }
-      }
+      });
     });
   }
   return segments.sort((a, b) => a.start - b.start || a.host - b.host);
@@ -182,7 +172,7 @@ export type ChipView = {
 export type HostView = {
   holder?: number;
   task?: string;
-  phase: "free" | "sync" | "test" | "hold";
+  phase: "free" | "sync" | "test";
   /** 0..1 through the current phase. */
   progress: number;
 };
@@ -226,15 +216,12 @@ export function waitSpans(segments: Segment[], run: number): [number, number][] 
 
 export function sceneAt(segments: Segment[], runs: FlowRun[], hostCount: number, t: number): Scene {
   const active = segments
-    .filter((s) => covers(s, t) && s.kind !== "hold")
+    .filter((s) => covers(s, t))
     .map((segment) => ({ segment, at: (t - segment.start) / (segment.end - segment.start) }));
 
   const hosts: HostView[] = Array.from({ length: hostCount }, (_, host) => {
     const lock = segments.find(
-      (s) =>
-        s.host === host &&
-        (s.kind === "sync" || s.kind === "test" || s.kind === "hold") &&
-        covers(s, t),
+      (s) => s.host === host && (s.kind === "sync" || s.kind === "test") && covers(s, t),
     );
     if (!lock) return { phase: "free", progress: 0 };
     return {
@@ -281,8 +268,12 @@ export function sceneAt(segments: Segment[], runs: FlowRun[], hostCount: number,
     return { visible, state: waiting ? "waiting" : "trying", slot };
   });
 
+  // A parallel run has its result once the last subtask's is back.
   const results = runs.map((run, i) =>
-    segments.some((s) => s.run === i && s.kind === "result" && t >= s.end) ? run.result : undefined,
+    segments.filter((s) => s.run === i && s.kind === "result" && t >= s.end).length ===
+    run.tasks.length
+      ? run.result
+      : undefined,
   );
   return { chips, hosts, active, tags, results };
 }
@@ -316,12 +307,12 @@ export function flowSteps(segments: Segment[], runs: FlowRun[], hosts: string[])
     {
       at: release?.start ?? 0,
       title: `${runs[1]?.agent} gets ${name(second?.host)}`,
-      text: `${runs[0]?.agent}'s subtasks finish and all ${hosts.length} locks release together. Each waiting rr checks again every ${POLL_MS / 1000}s on its own timer. ${runs[1]?.agent} has waited longest, so it goes first and takes ${name(second?.host)}.`,
+      text: `${runs[0]?.agent}'s first subtask ends, and with none left for ${name(release?.host)}, that lock releases while the others run on. Each waiting rr checks again every ${POLL_MS / 1000}s. ${runs[1]?.agent} has waited longest, so it goes first and takes ${name(second?.host)}.`,
     },
     {
       at: bounce?.start ?? 0,
       title: `${runs[2]?.agent} gets ${name(third?.host)}`,
-      text: `${runs[2]?.agent} checks next, finds ${name(second?.host)} taken, and moves down the list to ${name(third?.host)}.`,
+      text: `${runs[2]?.agent} checks next, finds ${name(second?.host)} taken, and moves down the list to ${name(third?.host)}, free since another subtask ended.`,
     },
     {
       at: runs[last]?.arrive ?? 0,

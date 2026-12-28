@@ -19,7 +19,7 @@ const plain = (agent: string, arrive: number, testMs = 5000): FlowRun => ({
   result: { ok: true, text: "ok" },
 });
 
-const busy = (kind: string) => kind === "sync" || kind === "test" || kind === "hold";
+const busy = (kind: string) => kind === "sync" || kind === "test";
 
 describe("the diagram's simulation follows rr's host choice", () => {
   it("gives each plain run the first unlocked host, trying the locked ones on the way", () => {
@@ -46,7 +46,7 @@ describe("the diagram's simulation follows rr's host choice", () => {
     expect(waitSpans(segments, 1)).toHaveLength(1);
   });
 
-  it("locks a host per subtask of a parallel task and releases them all when the last ends", () => {
+  it("locks a host per subtask of a parallel task and releases each one when its subtask ends", () => {
     const parallel: FlowRun = {
       ...plain("p", 0),
       tasks: [
@@ -56,12 +56,16 @@ describe("the diagram's simulation follows rr's host choice", () => {
     };
     const segments = simulate([parallel], 2);
     expect(segments.filter((s) => s.kind === "probe-ok").map((s) => s.host)).toEqual([0, 1]);
-    const releases = segments.filter((s) => s.kind === "result").map((s) => s.start);
-    expect(new Set(releases).size).toBe(1);
-    // The shorter subtask's host stays locked, held, until the longer one ends.
-    const hold = segments.find((s) => s.kind === "hold");
-    expect(hold?.host).toBe(0);
-    expect(hold?.end).toBe(releases[0]);
+    const testEnd = (host: number) =>
+      segments.find((s) => s.kind === "test" && s.host === host)?.end ?? 0;
+    expect(testEnd(0)).toBeLessThan(testEnd(1));
+    // The shorter subtask's host is free while the longer one runs, and the run
+    // has no result until both are back.
+    const between = sceneAt(segments, [parallel], 2, testEnd(1) - 100);
+    expect(between.hosts.map((host) => host.phase)).toEqual(["free", "test"]);
+    expect(between.results).toEqual([undefined]);
+    const after = sceneAt(segments, [parallel], 2, testEnd(1) + 1000);
+    expect(after.results).toEqual([parallel.result]);
   });
 
   it("never puts two runs on one host at once", () => {

@@ -96,12 +96,14 @@ With locking enabled and a common lock directory, independent rr runs take an ex
 
 <QueueDemo caption="Each independent run locks its own host. When every host is busy, another run waits for a host to become available." />
 
-Linked worktrees sync to separate remote directories by default, named `repo@worktree`. This keeps one checkout's synced files apart from another's. The [configuration reference](/docs/configuration/) explains worktree isolation and host selection, including lock wait settings. Keep locking enabled and check local fallback settings if your intention is to run only on remote machines.
+Linked worktrees sync to separate remote directories by default, named `repo@worktree`. This keeps one checkout's synced files apart from another's. After you delete a worktree, a later sync removes its remote directory. The [configuration reference](/docs/configuration/) explains worktree isolation and host selection, including lock wait settings. Keep locking enabled and check local fallback settings if your intention is to run only on remote machines.
 
 ## What doesn't this isolate?
 
 rr doesn't manage ports or databases. Separate hosts avoid competition for a host-local listening port, but suites on different hosts can still connect to the same external database. Give those suites separate database names using the earlier setup, or serialize access to that service.
 
-Parallel subtasks within one rr task can run together on one host under its single lock. They share that worktree's remote directory. Give them separate output paths and apply port and database isolation within the task if they need it. The host lock separates independent runs; it doesn't make each subtask a separate environment.
+Subtasks of a parallel rr task run one at a time on each host, but the ones on the same host share that worktree's remote directory. Give them separate output paths. Subtasks on different hosts do run at the same time, so they need separate names in a shared database.
+
+Between two subtasks, rr lets a waiting run from another directory use the host. A server or database that the task left running there is still up when the other run starts, so give it a port of its own.
 
 A local host added with `rr host add --local` runs in your actual checkout without syncing. It still takes the host lock, so independent rr runs there queue, but it doesn't create another copy of your files. Processes launched outside rr can still use that machine's ports and services while an rr run holds the lock.

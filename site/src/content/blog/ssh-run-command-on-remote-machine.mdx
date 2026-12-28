@@ -155,6 +155,6 @@ rr connects and takes the host lock before checking requirements and syncing. An
 
 <CommandDemo command="run" caption='A real rr run "go test ./internal/lock/...": connect, lock, sync, then run the tests with output streamed back.' />
 
-The command's stdout and stderr stream back separately and pass through untouched in rr's default structured mode; rr's own JSON events go to stderr. The remote exit code becomes rr's exit code. Use `rr exec "make test"` to run against the existing remote files without syncing.
+The command's stdout and stderr stream back separately and pass through untouched in rr's default structured mode; rr's own JSON events go to stderr. The remote exit code becomes rr's exit code. If rr is killed or the connection drops, the host stops the command too, once its SSH server notices. Use `rr exec "make test"` to run against the existing remote files without syncing.
 
 The [configuration reference](/docs/configuration/) covers sync exclusions and remote shell setup. rr supplies default excludes for paths such as `.git` and preserves remote dependency directories such as `.venv` and `node_modules`. A host can also list several SSH aliases, which rr tries in parallel with preference for earlier entries. Those aliases need working LAN or tailnet routes; the test tools must already be installed.

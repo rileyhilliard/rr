@@ -1,6 +1,6 @@
 # Remote Environment Bootstrap
 
-The `require` field declares tools that must exist on remote hosts before commands run. rr verifies requirements after connecting and taking the lock, before file sync, so a missing tool fails fast. The check is skipped for local execution.
+The `require` field declares tools that must exist on remote hosts before commands run. rr verifies requirements after connecting and taking the lock, before file sync, so a missing tool fails fast. The check is skipped for local runs, unless they go through a `local: true` host. In a parallel task it runs before each subtask, and a missing tool moves that subtask to another host.
 
 ## Configuration
 
@@ -194,7 +194,7 @@ Run 'rr provision' to install missing tools.
 
 `rr run` and `rr exec` also accept `--skip-requirements` to bypass the check. Named tasks don't have that flag, so for a task the fix is `rr provision` or adding the tool to the host.
 
-In structured output this is an error envelope on stderr with code `DEPENDENCY_MISSING`. rr binaries before this release used `COMMAND_FAILED` for the same error, so match on either code plus a message starting `Missing required tools` if you need to support both.
+In structured output this is an error envelope on stderr with code `DEPENDENCY_MISSING`. rr binaries older than v0.27.0 used `COMMAND_FAILED` for the same error, so match on either code plus a message starting `Missing required tools` if you need to support both.
 
 ## Validation
 

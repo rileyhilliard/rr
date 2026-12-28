@@ -92,6 +92,8 @@ With `--pretty`, a failed test task prints a failure block (failing tests with `
 
 **Parallel task flags:** `--host`, `--tag`, `--local`, `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`.
 
+**Sharded task flags** (`shards:`): the single-command flags, plus `--shards N`, `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`. `--tail` and `--tty` are refused when the run is split, and `--stream`, `--fail-fast`, `--max-parallel` and `--no-logs` when it isn't (args without `--shards`, `--shards 1`, `--local`, or `--repeat` above 1).
+
 Run `rr <task> --help` to see a task's type, command or subtasks, and flags.
 
 ### `rr tasks`
@@ -147,6 +149,8 @@ Remove a host from config.
 rr host remove myserver
 rr host rm old-machine
 ```
+
+It asks for confirmation, so it needs a terminal. If the host is reachable, it also deletes the host's `dir` there, with `${PROJECT}` expanded for the directory you run it from.
 
 ## Diagnostics & Monitoring
 
@@ -243,7 +247,7 @@ rr pull --dry-run "dist/"
 
 ### `rr setup`
 
-Set up rr in the current project. Detects the stack (`go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`) and writes `.rr.yaml` with `require:` and `tasks:` when the project has none; never overwrites one. Returns `{hosts, project_config, created, stack, next_steps, guide}`: follow `next_steps` in order, using `guide` for how-tos and failures. A nested worktree without its own `.rr.yaml` fails with `CONFIG_NOT_FOUND` instead of writing one.
+Set up rr in the current project. Detects the stack (`go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`, `Makefile`) and writes `.rr.yaml` with `require:` and `tasks:` when the project has none; never overwrites one. Returns `{global_config, hosts, project_config, created, stack, next_steps, guide}`: follow `next_steps` in order, using `guide` for how-tos and failures. A nested worktree without its own `.rr.yaml` fails with `CONFIG_NOT_FOUND` instead of writing one.
 
 ```bash
 rr setup
@@ -282,7 +286,7 @@ rr ps                   # The project's hosts (all global hosts outside a projec
 rr ps --host m4-mini    # One host
 ```
 
-`data.hosts[]` has `name`, `status` (`free`, `busy`, `unreachable`), `holder` (`user`, `hostname`, `command`, `dir`, `pid`, `age_s`, `same_machine`) and `waiting[]` with the same fields plus `resuming`. Exits 1 only when no host answered.
+`data.hosts[]` has `name`, `status` (`free`, `busy`, `unreachable`), `holder` (`user`, `hostname`, `command`, `dir`, `pid`, `age_s`, `same_machine`) and `waiting[]` with the same fields plus `resuming`. `error` says why a host, or only its queue, couldn't be read. Exits 1 only when no host answered.
 
 ### `rr prune`
 
