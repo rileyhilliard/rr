@@ -36,6 +36,9 @@ var ReservedTaskNames = map[string]bool{
 	"pull":       true,
 	"logs":       true,
 	"provision":  true,
+	"ps":         true,
+	"locks":      true,
+	"hook":       true,
 }
 
 // ValidationOption controls validation behavior.
@@ -111,6 +114,10 @@ func Validate(cfg *Config, opts ...ValidationOption) error {
 		if err := validateTask(name, cfg.Tasks[name]); err != nil {
 			return errors.WrapWithCode(err, errors.ErrConfig, err.Error(), "Check your task config in .rr.yaml.")
 		}
+	}
+
+	if err := validateReplaces(cfg.Tasks); err != nil {
+		return errors.WrapWithCode(err, errors.ErrConfig, err.Error(), "Check 'replaces' in your .rr.yaml.")
 	}
 
 	// Validate lock config

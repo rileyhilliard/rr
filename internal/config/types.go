@@ -329,6 +329,13 @@ type TaskConfig struct {
 	// command on one host. FailFast and MaxParallel apply to the shards.
 	Shards int `yaml:"shards,omitempty" mapstructure:"shards"`
 
+	// Replaces lists the local commands this task stands in for. 'rr hook'
+	// stops a coding agent from running one of them on this machine and names
+	// the task to run instead.
+	// Simple: replaces: ["vitest run", "npm test"]
+	// In one directory: replaces: [{command: vitest, in: apps/web}]
+	Replaces []ReplacedCommand `yaml:"replaces,omitempty" mapstructure:"replaces"`
+
 	// ForwardArgs appends extra CLI arguments to each subtask's run command.
 	// Only valid for parallel tasks where all subtasks use a single run command (not steps).
 	// Enables: rr test-backend -k bond  (forwards "-k bond" to each subtask)

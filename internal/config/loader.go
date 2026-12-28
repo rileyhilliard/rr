@@ -600,12 +600,13 @@ func parseConfig(raw map[string]interface{}, path string) (*Config, error) {
 	// Start with defaults
 	cfg := DefaultConfig()
 
-	// Decode with custom decoders for DependencyItem and PullItem
+	// Decode with custom decoders for DependencyItem, PullItem and ReplacedCommand
 	var md mapstructure.Metadata
 	if err := decodeConfig(raw, cfg, &md, mapstructure.ComposeDecodeHookFunc(
 		mapstructure.StringToTimeDurationHookFunc(),
 		dependencyItemDecodeHook(),
 		pullItemDecodeHook(),
+		replacedCommandDecodeHook(),
 		localFallbackModeDecodeHook(),
 	)); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
