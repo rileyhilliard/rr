@@ -36,12 +36,13 @@ func TestCollector_parseLockSection_LiveLocalJobIsNotStale(t *testing.T) {
 	data, err := info.Marshal()
 	require.NoError(t, err)
 
-	got := c.parseLockSection(string(data))
+	const stoppedBeating = heartbeatPrefix + "1000 4600\n"
+	got := c.parseLockSection(stoppedBeating + string(data))
 	require.NotNil(t, got, "a running job keeps the lock")
 	assert.True(t, got.IsLocked)
 
 	info.JobPGID = 0
 	data, err = info.Marshal()
 	require.NoError(t, err)
-	assert.Nil(t, c.parseLockSection(string(data)), "without a job, age alone makes it stale")
+	assert.Nil(t, c.parseLockSection(stoppedBeating+string(data)), "without a job, age alone makes it stale")
 }
