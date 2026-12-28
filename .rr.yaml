@@ -42,7 +42,7 @@ sync:
 lock:
   enabled: true
   timeout: 5m
-  wait_timeout: 1m
+  wait_timeout: 5m
   stale: 10m
 
 # Named tasks for common commands

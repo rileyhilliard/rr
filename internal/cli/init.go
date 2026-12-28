@@ -615,7 +615,7 @@ func generateProjectConfigContent(vals *projectConfigValues) string {
 	sb.WriteString("  timeout: 5m\n")
 	sb.WriteString("\n")
 	sb.WriteString("  # How long to retry across hosts when all are locked\n")
-	sb.WriteString("  wait_timeout: 1m\n")
+	sb.WriteString("  wait_timeout: 5m\n")
 	sb.WriteString("\n")
 	sb.WriteString("  # When to consider a lock stale (holder probably crashed)\n")
 	sb.WriteString("  stale: 90s\n")

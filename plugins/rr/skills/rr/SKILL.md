@@ -245,7 +245,7 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 
 - **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. Set `shell: "bash -o pipefail -c"` on the host, or check `details.summary`/`failures`.
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-run`, or paths.
-- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (1m) for one to free up, then fails, or runs locally when `local_fallback: always` (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
+- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails, or runs locally when `local_fallback: always` (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.
 - **A `local: true` host runs in your checkout.** It's a host in rotation (locked, selected in order), but it doesn't sync: the run sees your working tree as it is, and its output files land there. `--local`, local mode and fallback runs go through it too, with its lock, setup and `require` checks. Projects with no `hosts:` list include it automatically. If rr is killed, the job it started keeps the lock until it exits.
 - **Parallel subtasks on the same host share one remote directory.** Have each write reports to its own path (`reports/unit.xml`, not `reports/junit.xml` for all). Pulled files land locally in `<dest>/<subtask>_<index>/`, named like the subtask's log file (`test:unit` first in the list lands in `test-unit_0/`).
@@ -324,7 +324,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 | `SSH_HOST_KEY` | Host not in `~/.ssh/known_hosts` yet: verify the fingerprint, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit` |
 | "command not found" | Add `setup_commands` or `shell: "zsh -l -c"` to the host; check `require` |
 | Sync slow | Add large dirs to `sync.exclude` |
-| `LOCK_HELD` / lock timeout | See who holds it with `rr ps`. Wait, or `rr unlock <host>` / `rr unlock --all` if the holder is gone |
+| `LOCK_HELD` / lock timeout | See who holds it with `rr ps`. Run it again later. Use `rr unlock <host>` only when that holder is gone; never `--all`, which frees live runs too |
 | `LOCK_FAILED` | The host can't create or write the lock. No other run holds it, so don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir` |
 | Unknown task flag error | Put task args after `--` |
 

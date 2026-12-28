@@ -179,15 +179,15 @@ func TestFallBackLocally(t *testing.T) {
 	}
 }
 
-func TestBuildAllHostsLockedError_NoForceUnlockMention(t *testing.T) {
+func TestBuildAllHostsLockedError_NamesHoldersWithoutUnlockAdvice(t *testing.T) {
 	lockedHosts := []hostAttempt{
 		{hostName: "m4-mini", lockHolder: "'rr test-backend' held by riley@mac (pid 46822, this machine)"},
 	}
 
 	err := buildAllHostsLockedError(lockedHosts, time.Minute)
-	assert.Contains(t, err.Error(), "rr unlock --all")
 	assert.Contains(t, err.Error(), "rr test-backend")
-	assert.NotContains(t, err.Error(), "--force-unlock")
+	assert.Contains(t, err.Error(), "rr ps")
+	assert.NotContains(t, err.Error(), "unlock", "the holders are live runs, so freeing their hosts would break them")
 }
 
 // mockLockDir is where the mock hosts below keep their locks, in each mock's

@@ -679,7 +679,7 @@ func DefaultConfig() *Config {
 		Lock: LockConfig{
 			Enabled:     true,
 			Timeout:     5 * time.Minute,
-			WaitTimeout: 1 * time.Minute,
+			WaitTimeout: 5 * time.Minute,
 			Stale:       90 * time.Second,
 			Dir:         "/tmp/rr-locks",
 		},

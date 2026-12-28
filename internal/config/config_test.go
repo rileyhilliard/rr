@@ -1839,7 +1839,7 @@ func TestLockWaitTimeout_ViperDefault(t *testing.T) {
 
 	cfg, err := Load(path)
 	require.NoError(t, err)
-	assert.Equal(t, time.Minute, cfg.Lock.WaitTimeout)
+	assert.Equal(t, 5*time.Minute, cfg.Lock.WaitTimeout)
 }
 
 func TestSyncConfig_PruneWorktreesEnabled(t *testing.T) {
