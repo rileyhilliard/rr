@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"math"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -1088,7 +1089,31 @@ func parseLinuxNetwork(procNetDev string) ([]NetworkInterface, error) {
 	return interfaces, nil
 }
 
-// parseNvidiaSMI parses GPU metrics from nvidia-smi CSV output.
+// nvidiaSMIFieldCount is the number of CSV columns the monitor command asks
+// nvidia-smi for: name, utilization, memory used, memory total, temperature, power.
+const nvidiaSMIFieldCount = 6
+
+// gpuRow is one parsed nvidia-smi line. A column nvidia-smi reports as missing
+// (empty, [N/A], [Not Supported]) has its has* flag false.
+type gpuRow struct {
+	name        string
+	util        float64
+	memUsedMiB  int64
+	memTotalMiB int64
+	temp        float64
+	power       float64
+	hasUtil     bool
+	hasMemUsed  bool
+	hasMemTotal bool
+	hasTemp     bool
+	hasPower    bool
+}
+
+// parseNvidiaSMI parses GPU metrics from nvidia-smi CSV output, one line per GPU.
+// Several GPUs combine into one GPUMetrics: mean utilization, summed memory and
+// power, highest temperature. The name is "<n>x <model>" when every GPU is the
+// same model and "<n> GPUs" otherwise. A line that doesn't parse is skipped; an
+// error is returned only when no line parses.
 func parseNvidiaSMI(output string) (*GPUMetrics, error) {
 	output = strings.TrimSpace(output)
 
@@ -1105,60 +1130,127 @@ func parseNvidiaSMI(output string) (*GPUMetrics, error) {
 		return nil, nil
 	}
 
-	fields := strings.Split(output, ",")
-	if len(fields) < 6 {
-		return nil, fmt.Errorf("nvidia-smi output has insufficient fields: expected 6, got %d", len(fields))
-	}
-
-	metrics := &GPUMetrics{}
-	metrics.Name = strings.TrimSpace(fields[0])
-
-	utilStr := strings.TrimSpace(fields[1])
-	if utilStr != "" && utilStr != "[N/A]" {
-		util, err := strconv.ParseFloat(utilStr, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU utilization '%s': %w", utilStr, err)
+	var rows []gpuRow
+	var firstErr error
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
 		}
-		metrics.Percent = util
-	}
-
-	memUsedStr := strings.TrimSpace(fields[2])
-	if memUsedStr != "" && memUsedStr != "[N/A]" {
-		memUsed, err := strconv.ParseInt(memUsedStr, 10, 64)
+		row, err := parseNvidiaSMIRow(line)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU memory used '%s': %w", memUsedStr, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
-		metrics.MemoryUsed = memUsed * 1024 * 1024
+		rows = append(rows, row)
 	}
 
-	memTotalStr := strings.TrimSpace(fields[3])
-	if memTotalStr != "" && memTotalStr != "[N/A]" {
-		memTotal, err := strconv.ParseInt(memTotalStr, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU memory total '%s': %w", memTotalStr, err)
-		}
-		metrics.MemoryTotal = memTotal * 1024 * 1024
+	if len(rows) == 0 {
+		return nil, firstErr
+	}
+	return combineGPURows(rows), nil
+}
+
+// parseNvidiaSMIRow parses one nvidia-smi CSV line. The five numeric columns are
+// taken from the right so a comma inside the GPU name stays in the name.
+func parseNvidiaSMIRow(line string) (gpuRow, error) {
+	fields := strings.Split(line, ",")
+	if len(fields) < nvidiaSMIFieldCount {
+		return gpuRow{}, fmt.Errorf("nvidia-smi output has insufficient fields: expected %d, got %d", nvidiaSMIFieldCount, len(fields))
 	}
 
-	tempStr := strings.TrimSpace(fields[4])
-	if tempStr != "" && tempStr != "[N/A]" {
-		temp, err := strconv.Atoi(tempStr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU temperature '%s': %w", tempStr, err)
-		}
-		metrics.Temperature = temp
-	}
+	nameEnd := len(fields) - (nvidiaSMIFieldCount - 1)
+	row := gpuRow{name: strings.TrimSpace(strings.Join(fields[:nameEnd], ","))}
+	values := fields[nameEnd:]
 
-	powerStr := strings.TrimSpace(fields[5])
-	if powerStr != "" && powerStr != "[N/A]" {
-		power, err := strconv.ParseFloat(powerStr, 64)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse GPU power '%s': %w", powerStr, err)
-		}
-		metrics.PowerWatts = int(power)
+	var err error
+	if row.util, row.hasUtil, err = parseGPUNumber(values[0], "utilization"); err != nil {
+		return gpuRow{}, err
 	}
+	memUsed, hasMemUsed, err := parseGPUNumber(values[1], "memory used")
+	if err != nil {
+		return gpuRow{}, err
+	}
+	memTotal, hasMemTotal, err := parseGPUNumber(values[2], "memory total")
+	if err != nil {
+		return gpuRow{}, err
+	}
+	row.memUsedMiB, row.hasMemUsed = int64(memUsed), hasMemUsed
+	row.memTotalMiB, row.hasMemTotal = int64(memTotal), hasMemTotal
+	if row.temp, row.hasTemp, err = parseGPUNumber(values[3], "temperature"); err != nil {
+		return gpuRow{}, err
+	}
+	if row.power, row.hasPower, err = parseGPUNumber(values[4], "power"); err != nil {
+		return gpuRow{}, err
+	}
+	return row, nil
+}
 
-	return metrics, nil
+// parseGPUNumber parses one nvidia-smi numeric column. Empty and bracketed
+// values such as [N/A] or [Not Supported] report ok=false with no error.
+func parseGPUNumber(raw, what string) (value float64, ok bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || (strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")) {
+		return 0, false, nil
+	}
+	value, err = strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to parse GPU %s '%s': %w", what, raw, err)
+	}
+	return value, true, nil
+}
+
+// combineGPURows folds per-GPU rows into one GPUMetrics. Missing values are left
+// out of the mean and the sums rather than counted as zero.
+func combineGPURows(rows []gpuRow) *GPUMetrics {
+	var (
+		utilSum, powerSum float64
+		utilCount         int
+		maxTemp           float64
+		metrics           GPUMetrics
+	)
+	for _, row := range rows {
+		if row.hasUtil {
+			utilSum += row.util
+			utilCount++
+		}
+		if row.hasMemUsed {
+			metrics.MemoryUsed += row.memUsedMiB * 1024 * 1024
+		}
+		if row.hasMemTotal {
+			metrics.MemoryTotal += row.memTotalMiB * 1024 * 1024
+		}
+		if row.hasTemp && row.temp > maxTemp {
+			maxTemp = row.temp
+		}
+		if row.hasPower {
+			powerSum += row.power
+		}
+	}
+	if utilCount > 0 {
+		metrics.Percent = utilSum / float64(utilCount)
+	}
+	metrics.Temperature = int(math.Round(maxTemp))
+	metrics.PowerWatts = int(powerSum)
+	metrics.Name = combinedGPUName(rows)
+	return &metrics
+}
+
+// combinedGPUName names a group of GPUs: the model for one, "<n>x <model>" when
+// all match, "<n> GPUs" when they differ.
+func combinedGPUName(rows []gpuRow) string {
+	first := rows[0].name
+	if len(rows) == 1 {
+		return first
+	}
+	for _, row := range rows[1:] {
+		if row.name != first {
+			return fmt.Sprintf("%d GPUs", len(rows))
+		}
+	}
+	return fmt.Sprintf("%dx %s", len(rows), first)
 }
 
 // Precompiled regexes for Apple Silicon GPU parsing (hot path: every tick per macOS host).
