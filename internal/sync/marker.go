@@ -19,11 +19,15 @@ import (
 // in BuildArgs so --delete never removes it.
 const sourceMarkerFile = ".rr-source"
 
+// cloneIDFile holds the clone ID, inside the clone's git common dir.
+const cloneIDFile = "rr-clone-id"
+
 // SourceMarker records the provenance of a remote sync directory.
 type SourceMarker struct {
 	SourcePath string    `json:"source_path"`
 	Hostname   string    `json:"hostname"`
 	MachineID  string    `json:"machine_id,omitempty"`
+	CloneID    string    `json:"clone_id,omitempty"`
 	Branch     string    `json:"branch,omitempty"`
 	Head       string    `json:"head,omitempty"`
 	Worktree   string    `json:"worktree,omitempty"`
@@ -59,21 +63,49 @@ type SyncOptions struct {
 type machine struct {
 	Hostname string
 	ID       string // util.MachineID(); "" when the platform has none
+	CloneID  string // the synced clone's ID; only set when ID is ""
 }
 
-// localMachine describes the machine running rr.
-func localMachine() machine {
+// localMachine describes the machine running rr, syncing localDir.
+func localMachine(localDir string) machine {
 	hostname, _ := os.Hostname()
-	return machine{Hostname: hostname, ID: util.MachineID()}
+	return machineFor(hostname, util.MachineID(), localDir)
+}
+
+// machineFor describes a machine syncing localDir. Without a platform ID,
+// as in most slim containers, the clone gets one: a recreated container
+// usually has a new hostname, while the clone's volume stays.
+func machineFor(hostname, platformID, localDir string) machine {
+	m := machine{Hostname: hostname, ID: platformID}
+	if platformID == "" {
+		m.CloneID = cloneID(localDir)
+	}
+	return m
+}
+
+// cloneID returns the random ID of the git clone holding localDir, creating it
+// on first use, or "" outside git or when it can't be saved. It's in the common
+// dir because pruning judges a directory by the clone's worktree list, which
+// every worktree of the clone shares and no other clone does.
+func cloneID(localDir string) string {
+	commonDir := config.GitCommonDir(localDir)
+	if commonDir == "" {
+		return ""
+	}
+	return util.SavedID(filepath.Join(commonDir, cloneIDFile))
 }
 
 // syncedBy reports whether the marker was written from machine m. The
 // machine ID decides when both sides have one, since macOS renames the
-// hostname per network. Markers from rr versions before machine_id fall back
-// to the hostname.
+// hostname per network. Without that, a matching clone ID is proof enough, and
+// anything else (markers from older rr versions, another clone) falls back to
+// the hostname.
 func (s SourceMarker) syncedBy(m machine) bool {
 	if s.MachineID != "" && m.ID != "" {
 		return s.MachineID == m.ID
+	}
+	if s.CloneID != "" && s.CloneID == m.CloneID {
+		return true
 	}
 	return s.Hostname == m.Hostname
 }
@@ -104,7 +136,7 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 	}
 
 	current := filepath.Clean(localDir)
-	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine()) {
+	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine(localDir)) {
 		return
 	}
 
@@ -140,7 +172,7 @@ func writeSourceMarker(conn *host.Connection, localDir string) {
 		return
 	}
 
-	marker := buildSourceMarker(localDir)
+	marker := buildSourceMarker(localDir, localMachine(localDir))
 	data, err := json.Marshal(marker)
 	if err != nil {
 		return
@@ -152,12 +184,12 @@ func writeSourceMarker(conn *host.Connection, localDir string) {
 }
 
 // buildSourceMarker gathers local provenance (path, machine, git state).
-func buildSourceMarker(localDir string) SourceMarker {
-	self := localMachine()
+func buildSourceMarker(localDir string, self machine) SourceMarker {
 	marker := SourceMarker{
 		SourcePath: filepath.Clean(localDir),
 		Hostname:   self.Hostname,
 		MachineID:  self.ID,
+		CloneID:    self.CloneID,
 		SyncedAt:   time.Now(),
 	}
 
