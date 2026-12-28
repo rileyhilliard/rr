@@ -349,7 +349,7 @@ func TestExtractTaskFailures_EmptyOutput(t *testing.T) {
 	assert.False(t, hasTail)
 }
 
-// A subtask's error is the same {code, message, suggestion} object as
+// A subtask's error is the same {code, message, cause, suggestion} object as
 // details.error elsewhere, not the pretty-printed text.
 func TestExtractTaskFailures_StructuredError(t *testing.T) {
 	cause := errors.WrapWithCode(&ssh.ExitMissingError{}, errors.ErrSSH,
