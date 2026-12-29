@@ -48,6 +48,7 @@ type ParallelTaskOptions struct {
 // RunParallelTask executes a parallel task group.
 // Returns the aggregate exit code and any error.
 func RunParallelTask(opts ParallelTaskOptions) (int, error) {
+	start := time.Now()
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag)
 	if err != nil {
@@ -83,6 +84,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		StartTime:   start,
 		MaxParallel: task.MaxParallel,
 		FailFast:    task.FailFast,
 		OutputMode:  determineOutputMode(opts, task),
@@ -462,6 +464,7 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 			"passed": result.Passed,
 			"failed": result.Failed,
 			"hosts":  subtasksPerHost(result),
+			"timing": result.Timing,
 		}
 		if result.Skipped > 0 {
 			details["skipped"] = result.Skipped
@@ -500,6 +503,7 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 		}
 		WritePhaseEvent(PhaseEvent{
 			Type:     "result",
+			Duration: result.Duration.Seconds(),
 			Status:   map[bool]string{true: "success", false: "failed"}[result.Success() && len(hidden) == 0],
 			ExitCode: &exitCode,
 			Details:  details,

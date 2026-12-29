@@ -1,0 +1,161 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/rileyhilliard/rr/internal/parallel"
+	"github.com/rileyhilliard/rr/internal/parallel/logs"
+)
+
+func TestTimingLockWait(t *testing.T) {
+	for _, tc := range []struct {
+		name, phase string
+		args        []string
+	}{
+		{"pinned", "lock", []string{"run", "--host", "dev", "true"}},
+		{"balanced", "connect", []string{"run", "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, cfg := writeMachineLockConfigs(t, "[box, dev]")
+			project := "version: 1\nhosts: [box, dev]\nlock: {timeout: 15s, wait_timeout: 15s, dir: " + cfg.Dir + "}\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".rr.yaml"), []byte(project), 0o600))
+			held := holdLocalHostLock(t, cfg)
+			p := startRR(t, dir, tc.args...)
+			require.Eventually(t, func() bool {
+				return strings.Contains(p.stderr.String(), `"phase":"`+tc.phase+`","status":"waiting"`)
+			}, 10*time.Second, 20*time.Millisecond, "run never queued")
+			require.NoError(t, held.Release())
+			require.NoError(t, p.wait(t, 20*time.Second), p.stderr.String())
+
+			events := parseEvents(t, p.stderr.String())
+			result := resultEvent(t, events)
+			assert.Equal(t, "dev", result.Host)
+			timing := result.Details["timing"].(map[string]any)
+			queue := timing["queue_s"].(float64)
+			assert.Positive(t, queue)
+			// The result includes work outside these phases. Allow half a
+			// millisecond of rounding per field, even on a busy machine.
+			used := timing["connect_s"].(float64) + queue + timing["exec_s"].(float64)
+			assert.LessOrEqual(t, used, result.Duration+0.0015, "connect and queue must count the wait once")
+		})
+	}
+}
+
+func TestTimingWithoutPhases(t *testing.T) {
+	writeGlobalConfig(t, "version: 1\n")
+	dir := inProject(t, `version: 1
+tasks:
+  prepare:
+    run: sleep 0.01
+  suite:
+    depends: [prepare]
+    run: sleep 0.01
+  broken:
+    setup: sleep 0.01
+    run: sleep 0.005 && exit 7
+  blocked:
+    setup: sleep 0.005 && exit 8
+    run: exit 9
+`)
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		code    int
+		setup   bool
+		minExec float64
+	}{
+		{"failed command", []string{"run", "sleep 0.005 && exit 3"}, 3, false, 0.005},
+		{"failed task", []string{"broken"}, 7, true, 0.005},
+		{"failed setup", []string{"blocked"}, 8, true, 0},
+		{"dependencies", []string{"suite"}, 0, false, 0.02},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := runRR(t, dir, "", append([]string{tc.args[0], "--no-phases", "--local"}, tc.args[1:]...)...)
+			require.Equal(t, tc.code, out.code, out.stderr)
+			events := parseEvents(t, out.stderr)
+			require.Len(t, events, 1)
+			result := resultEvent(t, events)
+			require.Contains(t, result.Details, "timing")
+			timing := result.Details["timing"].(map[string]any)
+			require.Len(t, timing, 5)
+			for _, field := range []string{"connect_s", "queue_s", "sync_s"} {
+				assert.Equal(t, 0.0, timing[field], field)
+			}
+			setup, exec := timing["setup_s"].(float64), timing["exec_s"].(float64)
+			assert.Equal(t, tc.setup, setup > 0)
+			if tc.minExec == 0 {
+				assert.Zero(t, exec)
+			} else {
+				assert.GreaterOrEqual(t, exec, tc.minExec)
+			}
+			assert.LessOrEqual(t, setup+exec, result.Details["exec_duration_s"].(float64)+0.001)
+		})
+	}
+}
+
+func TestTimingMilliseconds(t *testing.T) {
+	d := parallel.PhaseDurations{Sync: 5 * time.Millisecond, Exec: 1500 * time.Microsecond}
+	data, err := json.Marshal(d.Seconds())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"connect_s":0,"queue_s":0,"sync_s":0.005,"setup_s":0,"exec_s":0.002}`, string(data))
+}
+
+func TestTimingRepeatSummary(t *testing.T) {
+	writeGlobalConfig(t, "version: 1\n")
+	dir := inProject(t, "version: 1\ntasks:\n  check: {setup: 'sleep 0.01', run: 'exit 4'}\n")
+	for _, args := range [][]string{{"check"}, {"run", "exit 4"}} {
+		t.Run(args[0], func(t *testing.T) {
+			out := runRR(t, dir, "", append([]string{args[0], "--no-phases", "--local", "--repeat", "2"}, args[1:]...)...)
+			require.Equal(t, 1, out.code, out.stderr)
+			result := resultEvent(t, parseEvents(t, out.stderr))
+			require.Positive(t, result.Duration)
+			require.Contains(t, result.Details, "timing")
+			data, err := os.ReadFile(filepath.Join(result.Details["log_dir"].(string), "summary.json"))
+			require.NoError(t, err)
+			var summary struct {
+				Duration float64               `json:"duration_s"`
+				Timing   map[string]any        `json:"timing"`
+				Tasks    []logs.TaskResultJSON `json:"task_results"`
+			}
+			require.NoError(t, json.Unmarshal(data, &summary))
+			assert.Equal(t, result.Duration, summary.Duration)
+			require.Equal(t, result.Details["timing"], summary.Timing)
+			require.Len(t, summary.Tasks, 2)
+			host := summary.Timing["hosts"].(map[string]any)["local"].(map[string]any)
+			assert.Equal(t, args[0] == "check", host["setup_s"].(float64) > 0)
+			assert.Equal(t, summary.Timing["exec_s"], host["exec_s"])
+			for _, task := range summary.Tasks {
+				d, err := time.ParseDuration(task.Duration)
+				require.NoError(t, err)
+				assert.Positive(t, task.DurationS)
+				assert.Equal(t, d.Seconds(), task.DurationS)
+			}
+		})
+	}
+}
+
+func TestTimingLegacySummary(t *testing.T) {
+	writeGlobalConfig(t, "version: 1\n")
+	dir := inProject(t, "version: 1\n")
+	const name = "suite-20250101-120000"
+	path := filepath.Join(os.Getenv("HOME"), ".rr", "logs", name)
+	require.NoError(t, os.MkdirAll(path, 0o700))
+	old := []byte(`{"duration":"2s","task_results":[{"task_name":"one","duration":"1s"}]}`)
+	require.NoError(t, os.WriteFile(filepath.Join(path, "summary.json"), old, 0o600))
+	out := runRR(t, dir, "", "logs")
+	require.Zero(t, out.code, out.stderr)
+	assert.Contains(t, out.stdout, name)
+	var summary logs.SummaryJSON
+	require.NoError(t, json.Unmarshal(old, &summary))
+	assert.Equal(t, "2s", summary.Duration)
+	require.Len(t, summary.TaskResults, 1)
+	assert.Equal(t, "1s", summary.TaskResults[0].Duration)
+}

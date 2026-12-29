@@ -179,7 +179,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	setupCommands := config.GetMergedSetupCommands(wf.Resolved.Project, hostCfg)
 
 	// Create exec options with setup commands and step handler for multi-step tasks
-	execOpts := &exec.TaskExecOptions{
+	execOpts := exec.TaskExecOptions{
 		SetupCommands: setupCommands,
 		StepHandler:   stepHandlerFor(task, wf.PhaseDisplay, opts.Quiet),
 		TTY:           opts.TTY,
@@ -193,7 +193,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	}
 	execCtx, stopTimer := withTaskTimeout(wf.Context(), task)
 	defer stopTimer()
-	result, err := exec.ExecuteTask(execCtx, wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
+	result, err := wf.executeTask(execCtx, *task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
@@ -241,7 +241,7 @@ func RunTask(opts TaskOptions) (int, error) {
 			fmt.Printf("\n%s\n", lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(failureHint))
 		}
 	} else {
-		wf.Reporter.CommandComplete(result.ExitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.commandComplete(result.ExitCode, execDuration)
 	}
 
 	printLogTail(logPath, opts.Tail)
@@ -404,6 +404,11 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 
 	result, err := executor.Execute(ctx, plan)
 	execDuration := time.Since(execStart)
+	for _, stage := range result.StageResults {
+		for _, command := range stage.TaskResults {
+			wf.durations.Exec += command.Duration
+		}
+	}
 	streamHandler.Flush()
 
 	if wf.Context().Err() != nil {
@@ -439,7 +444,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		// be dead code that reads as coverage. Surfacing zero-test subtasks in
 		// dependency chains needs output capture plumbed through the executor.
 	} else {
-		wf.Reporter.CommandComplete(exitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.commandComplete(exitCode, execDuration)
 	}
 
 	return exitCode, nil
@@ -1199,6 +1204,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 // runTaskRepeated runs a task N times in parallel across available hosts.
 // Used for flake detection - run the same task multiple times to surface intermittent failures.
 func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, localFlag bool) (int, error) {
+	start := time.Now()
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
 	if err != nil {
@@ -1266,6 +1272,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		StartTime:   start,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,

@@ -48,6 +48,7 @@ const (
 
 // Config holds configuration for parallel execution.
 type Config struct {
+	StartTime   time.Time     // Invocation start, or zero to start at Run.
 	MaxParallel int           // Max concurrent tasks (0 = unlimited)
 	FailFast    bool          // Stop on first failure
 	Timeout     time.Duration // Per-task timeout (0 = no timeout)
@@ -139,6 +140,7 @@ func DefaultConfig() Config {
 
 // Result holds the aggregate result of parallel execution.
 type Result struct {
+	Timing      Timing
 	TaskResults []TaskResult  // Results for passed and failed tasks
 	Duration    time.Duration // Total wall-clock time
 	HostsUsed   []string      // Hosts that executed tasks

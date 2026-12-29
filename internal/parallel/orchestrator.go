@@ -40,6 +40,7 @@ type Orchestrator struct {
 
 	resultsMu   sync.Mutex
 	results     []TaskResult
+	durations   map[string]PhaseDurations
 	hostReached bool
 	atWork      map[string]bool // hosts that have their lock, or gave it to others for a while
 	// handedBack has the index of each task reported as moving to another
@@ -69,6 +70,7 @@ func NewOrchestrator(tasks []TaskInfo, hosts map[string]config.Host, hostOrder [
 		connect:  connectWithin(connectTimeout(cfg, resolved)),
 		// Run replaces it with one for the configured mode.
 		outputMgr:  NewOutputManager(OutputNone, false),
+		durations:  make(map[string]PhaseDurations),
 		results:    make([]TaskResult, 0, len(tasks)),
 		atWork:     make(map[string]bool),
 		handedBack: make(map[int]bool),
@@ -96,13 +98,17 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 	defer o.outputMgr.Close()
 	o.outputMgr.InitTasks(o.tasks) // Show all tasks as pending upfront
 
-	startTime := time.Now()
+	startTime := o.config.StartTime
+	if startTime.IsZero() {
+		startTime = time.Now()
+	}
 	if len(o.hosts) == 0 {
 		o.runLocal(ctx)
 	} else {
 		o.runOnHosts(ctx)
 	}
 	result := o.buildResult(time.Since(startTime))
+	result.Timing = o.timing(startTime)
 	result.Stopped = !stoppedByFailFast(ctx) && slices.ContainsFunc(result.TaskResults, func(r TaskResult) bool {
 		return errors.IsCode(r.Error, errors.ErrInterrupted)
 	})
@@ -129,6 +135,7 @@ func (o *Orchestrator) runOnHosts(ctx context.Context) {
 // (see the CLI's resolveTargetHosts), so it never comes here.
 func (o *Orchestrator) runLocal(ctx context.Context) {
 	worker := &localWorker{orchestrator: o}
+	defer func() { o.durations[host.LocalAlias] = worker.durations }()
 	for i := range o.tasks {
 		if stoppedByFailFast(ctx) {
 			return
@@ -151,7 +158,12 @@ func (o *Orchestrator) runLocal(ctx context.Context) {
 func (o *Orchestrator) startWorkers(ctx context.Context, hostNames []string) {
 	for _, hostName := range hostNames {
 		worker := &hostWorker{orchestrator: o, hostName: hostName, host: o.hosts[hostName]}
-		o.workers.Go(func() { worker.run(ctx) })
+		o.workers.Go(func() {
+			worker.run(ctx)
+			o.resultsMu.Lock()
+			o.durations[hostName] = worker.durations
+			o.resultsMu.Unlock()
+		})
 	}
 }
 

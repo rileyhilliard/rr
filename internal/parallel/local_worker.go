@@ -16,6 +16,7 @@ import (
 type localWorker struct {
 	orchestrator *Orchestrator
 	setups       setupResults
+	durations    PhaseDurations
 }
 
 // executeTask runs a single task locally.
@@ -53,8 +54,8 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	result.Ran = true
 	result.StartTime = time.Now()
 	exitCode, err := rrexec.RunLocalCommand(execCtx, cmd)
-	result.Output = output.finish()
 	result.EndTime = time.Now()
+	result.Output = output.finish()
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	result.ExitCode = exitCode
 	if err != nil {
@@ -77,7 +78,9 @@ func (w *localWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
 		cmd := w.command(command, env)
 		cmd.Stdout = &output
 		cmd.Stderr = &output
+		start := time.Now()
 		exitCode, err := rrexec.RunLocalCommand(ctx, cmd)
+		w.durations.Setup += time.Since(start)
 		return setupError(exitCode, err, output.String())
 	})
 }

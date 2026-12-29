@@ -1,0 +1,92 @@
+package parallel
+
+import "time"
+
+// PhaseDurations accumulates work on one host before rounding for output.
+type PhaseDurations struct {
+	Connect, Queue, Sync, Setup, Exec time.Duration
+}
+
+// AddLock splits acquisition at the first notice that the lock was held.
+// Taking a free lock is part of connecting.
+func (d *PhaseDurations) AddLock(start, waiting time.Time) {
+	end := time.Now()
+	if !waiting.IsZero() {
+		d.Queue += end.Sub(waiting)
+		end = waiting
+	}
+	d.Connect += end.Sub(start)
+}
+
+// PhaseTiming describes a single run or one host of a parallel run.
+type PhaseTiming struct {
+	Connect float64 `json:"connect_s"`
+	Queue   float64 `json:"queue_s"`
+	Sync    float64 `json:"sync_s"`
+	Setup   float64 `json:"setup_s"`
+	Exec    float64 `json:"exec_s"`
+}
+
+func (d PhaseDurations) Seconds() PhaseTiming {
+	return PhaseTiming{
+		Connect: d.Connect.Round(time.Millisecond).Seconds(),
+		Queue:   d.Queue.Round(time.Millisecond).Seconds(),
+		Sync:    d.Sync.Round(time.Millisecond).Seconds(),
+		Setup:   d.Setup.Round(time.Millisecond).Seconds(),
+		Exec:    d.Exec.Round(time.Millisecond).Seconds(),
+	}
+}
+
+// Timing sums command time across subtasks. Hosts overlap, so exec_s can
+// exceed the result's duration_s, the elapsed time of the invocation.
+type Timing struct {
+	Hosts map[string]PhaseTiming `json:"hosts"`
+	Tasks []TaskTiming           `json:"tasks"`
+	Exec  float64                `json:"exec_s"`
+}
+
+// TaskTiming has a start offset only if the command ran, even when it was zero.
+type TaskTiming struct {
+	Task  string   `json:"task"`
+	Host  string   `json:"host"`
+	Start *float64 `json:"start_s,omitempty"`
+	Exec  float64  `json:"exec_s"`
+}
+
+// timing walks the plan in order. Results arrive in completion order and
+// fail-fast can leave a task without one.
+func (o *Orchestrator) timing(start time.Time) Timing {
+	byTask := make(map[string]*TaskResult, len(o.results))
+	for i := range o.results {
+		r := &o.results[i]
+		byTask[r.ID()] = r
+	}
+	timing := Timing{Hosts: make(map[string]PhaseTiming), Tasks: make([]TaskTiming, len(o.tasks))}
+	var total time.Duration
+	for i := range o.tasks {
+		task := &o.tasks[i]
+		entry := &timing.Tasks[i]
+		entry.Task, entry.Host = task.Name, NoHost
+		r := byTask[task.ID()]
+		if r == nil {
+			continue
+		}
+		entry.Host = r.Host
+		if !r.Ran {
+			continue
+		}
+		offset := r.StartTime.Sub(start).Round(time.Millisecond).Seconds()
+		// Sum the displayed durations so the totals agree with the subtasks.
+		elapsed := r.Duration.Round(time.Millisecond)
+		entry.Start, entry.Exec = &offset, elapsed.Seconds()
+		total += elapsed
+		host := o.durations[r.Host]
+		host.Exec += elapsed
+		o.durations[r.Host] = host
+	}
+	for name, d := range o.durations {
+		timing.Hosts[name] = d.Seconds()
+	}
+	timing.Exec = total.Seconds()
+	return timing
+}
