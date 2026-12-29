@@ -1061,13 +1061,38 @@ func ExecutePullPhase(wf *WorkflowContext, pullItems []config.PullItem, dest str
 // nothing to pull the lock is released at once. It reports whether the user
 // stopped rr during the pull, for the caller to exit 130. Once the pull is
 // over the run is complete, so a signal during the release doesn't count.
-func (w *WorkflowContext) pullThenRelease(pullItems []config.PullItem, dest string) (interrupted bool) {
+//
+// exitCode is the command's. If the run turns out to have lost its lock, the
+// result says so (see reportLostLock).
+func (w *WorkflowContext) pullThenRelease(pullItems []config.PullItem, dest string, exitCode int) (interrupted bool) {
 	ExecutePullPhase(w, pullItems, dest)
 	interrupted = len(pullItems) > 0 && w.Context().Err() != nil
 	if w.Lock != nil {
 		w.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+		if w.Lock.Lost() {
+			w.reportLostLock(exitCode)
+		}
 	}
 	return interrupted
+}
+
+// lostLockDetail is the result detail of a run that lost its lock while it was
+// using the host.
+const lostLockDetail = "lock_lost"
+
+// reportLostLock marks the result of a run that another one took the host over
+// from. If its command failed, that's the likely reason, so it goes under
+// details.error, unless there's an error already.
+func (w *WorkflowContext) reportLostLock(exitCode int) {
+	w.AddResultDetail(lostLockDetail, true)
+	if _, explained := w.ResultDetails["error"]; explained || exitCode == 0 {
+		return
+	}
+	err := lock.LostError(w.Conn.Name)
+	w.AddResultDetail("error", ErrorToJSON(err))
+	if PrettyMode() {
+		fmt.Fprintf(os.Stderr, "\n%s\n", err.Error())
+	}
 }
 
 // inPlacePull returns a pullFunc that copies from srcDir on this machine,

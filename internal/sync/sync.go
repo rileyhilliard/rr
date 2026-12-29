@@ -132,6 +132,9 @@ func Sync(conn *host.Connection, localDir string, cfg config.SyncConfig, progres
 // invalidation (cfg.Invalidations), the provenance marker, rsync, then a prune
 // pass (see Prune). Notices from each step go through the callbacks on opts;
 // see SyncOptions for the nil defaults and for what DryRun skips.
+//
+// It returns an ErrLock error when the run doesn't hold the host's lock any
+// more. Nothing was synced then.
 func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer, opts *SyncOptions) error {
 	// Skip sync for connections that run in the local project dir (local
 	// fallback or a local host) - we're already working with local files
@@ -180,6 +183,10 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	// Warn if the remote dir was last synced from a different tree/machine
 	shared := checkSourceMarker(conn, localDir, opts)
 
+	// Before the user's flags, so an --rsync-path of theirs wins.
+	recordFlags, refused := recordServer(conn)
+	cfg.Flags = slices.Concat(recordFlags, cfg.Flags)
+
 	args, err := BuildArgs(conn, localDir, cfg)
 	if err != nil {
 		return err
@@ -224,12 +231,19 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 		// (errors/warnings) to both the buffer and progress
 		streamPipes(stdout, stderr, progress, stderrWriter)
 
-		if err := cmd.Wait(); err != nil {
+		err = cmd.Wait()
+		if refusal := refused(stderrBuf.String()); refusal != nil {
+			return refusal
+		}
+		if err != nil {
 			return handleRsyncError(err, conn.Name, stderrBuf.String())
 		}
 	} else {
 		// No progress output, just run and wait
 		output, err := cmd.CombinedOutput()
+		if refusal := refused(string(output)); refusal != nil {
+			return refusal
+		}
 		if err != nil {
 			return handleRsyncError(err, conn.Name, string(output))
 		}
@@ -263,6 +277,26 @@ func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) {
 		Details: map[string]interface{}{"code": "prune_failed", "error": err.Error()},
 	})
 }
+
+// recordServer has the host put the rsync it's about to run for this run on
+// record with the run's other commands (see sshutil.JobRecorder), so that a run
+// that takes the host over can wait for it or stop it. It returns the flags for
+// that, and what to call with rsync's stderr once it's over: that returns an
+// error when the host kept rsync from starting, because this run lost it.
+func recordServer(conn *host.Connection) (flags []string, refused func(stderr string) error) {
+	recorder, ok := conn.Client.(sshutil.JobRecorder)
+	if !ok {
+		return nil, neverRefused
+	}
+	command, refused := recorder.RecordedProgram("rsync")
+	if command == "rsync" {
+		return nil, refused
+	}
+	return []string{"--rsync-path=" + command}, refused
+}
+
+// neverRefused is recordServer's refused for an rsync that isn't on record.
+func neverRefused(string) error { return nil }
 
 // BuildArgs constructs the rsync command arguments.
 // Exported for testing command construction without running rsync.

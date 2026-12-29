@@ -115,7 +115,7 @@ func writeTestSSHConfig(t *testing.T, alias string, addr *net.TCPAddr) {
 	require.NoError(t, os.MkdirAll(sshDir, 0o700))
 	keyFile := filepath.Join(sshDir, "id_test")
 	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(block), 0o600))
-	config := fmt.Sprintf("Host %s\n  HostName %s\n  Port %d\n  IdentityFile %s\n  IdentitiesOnly yes\n",
+	config := fmt.Sprintf("Host %s\n  HostName %s\n  Port %d\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n",
 		alias, addr.IP, addr.Port, keyFile)
 	require.NoError(t, os.WriteFile(filepath.Join(sshDir, "config"), []byte(config), 0o600))
 }
@@ -163,9 +163,17 @@ func (h *pullTestHost) serveConn(conn net.Conn, config *ssh.ServerConfig) {
 
 // serveSession runs the session's command and checks the lock before it
 // reports the exit status, so rr is still waiting on the command that
-// removed the lock when the events are read.
+// removed the lock when the events are read. As with sshd, the command gets a
+// session of its own, and the signals rr sends it.
 func (h *pullTestHost) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
+	cmd := &exec.Cmd{}
 	for req := range reqs {
+		if req.Type == "signal" && cmd.Process != nil {
+			var payload struct{ Name string }
+			_ = ssh.Unmarshal(req.Payload, &payload)
+			signals := map[string]syscall.Signal{"INT": syscall.SIGINT, "KILL": syscall.SIGKILL}
+			_ = syscall.Kill(-cmd.Process.Pid, signals[payload.Name])
+		}
 		if req.Type != "exec" {
 			_ = req.Reply(false, nil)
 			continue
@@ -173,13 +181,19 @@ func (h *pullTestHost) serveSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		var payload struct{ Command string }
 		_ = ssh.Unmarshal(req.Payload, &payload)
 		_ = req.Reply(true, nil)
+		cmd = exec.Command("sh", "-c", payload.Command)
+		cmd.Dir = os.Getenv("HOME") // where sshd starts a command
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, ch.Stderr()
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		_ = cmd.Start()
 		go func() {
-			cmd := exec.Command("sh", "-c", payload.Command)
-			cmd.Dir = os.Getenv("HOME") // where sshd starts a command
-			cmd.Stdout, cmd.Stderr = ch, ch.Stderr()
-			_ = cmd.Run()
+			_ = cmd.Wait()
 			h.noteLock()
-			status := struct{ Status uint32 }{uint32(cmd.ProcessState.ExitCode())}
+			code := cmd.ProcessState.ExitCode()
+			if ended := cmd.ProcessState.Sys().(syscall.WaitStatus); ended.Signaled() {
+				code = 128 + int(ended.Signal())
+			}
+			status := struct{ Status uint32 }{uint32(code)}
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(status))
 			_ = ch.Close()
 		}()

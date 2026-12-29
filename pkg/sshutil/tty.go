@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/util"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -16,6 +17,10 @@ const DefaultTerm = "xterm-256color"
 // ttyCloseWait bounds the wait for a cancelled TTY session to wind down
 // after it's closed.
 const ttyCloseWait = time.Second
+
+// ttyRefused is the exit code of a TTY command that was kept from starting (see
+// JobDir). A command can exit with it too, so it isn't enough to go by.
+const ttyRefused = 97
 
 // WindowSize is a terminal size in character cells.
 type WindowSize struct {
@@ -91,6 +96,13 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 	session.Stdout = opts.Output
 	session.Stderr = opts.Output
 
+	job := c.jobs.newJob()
+	if job != nil {
+		// The PTY has no stderr of its own for a marker, so a refusal is the
+		// exit code, with the key gone.
+		script := job.start("$PPID", fmt.Sprintf("exit %d", ttyRefused))
+		cmd = fmt.Sprintf("sh -c %s || exit %d; %s", util.ShellQuote(script), ttyRefused, cmd)
+	}
 	if err := session.Start(cmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't start: %s", cmd),
@@ -110,6 +122,11 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 
 	select {
 	case <-ctx.Done():
+		if job != nil {
+			// A command that ignores the hangup runs on.
+			c.execWithin(interruptGrace, job.markStopped())
+			job.leave()
+		}
 		session.Close()
 		select {
 		case <-done: //nolint:errcheck // cancelled: the exit code is 130 whatever Wait says
@@ -117,6 +134,12 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 		}
 		return 130, ctx.Err()
 	case runErr := <-done:
+		if !IsConnectionLost(runErr) {
+			job.over()
+		}
+		if job != nil && exitCodeFromError(runErr) == ttyRefused && c.lacksKey(job.dir) {
+			return -1, job.dir.Refused
+		}
 		return waitResult(runErr)
 	}
 }

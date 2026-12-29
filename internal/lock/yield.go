@@ -160,7 +160,7 @@ func (l *Lock) resumeWith(info *LockInfo) {
 	l.infoMu.Lock()
 	defer l.infoMu.Unlock()
 	l.Info = info
-	l.released = false
+	l.released, l.lost = false, false
 }
 
 // heartbeatRunning reports whether StartHeartbeat was called and not stopped.

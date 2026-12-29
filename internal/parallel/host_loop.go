@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/lock"
 )
 
 // This file is what one host does over a run: when it connects, locks, takes
@@ -212,11 +213,7 @@ func (w *hostWorker) runTasks(ctx context.Context) bool {
 // another host. It returns false when the host can't take more tasks.
 func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	if err := w.claimHost(task.Name); err != nil {
-		reason := ConnectionLost
-		if errors.IsCode(err, errors.ErrLock) {
-			reason = LockLost
-		}
-		w.leaveWithTask(ctx, task, reason, err)
+		w.leaveWithTask(ctx, task, orLockLost(ConnectionLost, err), err)
 		return false
 	}
 	if check := w.orchestrator.config.CheckTask; check != nil {
@@ -232,12 +229,17 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 
 	w.orchestrator.outputMgr.TaskSyncing(task.Name, task.Index, w.hostName)
 	if err := w.ensureSync(); err != nil {
-		w.leaveWithTask(ctx, task, SyncFailed, err)
+		err = w.orLockLostError(err)
+		w.leaveWithTask(ctx, task, orLockLost(SyncFailed, err), err)
 		return false
 	}
 	setupErr := w.ensureSetup(ctx, task.TaskInfo)
 	if ctx.Err() != nil { // the task never started
 		w.orchestrator.schedule.putBack(task)
+		return false
+	}
+	if setupErr = w.orLockLostError(setupErr); errors.IsCode(setupErr, errors.ErrLock) {
+		w.leaveWithTask(ctx, task, LockLost, setupErr)
 		return false
 	}
 
@@ -247,11 +249,35 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		result.ExitCode, result.Error, result.EndTime = 1, setupErr, time.Now()
 	} else {
 		result = w.runCommand(ctx, task.TaskInfo)
+		if errors.IsCode(result.Error, errors.ErrLock) { // refused, so it never ran
+			w.leaveWithTask(ctx, task, LockLost, result.Error)
+			return false
+		}
+		if result.ExitCode != 0 && result.Error == nil && w.hostLock.Lost() {
+			result.Error = lock.LostError(w.hostName)
+		}
 	}
 	w.orchestrator.record(result) // before finish, so fail-fast stops the run before another task gets the slot
 	w.orchestrator.schedule.finish(task)
 	w.orchestrator.afterTask(task.TaskInfo, result) // after finish, so a slow pull holds no slot
 	return true
+}
+
+// orLockLostError is err, or if another run took the host over meanwhile, that:
+// it's what made the step fail. nil stays nil.
+func (w *hostWorker) orLockLostError(err error) error {
+	if err == nil || errors.IsCode(err, errors.ErrLock) || !w.hostLock.Lost() {
+		return err
+	}
+	return lock.LostError(w.hostName)
+}
+
+// orLockLost is why the host leaves the run, given the step that failed with err.
+func orLockLost(reason RequeueReason, err error) RequeueReason {
+	if errors.IsCode(err, errors.ErrLock) {
+		return LockLost
+	}
+	return reason
 }
 
 // leaveWithTask takes the host out of the run because of cause and puts back
