@@ -56,7 +56,7 @@ func TestAcquireSyncLock_Interrupted(t *testing.T) {
 			waiting := host.NewLocalHostConnection("dev", config.Host{Local: true})
 			waiting.Client = &signalingClient{SSHClient: conn.Client}
 
-			_, err := acquireSyncLock(waiting, cfg)
+			_, err := acquireSyncLock(waiting, cfg, nil)
 
 			require.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
 			var left []string
