@@ -373,5 +373,6 @@ func acquireSyncLock(conn *host.Connection, cfg config.LockConfig) (*lock.Lock, 
 		}
 		return nil, lock.InterruptedError(conn.Name, interrupted)
 	}
+	lck.StartHeartbeat() // a sync can take longer than lock.stale
 	return lck, err
 }

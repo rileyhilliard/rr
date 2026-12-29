@@ -143,7 +143,7 @@ func (l *Lock) infoForResume() (*LockInfo, lockState) {
 		return nil, lockReleased
 	}
 	state := lockHeld
-	if held, err := l.stillOurs(); err != nil {
+	if _, held, err := l.stillOurs(); err != nil {
 		debugf("yielding on %s: %v", l.conn.Name, err)
 	} else if !held {
 		state = lockStolen

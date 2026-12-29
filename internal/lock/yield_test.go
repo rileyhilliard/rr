@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -324,7 +323,7 @@ func TestYield_FailedReleaseCanBeRetried(t *testing.T) {
 	held := holdLock(t, conn, cfg)
 	other := connIn(otherDir)
 	waiter := JoinQueue(other, cfg, "waiter")
-	client.refuse = func(cmd string) bool { return strings.HasPrefix(cmd, "rm -rf") }
+	client.refuse = removesLock
 
 	yielded, err := held.Yield(context.Background(), cfg)
 	require.True(t, rrerrors.IsCode(err, rrerrors.ErrLockFailed), "got %v", err)
