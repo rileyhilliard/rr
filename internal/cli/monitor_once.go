@@ -127,6 +127,10 @@ func monitorOnceCommand(hostsFilter string, asJSON bool) error {
 		return err
 	}
 
+	if err := checkLooks("rr monitor --once", scope.order, scope.hosts); err != nil {
+		return err
+	}
+
 	collector := scope.newCollector()
 	collector.SetTimeout(scope.timeout)
 	defer collector.Close()
