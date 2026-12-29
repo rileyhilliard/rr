@@ -1,6 +1,21 @@
 package cli
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/rileyhilliard/rr/internal/load"
+)
+
+func (w *WorkflowContext) sampleLoad(ctx context.Context) func() {
+	var sampler load.Sampler
+	stop := sampler.Start(ctx, w.Conn)
+	return func() {
+		if summary := stop(); summary != nil {
+			w.AddResultDetail("load", summary)
+		}
+	}
+}
 
 // commandComplete keeps exec_duration_s as the elapsed execution phase,
 // including setup. The timing breakdown counts separate setup commands once.

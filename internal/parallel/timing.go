@@ -1,6 +1,10 @@
 package parallel
 
-import "time"
+import (
+	"time"
+
+	"github.com/rileyhilliard/rr/internal/load"
+)
 
 // PhaseDurations accumulates work on one host before rounding for output.
 type PhaseDurations struct {
@@ -47,10 +51,11 @@ type Timing struct {
 
 // TaskTiming has a start offset only if the command ran, even when it was zero.
 type TaskTiming struct {
-	Task  string   `json:"task"`
-	Host  string   `json:"host"`
-	Start *float64 `json:"start_s,omitempty"`
-	Exec  float64  `json:"exec_s"`
+	Task  string        `json:"task"`
+	Host  string        `json:"host"`
+	Start *float64      `json:"start_s,omitempty"`
+	Exec  float64       `json:"exec_s"`
+	Load  *load.Summary `json:"load,omitempty"`
 }
 
 // timing walks the plan in order. Results arrive in completion order and
@@ -78,6 +83,7 @@ func (o *Orchestrator) timing(start time.Time) Timing {
 		offset := r.StartTime.Sub(start).Round(time.Millisecond).Seconds()
 		// Sum the displayed durations so the totals agree with the subtasks.
 		elapsed := r.Duration.Round(time.Millisecond)
+		entry.Load = r.Load
 		entry.Start, entry.Exec = &offset, elapsed.Seconds()
 		total += elapsed
 		host := o.durations[r.Host]

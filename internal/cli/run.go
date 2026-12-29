@@ -118,9 +118,11 @@ func Run(opts RunOptions) (int, error) {
 		if cmdErr != nil {
 			return 1, cmdErr
 		}
+		stopLoad := wf.sampleLoad(wf.Context())
 		start := time.Now()
 		exitCode, err = runRemote(wf.Context(), wf.Conn.Client, opts.TTY, fullCmd, ttyOutput, streamHandler)
 		wf.durations.Exec = time.Since(start)
+		stopLoad()
 	}
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
@@ -751,6 +753,7 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		LocalReason: target.reason,
 		StartTime:   start,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,

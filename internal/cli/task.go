@@ -195,8 +195,10 @@ func RunTask(opts TaskOptions) (int, error) {
 	}
 	execCtx, stopTimer := withTaskTimeout(wf.Context(), task)
 	defer stopTimer()
+	stopLoad := wf.sampleLoad(execCtx)
 	result, err := exec.ExecuteTask(execCtx, wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
 	execDuration := time.Since(execStart)
+	stopLoad()
 	streamHandler.Flush()
 
 	// Before any return below: a cancelled run drops err, and a failed one
@@ -411,8 +413,10 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		StageHandler: &depStageHandler{quiet: opts.Quiet || !PrettyMode()},
 	})
 
+	stopLoad := wf.sampleLoad(ctx)
 	result, err := executor.Execute(ctx, plan)
 	execDuration := time.Since(execStart)
+	stopLoad()
 	for _, stage := range result.StageResults {
 		for _, command := range stage.TaskResults {
 			wf.durations.Setup += command.SetupDuration
@@ -1288,6 +1292,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		LocalReason: target.reason,
 		StartTime:   start,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,

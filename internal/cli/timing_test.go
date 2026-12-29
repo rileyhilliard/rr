@@ -1,16 +1,26 @@
 package cli
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 
+	"github.com/rileyhilliard/rr/internal/load"
 	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/internal/parallel/logs"
 )
@@ -159,4 +169,150 @@ func TestTimingLegacySummary(t *testing.T) {
 	assert.Equal(t, "2s", summary.Duration)
 	require.Len(t, summary.TaskResults, 1)
 	assert.Equal(t, "1s", summary.TaskResults[0].Duration)
+}
+
+func init() {
+	if os.Getenv(runCLIEnv) == "1" && os.Getenv("RR_TEST_LOAD") == "1" {
+		load.SetIntervalForTesting(100 * time.Millisecond)
+	}
+}
+
+// A command waits for two complete samples, then finishes while the third
+// session is open. The login count includes every connection to this host.
+type loadHost struct {
+	logins   atomic.Int32
+	readings atomic.Int32
+	next     chan struct{}
+}
+
+func (h *loadHost) serve(conn net.Conn, cfg *ssh.ServerConfig) {
+	defer conn.Close()
+	_, channels, requests, err := ssh.NewServerConn(conn, cfg)
+	if err != nil {
+		return
+	}
+	h.logins.Add(1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { ssh.DiscardRequests(requests) })
+	for session := range channels {
+		ch, reqs, err := session.Accept()
+		if err != nil {
+			return
+		}
+		wg.Go(func() { h.answer(ch, reqs) })
+	}
+}
+
+func (h *loadHost) answer(ch ssh.Channel, requests <-chan *ssh.Request) {
+	defer ch.Close()
+	for r := range requests {
+		var p struct{ Command string }
+		if r.Type != "exec" || ssh.Unmarshal(r.Payload, &p) != nil {
+			_ = r.Reply(false, nil)
+			continue
+		}
+		_ = r.Reply(true, nil)
+		switch {
+		case strings.Contains(p.Command, "/proc/stat"):
+			n := h.readings.Add(1)
+			if n%3 == 0 {
+				select {
+				case h.next <- struct{}{}:
+				case <-time.After(5 * time.Second):
+				}
+				ssh.DiscardRequests(requests)
+				return
+			}
+			_, _ = fmt.Fprintf(ch, "cpu %d 0 0 %d\ncpu0 1 0 0 1\n---\nMemTotal: 100 kB\nMemFree: 20 kB\nCached: 10 kB\n", n, 3*n)
+		case strings.Contains(p.Command, "wait-for-load"):
+			select {
+			case <-h.next:
+			case <-time.After(5 * time.Second):
+				return
+			}
+		}
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+		return
+	}
+}
+
+func loadProject(t *testing.T, h *loadHost) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromKey(key)
+	require.NoError(t, err)
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	t.Cleanup(func() { _ = ln.Close(); wg.Wait() })
+	wg.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() { h.serve(conn, cfg) })
+		}
+	})
+	writeGlobalConfig(t, fmt.Sprintf("version: 1\nhosts:\n  box: {ssh: ['%s'], dir: ~/app}\n", ln.Addr()))
+	home := os.Getenv("HOME")
+	block, err := ssh.MarshalPrivateKey(key, "")
+	require.NoError(t, err)
+	t.Setenv("RR_TEST_SSH_KEY", filepath.Join(home, "key"))
+	require.NoError(t, os.WriteFile(os.Getenv("RR_TEST_SSH_KEY"), pem.EncodeToMemory(block), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".ssh"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".ssh", "config"), []byte("Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "rsync"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("RR_TEST_LOAD", "1")
+	return inProject(t, `version: 1
+hosts: [box]
+lock: {enabled: false}
+tasks:
+  prep: {run: "true"}
+  test: {run: wait-for-load}
+  suite: {depends: [prep], run: wait-for-load}
+`)
+}
+
+func TestLoadOnOneLogin(t *testing.T) {
+	for _, args := range [][]string{
+		{"run", "wait-for-load"}, {"exec", "wait-for-load"}, {"test"}, {"suite"},
+		{"test", "--repeat", "2"}, {"run", "--repeat", "2", "wait-for-load"},
+	} {
+		name := args[0]
+		if slices.Contains(args, "--repeat") {
+			name += " repeat"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := &loadHost{next: make(chan struct{})}
+			out := runRR(t, loadProject(t, h), "", args...)
+			require.Zero(t, out.code, out.stderr)
+			result := resultEvent(t, parseEvents(t, out.stderr))
+			assert.EqualValues(t, 1, h.logins.Load())
+			if !slices.Contains(args, "--repeat") {
+				checkLoad(t, result.Details)
+				return
+			}
+			data, err := os.ReadFile(filepath.Join(result.Details["log_dir"].(string), "summary.json"))
+			require.NoError(t, err)
+			var summary struct{ Timing map[string]any }
+			require.NoError(t, json.Unmarshal(data, &summary))
+			require.Equal(t, result.Details["timing"], summary.Timing)
+			tasks := summary.Timing["tasks"].([]any)
+			require.Len(t, tasks, 2)
+			for _, task := range tasks {
+				checkLoad(t, task.(map[string]any))
+			}
+		})
+	}
+}
+
+func checkLoad(t *testing.T, details map[string]any) {
+	t.Helper()
+	assert.Equal(t, map[string]any{"cores": 1.0, "cpu_avg_pct": 25.0, "cpu_peak_pct": 25.0, "mem_peak_pct": 70.0, "samples": 2.0, "gaps": 1.0}, details["load"])
 }

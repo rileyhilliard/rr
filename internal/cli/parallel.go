@@ -85,6 +85,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		LocalReason: target.reason,
 		StartTime:   start,
 		MaxParallel: task.MaxParallel,
 		FailFast:    task.FailFast,
