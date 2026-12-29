@@ -20,6 +20,11 @@ const AnswerLimit = 20 * time.Second
 // SlowAnswer is how long a host can keep rr waiting before rr says so.
 const SlowAnswer = 5 * time.Second
 
+// SlowMessage says that hostName hasn't answered for SlowAnswer.
+func SlowMessage(hostName string) string {
+	return fmt.Sprintf("'%s' hasn't answered for %s. rr gives up on it after %s.", hostName, SlowAnswer, AnswerLimit)
+}
+
 // stopGrace is how long a command that's under way gets to finish once the
 // caller's context has ended. A host that works needs milliseconds, and cutting
 // a lock command short would leave rr not knowing what it did. A var so tests

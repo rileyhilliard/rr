@@ -1,6 +1,7 @@
 package parallel
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -112,6 +113,18 @@ func TestStalledHostHandsOnTasks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With --pretty there's no OnHostSlow, so the notice has to come from the
+// output manager.
+func TestReportHostSlowPrintsWithoutAHook(t *testing.T) {
+	var out bytes.Buffer
+	o := NewOrchestrator(nil, nil, nil, nil, Config{OutputMode: OutputStream})
+	o.outputMgr = NewOutputManager(OutputStream, false)
+	o.outputMgr.SetWriter(&out)
+	w := &hostWorker{orchestrator: o, hostName: "a"}
+	w.reportHostSlow()
+	assert.Contains(t, out.String(), "'a' hasn't answered for 5s")
 }
 
 func TestStalledOnlyHostFailsEveryTask(t *testing.T) {

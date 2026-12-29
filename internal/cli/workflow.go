@@ -757,22 +757,18 @@ func (w *WorkflowContext) lockWarnings(warn func(string)) lock.AcquireOption {
 func slowHostNotice(phase, hostName string, spinner *ui.Spinner) lock.AcquireOption {
 	return lock.WithSlowFunc(func() {
 		if spinner != nil {
-			spinner.SetLabel(hostSlowMessage(hostName))
+			spinner.SetLabel(host.SlowMessage(hostName))
 			return
 		}
 		hostSlowEvent(phase, hostName)
 	})
 }
 
-func hostSlowMessage(hostName string) string {
-	return fmt.Sprintf("'%s' hasn't answered for %s. rr gives up on it after %s.", hostName, host.SlowAnswer, host.AnswerLimit)
-}
-
 // hostSlowEvent says that hostName has left the run waiting for an answer for
 // host.SlowAnswer, during phase ("connect" or "lock"). Without it a run on a
 // hung host looks stuck until rr gives up.
 func hostSlowEvent(phase, hostName string) {
-	msg := hostSlowMessage(hostName)
+	msg := host.SlowMessage(hostName)
 	if PrettyMode() {
 		ui.PrintWarning(msg)
 		return

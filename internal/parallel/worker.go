@@ -222,6 +222,7 @@ func (w *hostWorker) close() {
 
 // reportHostSlow names the host holding up a lock command.
 func (w *hostWorker) reportHostSlow() {
+	w.orchestrator.outputMgr.Warn(host.SlowMessage(w.hostName))
 	if slow := w.orchestrator.config.OnHostSlow; slow != nil {
 		slow(w.hostName)
 	}
