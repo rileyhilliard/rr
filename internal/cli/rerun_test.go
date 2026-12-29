@@ -12,12 +12,15 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/output"
+	"github.com/rileyhilliard/rr/internal/output/formatters"
 )
 
 func TestRerunFiles(t *testing.T) {
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, "src"), 0o755))
-	for _, file := range []string{"src/a.test.ts", "src/b.test.ts", "src/a team's.py"} {
+	for _, dir := range []string{"src/[id]", "src/(shop)"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0o755))
+	}
+	for _, file := range []string{"src/a.test.ts", "src/b.test.ts", "src/a team's.py", "src/[id]/a.test.ts", "src/(shop)/$id+a.test.ts"} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, file), nil, 0o600))
 	}
 	for _, tt := range []struct{ run, file, want string }{
@@ -35,6 +38,19 @@ func TestRerunFiles(t *testing.T) {
 		{"vitest run src", "src/a.test.ts", ""},
 		{`vitest run "{args}"`, "src/a.test.ts", ""},
 		{"vitest -t {args}", "src/a.test.ts", ""},
+		{"vitest run --silent {args}", "src/a.test.ts", ""},
+		{"vitest run --silent=true {args}", "src/a.test.ts", "rr test src/a.test.ts"},
+		{"vitest run --", "src/a.test.ts", ""},
+		{"vitest run --maxWorkers 2 --reporter=dot", "src/a.test.ts", "rr test src/a.test.ts"},
+		{"vitest run --maxWorkers", "src/a.test.ts", ""},
+		{"npx jest --silent", "src/a.test.ts", "rr test src/a.test.ts"},
+		{"npx playwright test --", "src/a.test.ts", ""},
+		{"docker exec web vitest run", "src/a.test.ts", ""},
+		{"vitest run", "src/[id]/a.test.ts", "rr test 'src/[id]/a.test.ts'"},
+		{"npx jest", "src/[id]/a.test.ts", `rr test 'src/\[id\]/a.test.ts'`},
+		{"npx playwright test", "src/[id]/a.test.ts", `rr test 'src/\[id\]/a.test.ts'`},
+		{"npx playwright test", "src/(shop)/$id+a.test.ts", `rr test 'src/\(shop\)/\$id\+a.test.ts'`},
+		{"pytest", "src/[id]/a.test.ts", ""},
 		{"vitest run", "a.test.ts", ""},
 		{"vitest run", "../src/a.test.ts", ""},
 		{"vitest run", filepath.Join(root, "src", "a.test.ts"), ""},
@@ -53,6 +69,33 @@ func TestRerunFiles(t *testing.T) {
 	assert.Empty(t, rerunCommand("test", task, task.Run, root, append(failures, output.TestFailure{})))
 	t.Chdir(filepath.Join(root, "src"))
 	assert.Empty(t, rerunCommand("test", task, task.Run, root, failures))
+}
+
+// The file to run again comes from what the runner printed, so read real logs.
+func TestRerunFromLog(t *testing.T) {
+	testdata, err := filepath.Abs("../output/formatters/testdata")
+	require.NoError(t, err)
+	root := t.TempDir()
+	for _, file := range []string{
+		"jst/a.test.js", "jst/load.test.js", "jst/[id]/c.test.js",
+		"py/tests/conftest.py", "py/tests/test_a.py", "pw/lib/helper.ts", "pw/app/load.spec.ts",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, filepath.Dir(file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, file), nil, 0o600))
+	}
+	for _, tt := range []struct{ run, log, want string }{
+		{"npx jest", "jest-failures.txt", `rr test jst/load.test.js 'jst/\[id\]/c.test.js' jst/a.test.js`},
+		{"pytest", "pytest-fixture-error.txt", "rr test py/tests/test_a.py"},
+		{"npx playwright test", "playwright-load-error.txt", ""},
+	} {
+		t.Run(tt.run, func(t *testing.T) {
+			log, err := os.ReadFile(filepath.Join(testdata, tt.log))
+			require.NoError(t, err)
+			failures := formatters.ParseRunOutcome(tt.run, root, log).Failures
+			require.NotEmpty(t, failures)
+			assert.Equal(t, tt.want, rerunCommand("test", &config.TaskConfig{Run: tt.run}, tt.run, root, failures))
+		})
+	}
 }
 
 func TestRerunFileLimit(t *testing.T) {

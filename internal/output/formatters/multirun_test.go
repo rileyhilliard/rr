@@ -102,7 +102,7 @@ func TestParseRunOutcome_FailuresAcrossRuns(t *testing.T) {
 			Outcome{Summary: &TestSummary{Passed: 2, Failed: 2, Errors: 1}, Failures: []output.TestFailure{load, node, assertion}}},
 		{"Jest failure then pass", "jest a; jest b", "FAIL src/a.test.ts\n  ● s › fails\n    expected 1\n" +
 			"Test Suites: 1 failed, 1 total\nTests: 1 failed, 1 total\nPASS src/b.test.ts\n" + jestPass,
-			Outcome{Summary: &TestSummary{Passed: 5, Failed: 1}, Failures: []output.TestFailure{{TestName: "s › fails", Message: "    expected 1"}}}},
+			Outcome{Summary: &TestSummary{Passed: 5, Failed: 1}, Failures: []output.TestFailure{{TestName: "s › fails", File: "src/a.test.ts", Message: "    expected 1"}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -28,7 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run hung for good on a host that accepted SSH but didn't answer. rr now gives each of its own commands on a host 20 seconds, names the host after 5, and goes on with the next host or fails with `SSH_TIMEOUT`. (#370)
 - A parallel run that was done never printed its result when a host stopped answering during the cleanup. A second Ctrl+C now ends a parallel run at once, as it does a single one. (#366)
 - A command that ran several test runners, or one of them twice, reported only one run's counts and failures. All of them are added up now. (#367)
-- `go test -run` with a name that matches nothing is reported as `no_tests`, and the result says in words which filter matched nothing. (#365)
+- A name filter that matches nothing is reported as `no_tests` for `go test -run`, `pytest -k` and `-m`, and `jest -t` too, and the result says in words what matched nothing. (#365)
+- A Jest failure had no file or line, and a Jest run with skipped tests had no counts.
 - An empty shard of a filtered run was reported as `no_tests` although another shard ran the tests.
 
 ## [0.31.4] - 2026-12-29

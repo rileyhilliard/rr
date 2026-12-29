@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -123,8 +122,8 @@ func addNoTestsMessage(details map[string]interface{}, command string) {
 	msg := "No tests ran. Check the path or filter you passed."
 	if tasks, ok := details["no_tests_tasks"].([]string); ok && len(tasks) > 0 {
 		msg = "No tests ran in: " + strings.Join(tasks, ", ") + ". Check the path or filter passed to those subtasks."
-	} else if filter := testSelection(command); filter != "" {
-		msg = "No tests ran: nothing matched " + filter + ". Check the filter."
+	} else if selection, check := testSelection(command); selection != "" {
+		msg = "No tests ran: nothing matched " + selection + ". Check the " + check + "."
 	}
 	// A pipe is why the exit code can't be trusted here: the shell reports the
 	// last stage's status, so a runner that failed upstream still exits 0.
@@ -138,30 +137,42 @@ func addNoTestsMessage(details map[string]interface{}, command string) {
 	details["message"] = msg
 }
 
-// testSelection is the filter or path that command gave its runner, as written
-// there. It prefers a name filter to a path, which may cover a whole suite. A
-// word after another flag can be that flag's value (--config x.ts), so it
-// isn't taken for a path.
-func testSelection(command string) string {
-	words := commandWords(command)
-	var path string
-	for i, word := range words {
-		flag, value, equal := strings.Cut(word, "=")
-		switch strings.ToLower(flag) {
-		case "-t", "-k", "--grep", "-g", "-run", "-test.run", "--testnamepattern", "--test-name-pattern":
-			if !equal && i+1 < len(words) {
-				value = words[i+1]
-			}
-			if value != "" {
-				return flag + " " + util.ShellQuote(value)
-			}
-		default:
-			if i > 0 && !strings.HasPrefix(word, "-") && !strings.HasPrefix(words[i-1], "-") && (strings.Contains(word, "/") || filepath.Ext(word) != "") {
-				path = util.ShellQuote(word)
-			}
+// testSelection is everything in command that chose which tests to run, as
+// written there, and what to check about it. It's empty when that's nothing, or
+// when rr can't tell: naming one argument while another is at fault would send
+// the reader the wrong way.
+func testSelection(command string) (selection, check string) {
+	runner, _, after := findTestRunner(commandWords(command))
+	if runner == nil {
+		return "", ""
+	}
+	choices, known := runner.choices(after)
+	if !known {
+		return "", ""
+	}
+	var words []string
+	var path, filter bool
+	for _, choice := range choices {
+		value := util.ShellQuote(choice.value)
+		if choice.flag == "" {
+			path = true
+			words = append(words, value)
+		} else {
+			filter = true
+			words = append(words, choice.flag+" "+value)
 		}
 	}
-	return path
+	switch {
+	case path && filter:
+		check = "path and the filter"
+	case filter:
+		check = "filter"
+	case path && runner != &goTestRunner: // a Go package can be there and have no tests
+		check = "path"
+	default:
+		return "", ""
+	}
+	return strings.Join(words, " "), check
 }
 
 // repeatFallbackWarning re-prints the local-fallback warning after the final

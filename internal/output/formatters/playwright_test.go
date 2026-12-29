@@ -180,6 +180,7 @@ func TestPlaywright_Outcome(t *testing.T) {
 				Summary: &TestSummary{Passed: 3, Errors: 1},
 				Failures: []output.TestFailure{{
 					TestName: "tests/b.spec.ts", File: "tests/b.spec.ts", Line: 1, Message: "Error: Cannot find module './nope'",
+					TestFileUnknown: true,
 				}},
 			},
 		},
@@ -202,7 +203,8 @@ func TestPlaywright_Outcome(t *testing.T) {
 				Summary: &TestSummary{Errors: 1},
 				Failures: []output.TestFailure{{
 					TestName: "tests/b.spec.ts", File: "tests/b.spec.ts", Line: 1,
-					Message: "Error: Cannot find module './nope'\nRequire stack:\n- /home/dev/shop/tests/b.spec.ts",
+					Message:         "Error: Cannot find module './nope'\nRequire stack:\n- /home/dev/shop/tests/b.spec.ts",
+					TestFileUnknown: true,
 				}},
 			},
 		},

@@ -1,0 +1,57 @@
+FAIL jst/load.test.js
+  ● Test suite failed to run
+
+    Cannot find module './nope' from 'jst/load.test.js'
+
+    > 1 | require('./nope')
+        | ^
+      2 |
+
+      at Resolver._throwModNotFoundError (node_modules/jest-resolve/build/index.js:1031:11)
+      at Object.require (jst/load.test.js:1:1)
+
+FAIL jst/[id]/c.test.js
+  ● c
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+    > 1 | test('c', () => { expect(1).toBe(2) })
+        |                             ^
+      2 |
+
+      at Object.toBe (jst/[id]/c.test.js:1:29)
+
+FAIL jst/a.test.js
+  ● cart › adds
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+    > 1 | describe('cart', () => { test('adds', () => { expect(1).toBe(2) }); test('ok', () => {}) })
+        |                                                         ^
+      2 | test('top', () => { throw new Error('boom') })
+      3 |
+
+      at Object.toBe (jst/a.test.js:1:57)
+
+  ● top
+
+    boom
+
+      1 | describe('cart', () => { test('adds', () => { expect(1).toBe(2) }); test('ok', () => {}) })
+    > 2 | test('top', () => { throw new Error('boom') })
+        |                           ^
+      3 |
+
+      at Object.<anonymous> (jst/a.test.js:2:27)
+
+Test Suites: 3 failed, 3 total
+Tests:       3 failed, 1 passed, 4 total
+Snapshots:   0 total
+Time:        0.253 s
+Ran all test suites matching jst.

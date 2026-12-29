@@ -21,7 +21,11 @@ const maxRerunFiles = 10
 // project root, where a named task runs. A runner can print a path relative
 // to a different root, or a stack frame from outside the project.
 func rerunCommand(name string, task *config.TaskConfig, command, root string, failures []output.TestFailure) string {
-	if name == "" || strings.HasPrefix(name, "-") || task == nil || root == "" || len(failures) == 0 || !takesTestFiles(task, command) {
+	if name == "" || strings.HasPrefix(name, "-") || task == nil || root == "" || len(failures) == 0 {
+		return ""
+	}
+	runner := takesTestFiles(task, command)
+	if runner == nil {
 		return ""
 	}
 	// Bare local tasks start in the caller's directory. A command without
@@ -31,8 +35,8 @@ func rerunCommand(name string, task *config.TaskConfig, command, root string, fa
 	}
 	var files []string
 	for _, failure := range failures {
-		file := failure.File
-		if !filepath.IsLocal(file) || strings.ContainsAny(file, "\r\n\\:") {
+		file := failure.OwnFile()
+		if !filepath.IsLocal(file) || strings.ContainsAny(file, "\r\n\\:"+runner.noPathWith) {
 			return ""
 		}
 		file = strings.TrimPrefix(file, "./")
@@ -49,6 +53,9 @@ func rerunCommand(name string, task *config.TaskConfig, command, root string, fa
 		files = append(files, file)
 	}
 	for i, file := range files {
+		if runner.regexPaths {
+			file = regexPathCharacters.ReplaceAllString(file, `\$0`)
+		}
 		files[i] = shellArg(file)
 	}
 	command = "rr " + shellArg(name)
@@ -57,6 +64,10 @@ func rerunCommand(name string, task *config.TaskConfig, command, root string, fa
 	}
 	return command + " " + strings.Join(files, " ")
 }
+
+// regexPathCharacters are the ones that keep a path from matching itself as a
+// regular expression. A "." matches itself too.
+var regexPathCharacters = regexp.MustCompile(`[+*?()|\[\]{}^$]`)
 
 var simpleShellArg = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
 
@@ -67,94 +78,53 @@ func shellArg(arg string) string {
 	return util.ShellQuote(arg)
 }
 
-// Check both what ran and where a file would land on the next invocation.
+// takesTestFiles returns the runner that gets the test files given to the task,
+// or nil. Check both what ran and where a file would land on the next invocation.
 // Steps and dependency plans don't forward task arguments.
-func takesTestFiles(task *config.TaskConfig, command string) bool {
+func takesTestFiles(task *config.TaskConfig, command string) *testRunner {
 	if task.Run == "" || len(task.Steps) != 0 || config.HasDependencies(task) || util.IsCompoundCommand(command) {
-		return false
+		return nil
 	}
 	args := commandWords(command)
 	if len(args) == 0 {
-		return false
+		return nil
 	}
 	for _, arg := range args {
 		flag, _, _ := strings.Cut(arg, "=")
 		switch flag {
 		case "--root", "--rootDir", "--rootdir", "--cwd", "--dir", "--config", "-c", "-C":
-			return false
+			return nil
 		}
 	}
 	const file = "rr-test-file"
 	run, err := effectiveTaskCommand(task, []string{file})
 	if err != nil || util.IsCompoundCommand(run) || strings.ContainsAny(run, "#\r\n") {
-		return false
+		return nil
 	}
 	// A quoted or embedded placeholder can turn several files into one word.
 	if !slices.Contains(strings.Fields(run), util.ShellQuote(file)) {
-		return false
+		return nil
 	}
 	return fileRunner(commandWords(run), file)
 }
 
-func fileRunner(words []string, file string) bool {
-	if len(words) == 0 {
-		return false
+// fileRunner returns the runner that words start, when file is all that chooses
+// its tests. A fixed path would run alongside the failed files.
+func fileRunner(words []string, file string) *testRunner {
+	runner, before, after := findTestRunner(words)
+	if runner == nil || runner == &goTestRunner {
+		return nil
 	}
-	switch words[0] {
-	case "npx", "bunx", "pnpm", "yarn":
-		words = words[1:]
-	case "uv":
-		if len(words) < 3 || words[1] != "run" || words[2] != "pytest" {
-			return false
-		}
-		words = words[2:]
-	case "python", "python3":
-		if len(words) < 3 || words[1] != "-m" || words[2] != "pytest" {
-			return false
-		}
-		words = words[2:]
-	}
-	if len(words) < 2 {
-		return false
-	}
-	switch filepath.Base(words[0]) {
-	case "vitest":
-		words = words[1:]
-		if words[0] == "run" {
-			words = words[1:]
-		}
-	case "jest", "pytest", "py.test":
-		words = words[1:]
-	case "playwright", "bun":
-		if words[1] != "test" {
-			return false
-		}
-		words = words[2:]
+	switch strings.Join(before, " ") {
+	case "", "npx", "bunx", "pnpm", "yarn", "uv run", "python -m", "python3 -m":
 	default:
-		return false
+		return nil // it could change the runner's working directory
 	}
-	return fileArguments(words, file)
-}
-
-// A fixed path would run alongside the failed files. Unknown options may
-// consume the file as their value, or change the runner's working directory.
-func fileArguments(words []string, file string) bool {
-	found := false
-	for _, word := range words {
-		switch word {
-		case file:
-			if found {
-				return false
-			}
-			found = true
-		case "--run", "--ci", "--runInBand", "--passWithNoTests", "--silent", "--coverage", "-q", "-v", "-x", "--":
-		default:
-			if !strings.HasPrefix(word, "--reporter=") && word != "--shard=1/1" {
-				return false
-			}
-		}
+	choices, known := runner.choices(after)
+	if !known || len(choices) != 1 || choices[0] != (testChoice{value: file}) {
+		return nil
 	}
-	return found
+	return runner
 }
 
 // commandWords removes shell quoting without running substitutions or

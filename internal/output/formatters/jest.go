@@ -23,7 +23,8 @@ type JestTestFailure struct {
 	SuiteName    string
 	ErrorMessage string
 	StackTrace   string
-	// File and Line locate a vitest failure (from its "❯ file:line:col" line).
+	// File is the test file, and Line the failing line in it when the stack
+	// trace has one.
 	File string
 	Line int
 }
@@ -36,6 +37,7 @@ type JestFormatter struct {
 	failures   []JestTestFailure
 	inFailure  bool
 	failureAcc []string
+	failedFile string // what the last "FAIL" line of Jest names
 
 	// Styles
 	passStyle    lipgloss.Style
@@ -111,8 +113,13 @@ var (
 	jestFailureHeaderPattern = regexp.MustCompile(`^\s*●\s+(.+)$`)
 
 	// Summary lines
-	jestSuiteSummaryPattern = regexp.MustCompile(`Test Suites:\s+(?:(\d+)\s+failed,\s+)?(?:(\d+)\s+passed,\s+)?(\d+)\s+total`)
-	jestTestSummaryPattern  = regexp.MustCompile(`Tests:\s+(?:(\d+)\s+failed,\s+)?(?:(\d+)\s+passed,\s+)?(\d+)\s+total`)
+	// "Test Suites: 1 failed, 1 skipped, 2 passed, 3 of 4 total"
+	jestSuiteSummaryPattern = regexp.MustCompile(`Test Suites:\s+((?:\d+\s+\w+,\s+)*)(?:\d+ of )?(\d+)\s+total`)
+	// "Tests:       1 failed, 2 skipped, 1 todo, 5 passed, 9 total"
+	jestTestSummaryPattern = regexp.MustCompile(`Tests:\s+((?:\d+\s+\w+,\s+)*)(\d+)\s+total`)
+	jestCountPattern       = regexp.MustCompile(`(\d+)\s+(failed|passed)`)
+	// The time and memory after a slow suite's name: "a.test.js (5.283 s, 40 MB heap size)"
+	jestSuiteCostPattern = regexp.MustCompile(`\s+\([\d.]+ (?:m?s|MB heap size)(?:, [\d.]+ MB heap size)?\)$`)
 
 	// Vitest prints a colon-less summary and, when nothing was collected,
 	// the literal "no tests" where a count would be: "Tests  no tests".
@@ -180,6 +187,7 @@ func (f *JestFormatter) ProcessLine(line string) string {
 	// FAIL suite line
 	if matches := jestSuiteFailPattern.FindStringSubmatch(line); matches != nil {
 		f.suites = append(f.suites, matches[2])
+		f.failedFile = jestSuiteCostPattern.ReplaceAllString(strings.TrimSpace(matches[2]), "")
 		return f.failStyle.Render(" FAIL ") + " " + matches[2]
 	}
 
@@ -230,15 +238,13 @@ func (f *JestFormatter) ProcessLine(line string) string {
 
 	// Parse summary lines
 	if matches := jestSuiteSummaryPattern.FindStringSubmatch(line); matches != nil {
-		f.suitesFailed = jestParseIntOrZero(matches[1])
-		f.suitesPassed = jestParseIntOrZero(matches[2])
-		f.suitesTotal = jestParseIntOrZero(matches[3])
+		f.suitesFailed, f.suitesPassed = jestCounts(matches[1])
+		f.suitesTotal = jestParseIntOrZero(matches[2])
 	}
 
 	if matches := jestTestSummaryPattern.FindStringSubmatch(line); matches != nil {
-		f.testsFailed = jestParseIntOrZero(matches[1])
-		f.testsPassed = jestParseIntOrZero(matches[2])
-		f.testsTotal = jestParseIntOrZero(matches[3])
+		f.testsFailed, f.testsPassed = jestCounts(matches[1])
+		f.testsTotal = jestParseIntOrZero(matches[2])
 	}
 
 	if matches := jestTimeSummaryPattern.FindStringSubmatch(line); matches != nil {
@@ -388,14 +394,47 @@ func (f *JestFormatter) finishFailure() {
 		}
 	}
 
+	file, line := jestFailureLocation(f.failedFile, stackLines)
 	f.failures = append(f.failures, JestTestFailure{
 		TestName:     testName,
+		File:         file,
+		Line:         line,
 		ErrorMessage: strings.Join(errorLines, "\n"),
 		StackTrace:   strings.Join(stackLines, "\n"),
 	})
 
 	f.inFailure = false
 	f.failureAcc = nil
+}
+
+// jestFailureLocation returns the test file that a "FAIL" line names, and the
+// line that failed in it. In a project with a displayName the name comes first
+// ("unit src/a.test.js"), which looks like a path with a space, so then the
+// stack trace has to confirm the path.
+func jestFailureLocation(named string, stack []string) (file string, line int) {
+	for file = named; file != ""; _, file, _ = strings.Cut(file, " ") {
+		for _, frame := range stack {
+			if line = lineInFile(frame, file); line > 0 {
+				return file, line
+			}
+		}
+	}
+	if strings.Contains(named, " ") {
+		return "", 0
+	}
+	return named, 0
+}
+
+// jestCounts reads the counts before the total of a summary line.
+func jestCounts(counts string) (failed, passed int) {
+	for _, count := range jestCountPattern.FindAllStringSubmatch(counts, -1) {
+		if n := jestParseIntOrZero(count[1]); count[2] == "failed" {
+			failed = n
+		} else {
+			passed = n
+		}
+	}
+	return failed, passed
 }
 
 // Summary generates a final summary after Jest completes.
@@ -560,6 +599,7 @@ func (f *JestFormatter) Reset() {
 	f.failures = nil
 	f.inFailure = false
 	f.failureAcc = nil
+	f.failedFile = ""
 	f.suitesPassed = 0
 	f.suitesFailed = 0
 	f.suitesTotal = 0
@@ -584,7 +624,7 @@ func (f *JestFormatter) Reset() {
 // RanNothing implements output.NoTestsReporter.
 //
 // True only when the reporter explicitly said no tests ran - vitest's
-// "Tests  no tests", or jest's / vitest's "No tests found" - or when vitest's
+// "Tests  no tests", or jest's / vitest's "No tests found" - or when the
 // summary shows nothing passed, failed, or errored (every test skipped). A zero or absent
 // summary is not evidence on its own: plenty of non-test output scores as jest,
 // and jest prints no summary at all when it finds nothing.
@@ -600,8 +640,9 @@ func (f *JestFormatter) RanNothing() bool {
 	if len(f.tests) > 0 {
 		return false
 	}
-	if f.testsPassed+f.testsFailed+f.testsTotal > 0 {
-		return false
+	if f.testsTotal > 0 {
+		// Jest does too. A file that failed to load counts as a failed suite.
+		return f.testsPassed+f.testsFailed+f.suitesFailed == 0
 	}
 	return f.noTestsRan
 }
