@@ -1,41 +1,39 @@
 package host
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/logger"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// DefaultPreferenceGrace is how long DialAliases waits for an earlier
-// (higher-priority) alias to connect after a later alias has already
-// succeeded. This lets a slightly slower LAN address beat a faster VPN
-// address without blocking on dead hosts.
+// DefaultPreferenceGrace gives each alias this long to show its host key
+// before the next alias is tried.
 const DefaultPreferenceGrace = 500 * time.Millisecond
 
-// DialFunc dials a single SSH alias and returns the connected client plus
-// the measured connection latency. ProbeAndConnect is the default
-// implementation; tests can inject a fake to avoid real SSH connections.
-type DialFunc func(sshAlias string, timeout time.Duration) (*sshutil.Client, time.Duration, error)
+// A login can wait on an agent prompt for minutes. After loginTurn another
+// alias may try to log in too, without giving up on the first one.
+var loginTurn = 10 * time.Second
+
+// DialFunc calls mayLogIn after verifying the server's host key. If it
+// returns an error the dial ends without authenticating.
+type DialFunc func(sshAlias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error)
 
 // DialOptions configures DialAliases. The zero value uses sensible defaults.
 type DialOptions struct {
 	// Timeout is the per-alias dial timeout. Defaults to DefaultProbeTimeout.
 	Timeout time.Duration
-	// Grace is the preference window: after a lower-priority alias connects,
-	// wait this long for a higher-priority alias before settling.
-	// Defaults to DefaultPreferenceGrace.
+	// Grace is the head start for each alias. Defaults to DefaultPreferenceGrace.
 	Grace time.Duration
-	// OnEvent receives per-alias connection events (EventTrying, EventFailed,
-	// EventConnected). May be nil. Events for different aliases arrive
-	// interleaved rather than strictly sequential since dials run in parallel.
-	// All events are emitted from the calling goroutine, and none are emitted
-	// after DialAliases returns.
+	// OnEvent receives EventTrying as each dial starts, EventFailed for
+	// observed failures and EventConnected for the winner. Only the calling
+	// goroutine sends events, and none arrive after DialAliases returns.
 	OnEvent EventHandler
-	// Dial is the per-alias dial primitive. Defaults to ProbeAndConnect,
-	// which preserves latency capture and categorized ProbeError reasons.
+	// Dial overrides the SSH probe for a single alias.
 	Dial DialFunc
 }
 
@@ -47,189 +45,185 @@ type DialResult struct {
 	Latency time.Duration // Connection latency measured during the dial
 }
 
-// DialAliases dials all SSH aliases in parallel and returns the winning
-// connection. Earlier aliases in the list are preferred: if a later alias
-// connects first, the race waits up to the grace window for an earlier one
-// before settling. Losing connections are closed.
-//
-// When every alias fails, all failures are aggregated into a single
-// structured error with an actionable suggestion.
+// DialAliases tries aliases in order. A failure or a missing host key lets
+// the next one start. Only one authenticates at a time unless a login stalls.
+// The first successful login keeps its connection and cancels the rest.
 func DialAliases(hostName string, aliases []string, opts DialOptions) (*DialResult, error) {
-	timeout := opts.Timeout
-	if timeout == 0 {
-		timeout = DefaultProbeTimeout
-	}
-	dial := opts.Dial
-	if dial == nil {
-		dial = ProbeAndConnect
-	}
-
-	win, err := raceAliases(hostName, aliases, opts.Grace, opts.OnEvent,
-		func(alias string) (*sshutil.Client, time.Duration, error) {
-			return dial(alias, timeout)
-		})
-	if err != nil {
-		return nil, err
-	}
-	return &DialResult{
-		Client:  win.client,
-		Alias:   win.alias,
-		Index:   win.index,
-		Latency: win.latency,
-	}, nil
-}
-
-// aliasDialOutcome carries the result of a single alias dial attempt.
-type aliasDialOutcome[C interface{ Close() error }] struct {
-	client  C
-	alias   string
-	index   int
-	latency time.Duration
-	err     error
-}
-
-// raceAliases implements the parallel-dial-with-preference race. It is
-// generic over the client type so tests can exercise the race with
-// lightweight fake clients and verify losers are closed.
-//
-// Events are emitted only from the calling goroutine: EventTrying for every
-// alias up front (in priority order), EventFailed for failures observed
-// before a winner is chosen, and a single EventConnected for the winner.
-// Late results after a winner is chosen are drained and closed silently in
-// the background.
-func raceAliases[C interface{ Close() error }](
-	hostName string,
-	aliases []string,
-	grace time.Duration,
-	handler EventHandler,
-	dial func(alias string) (C, time.Duration, error),
-) (*aliasDialOutcome[C], error) {
 	if len(aliases) == 0 {
 		return nil, errors.New(errors.ErrConfig,
 			fmt.Sprintf("Host '%s' needs at least one SSH connection", hostName),
 			"Add something like 'user@hostname' under the 'ssh:' section for this host.")
 	}
-	if grace == 0 {
-		grace = DefaultPreferenceGrace
+	if opts.Timeout == 0 {
+		opts.Timeout = DefaultProbeTimeout
+	}
+	if opts.Grace == 0 {
+		opts.Grace = DefaultPreferenceGrace
 	}
 
-	emit := func(event ConnectionEvent) {
-		if handler != nil {
-			handler(event)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if opts.Dial == nil {
+		opts.Dial = func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+			return probeAndConnectWhen(ctx, alias, timeout, mayLogIn)
 		}
 	}
-
-	// Announce every attempt in priority order before launching, so callers
-	// see a deterministic prefix even though results arrive interleaved.
-	for _, alias := range aliases {
-		emit(ConnectionEvent{
-			Type:    EventTrying,
-			Alias:   alias,
-			Message: fmt.Sprintf("trying alias %s", alias),
-		})
+	dials := aliasDials{
+		opts: opts, aliases: aliases, race: make(aliasRace, len(aliases)),
+		ready: make(chan int), results: make(chan dialOutcome),
+		turns: make([]chan struct{}, len(aliases)),
 	}
+	return dials.run(ctx, hostName)
+}
 
-	results := make(chan aliasDialOutcome[C], len(aliases))
-	for i, alias := range aliases {
-		go func(idx int, sshAlias string) {
-			client, latency, err := dial(sshAlias)
-			results <- aliasDialOutcome[C]{
-				client:  client,
-				alias:   sshAlias,
-				index:   idx,
-				latency: latency,
-				err:     err,
+type aliasPhase uint8
+
+const (
+	untried aliasPhase = iota
+	silent
+	waiting
+	loggingIn
+	failed
+)
+
+type aliasAttempt struct {
+	phase aliasPhase
+	until time.Time // end of the head start or the exclusive login turn
+}
+
+type aliasRace []aliasAttempt
+
+// next returns the index to start or let log in. With no immediate work
+// (-1), wake is when to reconsider, or zero to wait for a dial to report.
+func (r aliasRace) next(now time.Time) (index int, wake time.Time) {
+	for _, a := range r {
+		if a.phase == loggingIn && now.Before(a.until) {
+			return -1, a.until
+		}
+	}
+	for i, a := range r {
+		switch a.phase {
+		case waiting:
+			return i, time.Time{}
+		case untried:
+			if i > 0 && r[i-1].phase == silent && now.Before(r[i-1].until) {
+				return -1, r[i-1].until
 			}
-		}(i, alias)
-	}
-
-	// finish declares a winner: emit its EventConnected and close any
-	// still-outstanding connections in the background.
-	received := 0
-	finish := func(win aliasDialOutcome[C]) (*aliasDialOutcome[C], error) {
-		msg := fmt.Sprintf("connected via %s", win.alias)
-		if win.index > 0 {
-			msg = fmt.Sprintf("connected via %s (fallback)", win.alias)
+			return i, time.Time{}
 		}
-		emit(ConnectionEvent{
-			Type:    EventConnected,
-			Alias:   win.alias,
-			Message: msg,
-			Latency: win.latency,
-		})
-		go drainAndCloseDials(results, received, len(aliases))
-		return &win, nil
 	}
+	return -1, time.Time{}
+}
 
-	// Collect results, preferring earlier aliases. Failure errors are kept
-	// per index so the aggregated error is deterministic.
-	errs := make([]error, len(aliases))
-	var best *aliasDialOutcome[C]
-	var graceTimer <-chan time.Time
+type dialOutcome struct {
+	DialResult
+	err error
+}
 
-	for received < len(aliases) {
+// Only run changes the race or sends events. Each dial reports its verified
+// key on ready and waits on its own turn before authenticating.
+type aliasDials struct {
+	opts    DialOptions
+	aliases []string
+	race    aliasRace
+	ready   chan int
+	turns   []chan struct{}
+	results chan dialOutcome
+}
+
+func (d *aliasDials) run(ctx context.Context, hostName string) (*DialResult, error) {
+	failures := make([]error, len(d.aliases))
+	for remaining := len(d.aliases); remaining > 0; {
+		i, wake := d.race.next(time.Now())
+		if i >= 0 {
+			d.advance(ctx, i)
+			continue
+		}
+		var timer <-chan time.Time
+		if !wake.IsZero() {
+			timer = time.After(time.Until(wake))
+		}
 		select {
-		case r := <-results:
-			received++
-
-			if r.err != nil {
-				errs[r.index] = r.err
-				errMsg := "connection failed"
-				var probeErr *ProbeError
-				if stderrors.As(r.err, &probeErr) {
-					errMsg = probeErr.Summary()
-				}
-				emit(ConnectionEvent{
-					Type:    EventFailed,
-					Alias:   r.alias,
-					Message: errMsg,
-					Error:   r.err,
-				})
-				continue
+		case <-timer:
+		case i := <-d.ready:
+			d.race[i].phase = waiting
+		case result := <-d.results:
+			d.emit(result.event())
+			if result.err == nil {
+				return &result.DialResult, nil
 			}
-
-			switch {
-			case best == nil:
-				// First success. Use it immediately if it's the most
-				// preferred, otherwise wait briefly for better options.
-				best = &r
-				if r.index == 0 {
-					return finish(r)
-				}
-				graceTimer = time.After(grace)
-			case r.index < best.index:
-				// Found a more preferred connection, switch to it.
-				_ = best.client.Close()
-				best = &r
-				if r.index == 0 {
-					return finish(r)
-				}
-			default:
-				// Less preferred than current best, close it.
-				_ = r.client.Close()
-			}
-
-		case <-graceTimer:
-			// Grace period expired, settle for the best so far.
-			return finish(*best)
-		}
-	}
-
-	// All attempts finished before the grace expired.
-	if best != nil {
-		return finish(*best)
-	}
-
-	// All aliases failed - aggregate every failure into one structured error.
-	failures := make([]error, 0, len(aliases))
-	for _, err := range errs {
-		if err != nil {
-			failures = append(failures, err)
+			d.race[result.Index].phase = failed
+			failures[result.Index] = result.err
+			remaining--
 		}
 	}
 	return nil, errors.WrapWithCode(stderrors.Join(failures...), errors.ErrSSH,
-		fmt.Sprintf("Couldn't connect to '%s' - tried: %s", hostName, formatFailedAliases(aliases)),
+		fmt.Sprintf("Couldn't connect to '%s' - tried: %s", hostName, formatFailedAliases(d.aliases)),
 		aggregateSuggestion(failures))
+}
+
+func (d *aliasDials) advance(ctx context.Context, i int) {
+	if d.race[i].phase == waiting {
+		d.race[i] = aliasAttempt{loggingIn, time.Now().Add(loginTurn)}
+		close(d.turns[i])
+		return
+	}
+
+	alias := d.aliases[i]
+	d.emit(ConnectionEvent{Type: EventTrying, Alias: alias, Message: fmt.Sprintf("trying alias %s", alias)})
+	d.race[i] = aliasAttempt{silent, time.Now().Add(d.opts.Grace)}
+	d.turns[i] = make(chan struct{})
+	go d.dial(ctx, i, alias, d.turns[i])
+}
+
+func (d *aliasDials) dial(ctx context.Context, i int, alias string, turn <-chan struct{}) {
+	mayLogIn := func() error {
+		select {
+		case d.ready <- i:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case <-turn:
+		case <-ctx.Done():
+		}
+		return ctx.Err()
+	}
+
+	client, latency, err := d.opts.Dial(alias, d.opts.Timeout, mayLogIn)
+	result := DialResult{Client: client, Alias: alias, Index: i, Latency: latency}
+	select {
+	case d.results <- dialOutcome{result, err}:
+	case <-ctx.Done():
+		if client != nil {
+			if err := client.Close(); err != nil {
+				logger.NewEnvLogger("[host]").Debug("closing late connection to %s: %v", alias, err)
+			}
+		}
+	}
+}
+
+func (d *aliasDials) emit(event ConnectionEvent) {
+	if d.opts.OnEvent != nil {
+		d.opts.OnEvent(event)
+	}
+}
+
+func (r dialOutcome) event() ConnectionEvent {
+	if r.err != nil {
+		msg := "connection failed"
+		var probeErr *ProbeError
+		if stderrors.As(r.err, &probeErr) {
+			msg = probeErr.Summary()
+		}
+		return ConnectionEvent{Type: EventFailed, Alias: r.Alias, Message: msg, Error: r.err}
+	}
+
+	msg := fmt.Sprintf("connected via %s", r.Alias)
+	if r.Index > 0 {
+		msg += " (fallback)"
+	}
+	return ConnectionEvent{Type: EventConnected, Alias: r.Alias, Message: msg, Latency: r.Latency}
 }
 
 // aggregateSuggestion is the advice for a host whose aliases all failed.
@@ -263,17 +257,4 @@ func sameProbeReason(failures []error) bool {
 		}
 	}
 	return first != nil
-}
-
-// drainAndCloseDials closes connections from attempts that complete after a
-// winner has been chosen. The winner's result was already consumed from the
-// channel, so every remaining successful dial is a loser to close.
-func drainAndCloseDials[C interface{ Close() error }](results chan aliasDialOutcome[C], received, total int) {
-	for received < total {
-		r := <-results
-		received++
-		if r.err == nil {
-			_ = r.client.Close()
-		}
-	}
 }

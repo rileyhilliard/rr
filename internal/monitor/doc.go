@@ -57,7 +57,7 @@
 // overhead on each refresh. It handles:
 //
 //   - Connection reuse and health checking
-//   - Parallel dialing of a host's SSH aliases via host.DialAliases, the same
+//   - Ordered SSH fallback via host.DialAliases, the same
 //     path rr run and rr exec use for failover
 //   - Platform detection (Linux vs macOS) to pick the right batched command
 //   - Automatic reconnection on connection failure

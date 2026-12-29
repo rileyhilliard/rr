@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rileyhilliard/rr/internal/config"
@@ -53,9 +54,6 @@ type SummaryOutput struct {
 	AllClear bool `json:"all_clear"`
 }
 
-// doctorDial dials a single SSH alias. Tests replace it to avoid real SSH.
-var doctorDial host.DialFunc = host.ProbeAndConnect
-
 // doctorCommand implements the doctor command logic.
 func doctorCommand() error {
 	// Load project config (if it exists)
@@ -76,7 +74,7 @@ func doctorCommand() error {
 	if doctorPath || doctorRequirements {
 		// A resolution error is already reported by collectChecks
 		hostNames, hosts, _ := doctor.ScopeHosts(projectCfg, globalCfg)
-		conns, dialErrs := connectDoctorHosts(hostNames, hosts, doctorDial)
+		conns, dialErrs := connectDoctorHosts(hostNames, hosts, nil)
 		defer closeDoctorConnections(conns)
 
 		attachRemoteErrors(checks, dialErrs)
@@ -206,11 +204,20 @@ func renderCategoryResults(category string, checks []doctor.Check, results []doc
 	fmt.Println()
 }
 
-// connectDoctorHosts connects to each host the way rr run does: every SSH
-// alias is raced, with earlier aliases preferred. Hosts are dialed in
-// parallel. Hosts that can't be reached come back in the error map, keyed by
-// host name; attachRemoteErrors reports them on the host's HOSTS result.
-func connectDoctorHosts(hostNames []string, hosts map[string]config.Host, dial host.DialFunc) (map[string]*host.Connection, map[string]error) {
+type doctorProbe func(string, time.Duration) (*sshutil.Client, time.Duration, error)
+
+// connectDoctorHosts connects to hosts in parallel, trying each host's
+// addresses in order. Tests can supply a probe in place of an SSH dial.
+func connectDoctorHosts(hostNames []string, hosts map[string]config.Host, probe doctorProbe) (map[string]*host.Connection, map[string]error) {
+	var opts host.DialOptions
+	if probe != nil {
+		opts.Dial = func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+			if err := mayLogIn(); err != nil {
+				return nil, 0, err
+			}
+			return probe(alias, timeout)
+		}
+	}
 	conns := make([]*host.Connection, len(hostNames))
 	errs := make([]error, len(hostNames))
 
@@ -224,7 +231,7 @@ func connectDoctorHosts(hostNames []string, hosts map[string]config.Host, dial h
 				conns[i] = host.NewLocalHostConnection(name, hostCfg)
 				return
 			}
-			result, err := host.DialAliases(name, hostCfg.SSH, host.DialOptions{Dial: dial})
+			result, err := host.DialAliases(name, hostCfg.SSH, opts)
 			if err != nil {
 				errs[i] = err
 				return
