@@ -4,7 +4,10 @@ package cli
 // for it. It only reads.
 
 import (
+	"context"
+	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	gosync "sync"
@@ -16,6 +19,8 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/ui"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // PsOptions holds options for the ps command.
@@ -31,7 +36,7 @@ type PsOutput struct {
 // PsHost is one host's holder and queue.
 type PsHost struct {
 	Name    string         `json:"name"`
-	Status  string         `json:"status"`           // free | busy | unreachable
+	Status  string         `json:"status"`           // free | busy | not_answering | unreachable
 	Holder  *PsRun         `json:"holder,omitempty"` // nil on a busy host whose lock doesn't say who took it
 	Waiting []PsWaitingRun `json:"waiting"`          // next in line first
 	Error   string         `json:"error,omitempty"`  // why the host, or only its queue, couldn't be read
@@ -42,10 +47,13 @@ type PsHost struct {
 
 // Host statuses in PsHost.
 const (
-	psFree        = "free"
-	psBusy        = "busy"
-	psUnreachable = "unreachable"
+	psFree         = "free"
+	psBusy         = "busy"
+	psNotAnswering = "not_answering"
+	psUnreachable  = "unreachable"
 )
+
+const connectedNoAnswer = "connected, but not answering"
 
 // PsRun is a run that holds a host or waits for one. Fields an older rr
 // didn't record are left out.
@@ -78,9 +86,10 @@ Asks the project's hosts, or every host in ~/.rr/config.yaml outside a
 project. It only reads: no lock is released and no waiting run loses its place.
 
 Each host is one of:
-  free         nobody holds it (a lock left behind by a dead run counts as free)
-  busy         a run holds it
-  unreachable  rr couldn't connect, or the host never answered
+  free           nobody holds it (a lock left behind by a dead run counts as free)
+  busy           a run holds it
+  not_answering  connected, but commands didn't come back
+  unreachable    rr couldn't connect
 
 Exits 0 when at least one host answered, and 1 when none did.
 
@@ -124,15 +133,32 @@ func psCommand(opts PsOptions) error {
 	}
 
 	answers := askHosts(order, hosts, resolved.Project.Lock, resolved.Global.Defaults.ProbeTimeout)
-	if PrettyMode() {
-		err = writePsText(os.Stdout, answers)
-	} else {
-		err = WriteJSONSuccess(os.Stdout, PsOutput{Hosts: answers})
+	failure := noHostAnsweredError(answers)
+	if MachineMode() {
+		return writeHostReport(os.Stdout, PsOutput{Hosts: answers}, failure)
 	}
-	if err != nil {
+	if err := writePsReport(os.Stdout, answers); err != nil {
 		return err
 	}
-	return noHostAnsweredError(answers)
+	return failure
+}
+
+// writePsReport keeps a stalled read distinct from a busy host with an
+// unreadable queue.
+func writePsReport(w io.Writer, answers []PsHost) error {
+	for i := range answers {
+		var err error
+		if answers[i].Status == psNotAnswering {
+			icon := colorize(ui.SymbolUnreachable, ui.ColorError)
+			_, err = fmt.Fprintf(w, "%s %s: %s\n", icon, answers[i].Name, connectedNoAnswer)
+		} else {
+			err = writePsText(w, answers[i:i+1])
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // loadPsConfig loads the config, treating a checkout without .rr.yaml inside
@@ -187,38 +213,51 @@ func askHosts(order []string, hosts map[string]config.Host, lockCfg config.LockC
 // needs longer is hung. A var so tests can shorten it.
 var psReadTimeout = 10 * time.Second
 
-// askHost asks one host, and calls it unreachable if it takes too long. The
-// limit is around everything because the lock package's reads have none: a host
-// that freezes after it let rr in would keep the others' answers back.
+// askHost bounds the whole exchange. A timeout before login means the host
+// is unreachable. After login it means the host stopped answering commands.
 func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeTimeout time.Duration) PsHost {
 	if probeTimeout <= 0 {
 		probeTimeout = host.DefaultProbeTimeout
 	}
 	limit := probeTimeout + psReadTimeout
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	// Buffered, so a late answer doesn't keep the goroutine around.
+	connected := make(chan struct{})
 	answer := make(chan PsHost, 1)
-	go func() { answer <- connectAndRead(name, hostCfg, lockCfg, probeTimeout) }()
+	go func() {
+		selector := host.NewSelector(map[string]config.Host{name: hostCfg})
+		selector.SetTimeout(probeTimeout)
+		conn, err := selector.SelectHost(name)
+		if err != nil {
+			answer <- unreachableHost(name, err)
+			return
+		}
+		// This connection belongs to this question alone. Release it even
+		// if the overall deadline comes before the lock command's limit.
+		context.AfterFunc(ctx, func() { _ = conn.Close() })
+		close(connected)
+		if ctx.Err() == nil {
+			answer <- readHost(conn, lockCfg)
+		}
+	}()
+
 	select {
 	case a := <-answer:
 		return a
 	case <-time.After(limit):
-		return unreachableHost(name, errors.New(errors.ErrSSH,
-			fmt.Sprintf("'%s' didn't answer within %s", name, limit),
-			"It may be hung or overloaded. Try connecting to it with ssh."))
 	}
-}
 
-// connectAndRead connects to one host and reads its lock and queue.
-func connectAndRead(name string, hostCfg config.Host, lockCfg config.LockConfig, probeTimeout time.Duration) PsHost {
-	selector := host.NewSelector(map[string]config.Host{name: hostCfg})
-	selector.SetTimeout(probeTimeout)
-	conn, err := selector.SelectHost(name)
-	if err != nil {
-		return unreachableHost(name, err)
+	select {
+	case <-connected:
+		return unreachableHost(name, errors.WrapWithCode(sshutil.ErrNoAnswer, errors.ErrSSH,
+			fmt.Sprintf("'%s' didn't answer within %s", name, limit),
+			"SSH connected, but commands didn't come back. Use another host until it recovers."))
+	default:
+		return unreachableHost(name, errors.WrapWithCode(context.DeadlineExceeded, errors.ErrSSH,
+			fmt.Sprintf("Couldn't connect to '%s' within %s", name, limit),
+			"Check the host's SSH settings with 'rr doctor'."))
 	}
-	defer conn.Close()
-	return readHost(conn, lockCfg)
 }
 
 // readHost reads the lock and the queue on a connected host.
@@ -231,7 +270,7 @@ func readHost(conn *host.Connection, lockCfg config.LockConfig) PsHost {
 	queue, err := lock.ListQueue(conn, lockCfg)
 	// IsHeld also says false when it couldn't ask, so "free" only stands if
 	// the connection still worked for the read after it.
-	if !held && errors.IsCode(err, errors.ErrSSH) {
+	if stderrors.Is(err, sshutil.ErrNoAnswer) || (!held && errors.IsCode(err, errors.ErrSSH)) {
 		return unreachableHost(conn.Name, err)
 	}
 
@@ -244,9 +283,13 @@ func readHost(conn *host.Connection, lockCfg config.LockConfig) PsHost {
 
 // unreachableHost is the answer for a host that couldn't be asked.
 func unreachableHost(name string, cause error) PsHost {
+	status := psUnreachable
+	if stderrors.Is(cause, sshutil.ErrNoAnswer) {
+		status = psNotAnswering
+	}
 	return PsHost{
 		Name:    name,
-		Status:  psUnreachable,
+		Status:  status,
 		Waiting: []PsWaitingRun{},
 		Error:   strings.TrimSpace(cause.Error()),
 		cause:   cause,
@@ -292,14 +335,19 @@ func secondsSince(start, now time.Time) *int64 {
 	return &seconds
 }
 
-// noHostAnsweredError returns an ErrSSH error when every host is unreachable.
+// answered reports whether the host returned a lock state.
+func (h *PsHost) answered() bool {
+	return h.Status == psFree || h.Status == psBusy
+}
+
+// noHostAnsweredError reports a failure only if no host returned a lock state.
 func noHostAnsweredError(answers []PsHost) error {
+	var causes []error
 	for i := range answers {
-		if answers[i].Status != psUnreachable {
+		if answers[i].answered() {
 			return nil
 		}
+		causes = append(causes, answers[i].cause)
 	}
-	return errors.New(errors.ErrSSH,
-		"Couldn't reach any host",
-		"Run 'rr status' to see which SSH aliases are failing, or 'rr doctor' for a full diagnosis.")
+	return hostReportError(causes)
 }

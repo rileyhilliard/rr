@@ -86,6 +86,8 @@ type HostStatus struct {
 	Name    string        `json:"name"`
 	Aliases []AliasStatus `json:"aliases"`
 	Healthy bool          `json:"healthy"`
+	Status  string        `json:"status"`
+	Error   string        `json:"error,omitempty"`
 }
 
 // AliasStatus represents a single SSH alias's probe result.
@@ -96,9 +98,8 @@ type AliasStatus struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// Selected is the first reachable host in preference order: where the next
-// run goes unless that host is locked, in which case the run moves on to the
-// next one.
+// Selected is the first free host in preference order, or the first busy
+// host when every host that answered is busy.
 type Selected struct {
 	Host  string `json:"host"`
 	Alias string `json:"alias"`
@@ -131,7 +132,7 @@ func statusCommand() error {
 		return err
 	}
 
-	results := probeAllHosts(order, hosts)
+	results := checkStatus(order, hosts, resolved)
 	selected := findSelectedHost(results)
 
 	// Where does this tree sync? (reflects worktree isolation)
@@ -180,6 +181,20 @@ func statusHosts(resolved *config.ResolvedConfig) ([]string, map[string]config.H
 type probeResult struct {
 	HostName string
 	Aliases  []host.ProbeResult
+	Answer   PsHost
+}
+
+// checkStatus asks about locks while the alias probes run. Both return
+// results in preference order, regardless of which hosts answered first.
+func checkStatus(order []string, hosts map[string]config.Host, resolved *config.ResolvedConfig) []probeResult {
+	probes := make(chan []probeResult, 1)
+	go func() { probes <- probeAllHosts(order, hosts) }()
+	answers := askHosts(order, hosts, resolved.Project.Lock, resolved.Global.Defaults.ProbeTimeout)
+	results := <-probes
+	for i := range results {
+		results[i].Answer = answers[i]
+	}
+	return results
 }
 
 // probeAllHosts probes the hosts in order, in parallel, and returns their
@@ -214,17 +229,31 @@ func probeAllHosts(order []string, hosts map[string]config.Host) []probeResult {
 	return results
 }
 
-// findSelectedHost returns the first reachable host in results' order, with
-// its first reachable alias, or nil when none is reachable.
+// findSelectedHost keeps the first busy host as a fallback while looking
+// for a free one. The alias is the first that connected in config order.
 func findSelectedHost(results []probeResult) *Selected {
-	for _, result := range results {
+	var busy *Selected
+	for i := range results {
+		result := &results[i]
+		switch result.Answer.Status {
+		case psNotAnswering, psUnreachable:
+			continue
+		}
 		for _, alias := range result.Aliases {
-			if alias.Success {
-				return &Selected{Host: result.HostName, Alias: alias.SSHAlias}
+			if !alias.Success {
+				continue
 			}
+			selected := &Selected{Host: result.HostName, Alias: alias.SSHAlias}
+			if result.Answer.Status != psBusy {
+				return selected
+			}
+			if busy == nil {
+				busy = selected
+			}
+			break
 		}
 	}
-	return nil
+	return busy
 }
 
 // outputStatusJSON outputs status in JSON format.
@@ -237,13 +266,18 @@ func outputStatusJSON(results []probeResult, scope string, selected *Selected, m
 		Project:  mapping,
 	}
 
-	for _, result := range results {
+	for i := range results {
+		result := &results[i]
 		hostStatus := HostStatus{
 			Name:    result.HostName,
 			Aliases: make([]AliasStatus, 0, len(result.Aliases)),
-			Healthy: false,
+			Healthy: result.Answer.answered(),
+			Status:  result.Answer.Status,
 		}
 
+		if !hostStatus.Healthy {
+			hostStatus.Error = result.Answer.Error
+		}
 		for _, alias := range result.Aliases {
 			as := AliasStatus{
 				Alias: alias.SSHAlias,
@@ -251,7 +285,6 @@ func outputStatusJSON(results []probeResult, scope string, selected *Selected, m
 			if alias.Success {
 				as.Status = "connected"
 				as.Latency = alias.Latency.String()
-				hostStatus.Healthy = true
 			} else {
 				as.Status = "failed"
 				if alias.Error != nil {
@@ -275,6 +308,30 @@ func outputStatusJSON(results []probeResult, scope string, selected *Selected, m
 	return enc.Encode(output)
 }
 
+// statusRow shows each alias's own connection failure. On a connected
+// alias the host's answer determines whether a run can use it.
+func statusRow(result *probeResult, alias host.ProbeResult) ui.StatusTableRow {
+	row := ui.StatusTableRow{Host: result.HostName, Alias: alias.SSHAlias, Status: "fail"}
+	switch {
+	case !alias.Success:
+		row.Latency = "Connection failed"
+		if alias.Error != nil {
+			row.Latency = shortCause(alias.Error)
+		}
+	case result.Answer.Status == psNotAnswering:
+		row.Latency = connectedNoAnswer
+	case result.Answer.Status == psUnreachable:
+		row.Latency = shortCause(result.Answer.cause)
+	default:
+		row.Status = "ok"
+		row.Latency = formatLatency(alias.Latency)
+		if result.Answer.Status == psBusy {
+			row.Latency += " (busy)"
+		}
+	}
+	return row
+}
+
 // outputStatusText outputs status in human-readable format using a table.
 func outputStatusText(results []probeResult, scope string, selected *Selected, mapping *ProjectMapping) error {
 	mutedStyle := lipgloss.NewStyle().Foreground(ui.ColorMuted)
@@ -282,28 +339,10 @@ func outputStatusText(results []probeResult, scope string, selected *Selected, m
 
 	// Build table rows
 	var rows []ui.StatusTableRow
-	for _, result := range results {
+	for i := range results {
+		result := &results[i]
 		for _, alias := range result.Aliases {
-			row := ui.StatusTableRow{
-				Host:  result.HostName,
-				Alias: alias.SSHAlias,
-			}
-
-			if alias.Success {
-				row.Status = "ok"
-				row.Latency = formatLatency(alias.Latency)
-			} else {
-				row.Status = "fail"
-				errMsg := "Connection failed"
-				if probeErr, ok := alias.Error.(*host.ProbeError); ok {
-					errMsg = probeErr.Summary()
-				} else if alias.Error != nil {
-					errMsg = alias.Error.Error()
-				}
-				row.Latency = errMsg
-			}
-
-			rows = append(rows, row)
+			rows = append(rows, statusRow(result, alias))
 		}
 	}
 
@@ -326,7 +365,7 @@ func outputStatusText(results []probeResult, scope string, selected *Selected, m
 			mutedStyle.Render(fmt.Sprintf("(via %s)", selected.Alias)),
 		)
 	} else {
-		fmt.Printf("Selected: %s\n", errorStyle.Render("none (no reachable hosts)"))
+		fmt.Printf("Selected: %s\n", errorStyle.Render("none (no hosts answered)"))
 	}
 	switch scope {
 	case statusScopeProject:

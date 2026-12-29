@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/monitor"
 	"github.com/rileyhilliard/rr/internal/ui"
 )
@@ -133,20 +135,24 @@ func monitorOnceCommand(hostsFilter string, asJSON bool) error {
 	results := collector.CollectSnapshot(context.Background())
 	output := buildMonitorOutput(results, time.Now())
 
-	if asJSON {
-		if err := writeMonitorJSON(os.Stdout, output); err != nil {
-			return err
+	var failure error
+	if allHostsFailed(output.Hosts) {
+		causes := make([]error, len(results))
+		for i := range results {
+			causes[i] = results[i].Error
+			if causes[i] == nil {
+				causes[i] = errors.New(errors.ErrSSH, output.Hosts[i].Error, "Run 'rr doctor' to check the host.")
+			}
 		}
-	} else if err := writeMonitorText(os.Stdout, output, scope.thresholds); err != nil {
+		failure = hostReportError(causes)
+	}
+	if asJSON {
+		return writeMonitorJSON(os.Stdout, output, failure)
+	}
+	if err := writeMonitorText(os.Stdout, output, scope.thresholds); err != nil {
 		return err
 	}
-
-	if allHostsFailed(output.Hosts) {
-		return errors.New(errors.ErrSSH,
-			"Couldn't reach any host",
-			"Run 'rr status' to see which SSH aliases are failing, or 'rr doctor' for a full diagnosis.")
-	}
-	return nil
+	return failure
 }
 
 // allHostsFailed reports whether every host in the snapshot errored out.
@@ -175,6 +181,26 @@ func buildMonitorOutput(results []monitor.HostResult, now time.Time) MonitorOutp
 	return out
 }
 
+// monitorHostError distinguishes a failed login from a command that never
+// returned. On SSH errors the collector sets Platform (even "unknown") only
+// after login. ConnectedVia is set only after the metrics command finishes.
+func monitorHostError(r monitor.HostResult) string {
+	connected := r.ConnectedVia != "" && r.ConnectedVia != host.LocalAlias
+	if r.Error == nil {
+		if connected {
+			return "connected, but no metrics returned"
+		}
+		return "no metrics returned"
+	}
+	if connected || (r.Platform != "" && errors.IsCode(r.Error, errors.ErrSSH)) {
+		if stderrors.Is(r.Error, context.DeadlineExceeded) {
+			return connectedNoAnswer + ": " + r.Error.Error()
+		}
+		return "connected, but no metrics returned: " + r.Error.Error()
+	}
+	return r.Error.Error()
+}
+
 // buildMonitorHost converts one collector result into its JSON form.
 func buildMonitorHost(r monitor.HostResult) MonitorHostOutput {
 	h := MonitorHostOutput{
@@ -183,12 +209,8 @@ func buildMonitorHost(r monitor.HostResult) MonitorHostOutput {
 		LatencyMS: roundMillis(r.Latency),
 	}
 
-	if r.Error != nil {
-		h.Error = r.Error.Error()
-		return h
-	}
-	if r.Metrics == nil {
-		h.Error = "no metrics returned"
+	if r.Error != nil || r.Metrics == nil {
+		h.Error = monitorHostError(r)
 		return h
 	}
 
@@ -261,13 +283,16 @@ func buildMonitorHost(r monitor.HostResult) MonitorHostOutput {
 
 // writeMonitorJSON emits the snapshot document. It follows the status command's
 // convention: envelope-wrapped in machine mode, bare indented JSON otherwise.
-func writeMonitorJSON(w io.Writer, output MonitorOutput) error {
+func writeMonitorJSON(w io.Writer, output MonitorOutput, failure error) error {
 	if MachineMode() {
-		return WriteJSONSuccess(w, output)
+		return writeHostReport(w, output, failure)
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	return enc.Encode(output)
+	if err := enc.Encode(output); err != nil {
+		return err
+	}
+	return failure
 }
 
 // writeMonitorText renders the snapshot as one table row per host.
@@ -280,7 +305,7 @@ func writeMonitorText(w io.Writer, output MonitorOutput, thresholds config.Thres
 		{Title: "GPU", Width: 7},
 		{Title: "DISK", Width: 7},
 		{Title: "LATENCY", Width: 9},
-		{Title: "LOCK", Width: 24},
+		{Title: "LOCK", Width: max(24, len(connectedNoAnswer))},
 	}
 
 	rows := make([][]string, 0, len(output.Hosts))
@@ -366,6 +391,9 @@ func colorize(text string, color lipgloss.Color) string {
 // multi-line and prefixed with a status glyph; only the headline survives here,
 // and the STATUS column already says "offline". The full text stays in --json.
 func errorCell(msg string) string {
+	if strings.HasPrefix(msg, connectedNoAnswer) {
+		return connectedNoAnswer
+	}
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
 		return "unreachable"

@@ -111,6 +111,29 @@ func WriteJSONSuccess(w io.Writer, data interface{}) error {
 	return writeJSONEnvelope(w, env)
 }
 
+// hostReportError keeps the reasons with the report when no host answered.
+func hostReportError(causes []error) error {
+	return errors.WrapWithCode(stderrors.Join(causes...), errors.ErrSSH,
+		"Couldn't reach any host",
+		"Each host's error explains why. Run 'rr doctor' for a full diagnosis.")
+}
+
+// writeHostReport writes the data even on failure. ExitError tells run that
+// this document has already reported the error.
+func writeHostReport(w io.Writer, data any, failure error) error {
+	if failure == nil {
+		return WriteJSONSuccess(w, data)
+	}
+	detail := ErrorToJSON(failure)
+	if detail.Code != ErrCodeSSHTimeout {
+		detail.Code = ErrCodeSSHConnectionFail
+	}
+	if err := writeJSONEnvelope(w, JSONEnvelope{Data: data, Error: detail}); err != nil {
+		return err
+	}
+	return errors.NewExitError(1)
+}
+
 // WriteJSONFromError converts a Go error to a JSON error response. The
 // returned error is always an ExitError(1): the envelope already reported
 // the failure, so callers returning it up to Execute() get a non-zero exit
@@ -224,6 +247,11 @@ func probeCodes(err error) []string {
 		return codes
 	case interface{ Unwrap() error }:
 		return probeCodes(e.Unwrap())
+	case interface{ Timeout() bool }:
+		// The monitor also returns raw dial and context timeouts.
+		if e.Timeout() {
+			return []string{ErrCodeSSHTimeout}
+		}
 	}
 	return nil
 }
