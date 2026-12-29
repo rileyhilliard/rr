@@ -175,14 +175,14 @@ func IsCompoundCommand(cmd string) bool {
 // outputReaders are commands that only print or filter text. Test output they
 // feed into a pipe is from an earlier run, so no runner's exit code is lost.
 var outputReaders = map[string]bool{
-	"awk": true, "cat": true, "curl": true, "echo": true, "find": true, "gh": true, "git": true, "grep": true,
-	"head": true, "jq": true, "less": true, "ls": true, "printf": true, "rg": true, "sed": true, "tail": true, "zcat": true,
+	"awk": true, "cat": true, "curl": true, "echo": true, "gh": true, "git": true, "grep": true,
+	"head": true, "jq": true, "less": true, "printf": true, "rg": true, "sed": true, "tail": true, "zcat": true,
 }
 
 // PipeHidesExitCode reports whether a command that failed in cmd can go
 // unnoticed because its output is piped: without `set -o pipefail` the shell
-// reports only the last stage's status. It's false when cmd deals with a
-// failure itself (`|| true`), and when all it pipes is text. A runner can be
+// reports only the last stage's status. It's false when cmd drops a failure
+// on purpose (`|| true`), and when all it pipes is text. A runner can be
 // behind any other name ("make test"), so those count.
 func PipeHidesExitCode(cmd string) bool {
 	if strings.Contains(cmd, "pipefail") {
@@ -193,16 +193,14 @@ func PipeHidesExitCode(cmd string) bool {
 		if stage.next != "|" || stage.onlyReads() {
 			continue
 		}
-		tolerated := false
-		for _, later := range stages[i:] {
-			if later.next == "||" {
-				tolerated = true
-			}
-			if later.next == ";" {
-				break
+		dropped := false
+		for j := i; stages[j].next != ";"; j++ {
+			// Any other command after || waits for a failure that never comes.
+			if then := strings.TrimSpace(stages[j+1].text); stages[j].next == "||" && (then == "true" || then == ":") {
+				dropped = true
 			}
 		}
-		if !tolerated {
+		if !dropped {
 			return true
 		}
 	}

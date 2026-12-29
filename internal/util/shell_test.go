@@ -207,6 +207,8 @@ func TestPipeHidesExitCode(t *testing.T) {
 		{"second line of a script", "pip list\npytest | tail\n", true},
 		{"runner is the last stage", "git ls-files | xargs pytest", false},
 		{"logical or is not a pipe", "pytest || echo failed", false},
+		{"or something else", "pytest | tail -20 || exit 1", true},
+		{"find that runs the tests", "find . -name 'test_*.py' -exec pytest {} + | tail", true},
 		{"failure tolerated", "pytest | tail || true", false},
 		{"failure tolerated after more commands", "pytest | tail && cat x || true", false},
 		{"only an earlier failure tolerated", "make lint || true; pytest | tail", true},

@@ -1,6 +1,7 @@
 package formatters
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -84,9 +85,9 @@ func (fr pytestFrame) in(file string) bool {
 // for one that isn't about a failure.
 func parsePytestSummaryLine(line string) (entry pytestSummaryEntry, ok bool) {
 	if match := pytestSubtestEntryPattern.FindStringSubmatch(line); match != nil {
-		entry = parsePytestSummaryEntry(match[2])
+		entry = parsePytestSummaryEntry(match[3])
 		// The way the header of its block has it: "test_x [msg] (i=0)".
-		entry.test += " " + strings.TrimSpace(match[1])
+		entry.test += " " + strings.TrimSpace(match[1]+match[2])
 		return entry, true
 	}
 	if match := pytestSummaryEntryPattern.FindStringSubmatch(line); match != nil {
@@ -202,16 +203,34 @@ func (r *pytestRun) empty() bool {
 	return len(r.results)+len(r.reports)+len(r.lines)+len(r.entries) == 0 && r.counts == "" && !r.summarized
 }
 
+// repeats reports whether r is the end of the earlier run printed again.
+func (r *pytestRun) repeats(earlier *pytestRun) bool {
+	if r.started || len(r.results) > 0 || len(r.entries) == 0 {
+		return false
+	}
+	if r.counts != "" && strings.Trim(r.counts, "= ") != strings.Trim(earlier.counts, "= ") {
+		return false
+	}
+	for i := range r.entries {
+		if !slices.ContainsFunc(earlier.entries, func(e pytestSummaryEntry) bool {
+			return e.file == r.entries[i].file && e.test == r.entries[i].test
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 // failures lists every failed test and error, and says how many are errors.
 // The blocks have the details and the short summary has the file, and with
 // --tb=no it's all there is.
 func (r *pytestRun) failures() (failures []PytestFailure, errors int) {
 	entries := make([]*pytestSummaryEntry, len(r.reports)) // each report's own
-	listed := map[bool]bool{}                              // by isError
+	listed := map[bool]int{}                               // by isError
 	var rest []*pytestSummaryEntry
 	for i := range r.entries {
 		entry := &r.entries[i]
-		listed[entry.isError] = r.summarized
+		listed[entry.isError]++
 		if at := r.reportFor(entry, entries); at >= 0 {
 			entries[at] = entry
 		} else {
@@ -219,10 +238,14 @@ func (r *pytestRun) failures() (failures []PytestFailure, errors int) {
 		}
 	}
 
+	// When the summary has as many as pytest counted, a block it doesn't have
+	// is something else that looks like one.
+	_, wantFailed, _, wantErrors := parseSummaryCounts(r.counts)
+	want := map[bool]int{false: wantFailed, true: wantErrors}
 	for i := range r.reports {
 		report := &r.reports[i]
-		if entries[i] == nil && listed[report.isError] {
-			continue // the summary has every failure, so this is something else
+		if entries[i] == nil && r.counts != "" && listed[report.isError] >= want[report.isError] {
+			continue
 		}
 		failures = append(failures, report.failure(entries[i]))
 		if report.isError {

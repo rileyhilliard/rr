@@ -2,6 +2,7 @@ package formatters
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -117,12 +118,14 @@ var (
 	pytestSummaryEntryPattern = regexp.MustCompile(`^(FAILED|ERROR) (.+)$`)
 
 	// Matches a failed subtest there, which has its description first:
-	// "SUBFAILED[msg] (i=0) tests/a.py::test_x - assert 1 == 2"
-	pytestSubtestEntryPattern = regexp.MustCompile(`^SUBFAILED(.+?) (\S+\.\w+::.+)$`)
+	// "SUBFAILED[msg] (i=0) tests/a.py::test_x - assert 1 == 2", or
+	// "[msg] (i=0) SUBFAIL tests/a.py::test_x - ..." from the plugin that
+	// pytest 8 needs for subtests.
+	pytestSubtestEntryPattern = regexp.MustCompile(`^(?:SUBFAILED(.+?)|([\[(].*?) SUBFAIL) (\S+\.\w+::.+)$`)
 
 	// Matches a line of the short summary well enough to know it without the
 	// section's title, which "| tail -4" and "| grep FAILED" cut off.
-	pytestLooseEntryPattern = regexp.MustCompile(`^(?:(?:FAILED|ERROR) \S+\.py(?:::| - |$)|SUBFAILED.+ \S+\.py::)`)
+	pytestLooseEntryPattern = regexp.MustCompile(`^(?:(?:FAILED|ERROR) \S+\.py(?:::| - |$)|SUBFAILED.+ \S+\.py::|[\[(].* SUBFAIL \S+\.py::)`)
 
 	// Matches the line with the run's counts: "1 failed, 1 passed in 0.03s". A
 	// run of a minute or more adds the time in hours: "in 81.42s (0:01:21)".
@@ -171,8 +174,12 @@ func (f *PytestFormatter) ProcessLine(line string) string {
 		}
 	}
 
-	if f.section == pytestShortSummary || (!f.inCaptured() && !f.run.summarized && pytestLooseEntryPattern.MatchString(line)) {
-		if entry, ok := parsePytestSummaryLine(trimmed); ok {
+	untitled := f.section != pytestShortSummary && !f.inCaptured() && pytestLooseEntryPattern.MatchString(line)
+	if untitled && (f.run.done || f.run.summarized) {
+		f.startRun()
+	}
+	if untitled || f.section == pytestShortSummary {
+		if entry, ok := parsePytestSummaryLine(line); ok {
 			f.run.entries = append(f.run.entries, entry)
 			return f.failedStyle.Render(line)
 		}
@@ -285,25 +292,23 @@ func (f *PytestFormatter) startSection(title string) bool {
 		next = pytestShortSummary
 	case pytestAfterFailuresPattern.MatchString(title):
 	default:
-		if f.section != pytestFailures {
-			f.section = pytestOther
-		} else if !f.inCaptured() {
+		// It can also be part of a message in the short summary.
+		if f.section == pytestFailures && !f.inCaptured() {
 			f.finishCurrentFailure()
 		}
 		return false
 	}
 
-	if f.run.done && f.run.started {
-		// Another run would have its own start line. This one goes on, so a
-		// test printed the counts.
+	if f.run.done && f.run.started && len(f.run.reports)+len(f.run.entries) == 0 {
+		// Most likely this run goes on, and a test printed the counts.
 		f.run.done, f.run.counts = false, ""
-	} else if f.run.done {
+	} else if f.run.done || f.run.summarized {
 		f.startRun()
 	}
 	f.finishCurrentFailure()
 	f.section = next
 	if next == pytestShortSummary {
-		// The last one is pytest's own, whatever the tests printed before it.
+		// Entries from before the title are something the tests printed.
 		f.run.summarized, f.run.entries = true, nil
 	}
 	return true
@@ -367,13 +372,20 @@ func (f *PytestFormatter) finishCurrentFailure() {
 	}
 }
 
-// runs returns every pytest run in the log so far.
+// runs returns every pytest run in the log so far. "pytest | tee out; grep
+// FAILED out" shows one twice, which counts once.
 func (f *PytestFormatter) runs() []*pytestRun {
 	run := *f.run
 	if f.currentFailure != nil {
 		run.reports = append(run.reports[:len(run.reports):len(run.reports)], f.currentFailure.pytestReport)
 	}
-	return append(f.finished[:len(f.finished):len(f.finished)], &run)
+	var runs []*pytestRun
+	for _, next := range append(f.finished[:len(f.finished):len(f.finished)], &run) {
+		if !slices.ContainsFunc(runs, next.repeats) {
+			runs = append(runs, next)
+		}
+	}
+	return runs
 }
 
 // failures lists every failed test and error.

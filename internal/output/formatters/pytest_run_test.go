@@ -37,7 +37,7 @@ var threeFailures = []string{
 	"two/test_fail.py:10 test_c",
 }
 
-// The logs are pytest 9's own output.
+// The logs are pytest's own output: version 8 for sub8, 9 for the rest.
 func TestPytestReportStyles(t *testing.T) {
 	tests := []struct {
 		log      string
@@ -64,6 +64,12 @@ func TestPytestReportStyles(t *testing.T) {
 			"two/test_sub.py:0 test_s",
 			"two/test_sub.py:8 U::test_sub (i=0)",
 		}, "1/4/0"},
+		{"sub8", []string{ // the pytest-subtests plugin words the summary its own way
+			"two/test_plain.py:1 test_plain",
+			"two/test_sub.py:4 test_s [msg] (i=0)",
+			"two/test_sub.py:4 test_s [msg] (i=1)",
+			"two/test_sub.py:8 U::test_sub (i=0)",
+		}, "2/4/0"},
 		{"doct", []string{"mod.py:3 mod.f"}, "0/1/0"},
 		{"crash", []string{"two/test_crash.py:0 test_crash"}, "1/1/0"},
 		{"nested", []string{ // the first test prints a whole failed pytest run
@@ -105,7 +111,11 @@ func TestPytestFailuresWithoutSummaryTitle(t *testing.T) {
 
 func TestPytestSeveralRunsInOneLog(t *testing.T) {
 	failed, passed := readPytestLog(t, "cov"), "=== test session starts ===\ncollected 2 items\n\n=== 2 passed in 0.01s ===\n"
-	noSummary := readPytestLog(t, "rn")
+	noSummary, noCounts := readPytestLog(t, "rn"), readPytestLog(t, "qq")
+	_, quiet, _ := strings.Cut(failed, "[100%]\n") // -q has no start line
+	lines := strings.Split(strings.TrimSpace(quiet), "\n")
+	tail := strings.Join(lines[len(lines)-4:], "\n") + "\n" // no title either
+	other := strings.ReplaceAll(tail, "test_fail.py", "test_more.py")
 	captured := "=== FAILURES ===\n___ test_z ___\n\na.py:1: AssertionError\n--- Captured stdout call ---\nhi\n=== 1 failed in 0.01s ===\n"
 
 	for _, tt := range []struct {
@@ -117,6 +127,12 @@ func TestPytestSeveralRunsInOneLog(t *testing.T) {
 		{"passed, then failed", passed + failed, 3, "2/3/0"},
 		{"both failed, no short summary", noSummary + noSummary, 6, "0/6/0"},
 		{"captured output last, then passed", captured + passed, 1, "2/1/0"},
+		{"failed, then failed quietly", failed + strings.ReplaceAll(quiet, "test_fail.py", "test_more.py"), 6, "0/6/0"},
+		{"both cut by tail", tail + other, 6, "0/6/0"},
+		{"first with the summary's title", quiet + other, 6, "0/6/0"},
+		{"no counts", noCounts + strings.ReplaceAll(noCounts, "test_fail.py", "test_more.py"), 6, "0/6/0"},
+		{"the end of the same run again", failed + tail, 3, "0/3/0"},
+		{"the failures of the same run again", failed + strings.Join(lines[len(lines)-4:len(lines)-1], "\n"), 3, "0/3/0"},
 		{"quiet runs", "FAILED a.py::test_x\n1 failed in 0.1s\n.. [100%]\n2 passed in 0.1s\n", 1, "2/1/0"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -129,10 +145,10 @@ func TestPytestSeveralRunsInOneLog(t *testing.T) {
 
 func TestPytestIgnoresLookalikeOutput(t *testing.T) {
 	log := readPytestLog(t, "cov")
-	const printed = "=== 5 passed in 0.10s ===\nERROR a.py - no\n10 rows in 0.5s\n"
+	const printed = "=== 5 passed in 0.10s ===\n10 rows in 0.5s\n"
 
 	for name, log := range map[string]string{
-		"failed test's output":     strings.Replace(log, "\nnoise\n", "\n"+printed, 1),
+		"failed test's output":     strings.Replace(log, "\nnoise\n", "\n"+printed+"ERROR a.py - no\n", 1),
 		"output while it runs, -s": strings.Replace(log, "\ntwo/test_fail.py FFF", "\n"+printed+"two/test_fail.py FFF", 1),
 	} {
 		failures, counts := pytestOutcome("pytest", log)
@@ -140,10 +156,23 @@ func TestPytestIgnoresLookalikeOutput(t *testing.T) {
 		assert.Equal(t, "0/3/0", counts, name)
 	}
 
-	// A fake header ends the block, so details can go missing, but not tests.
-	o := ParseRunOutcome("pytest", "", []byte(strings.Replace(log, "\nnoise\n", "\n___ fake_header ___\n"+printed, 1)))
-	require.Len(t, o.Failures, 3)
-	assert.Equal(t, "TestC::test_b[a - b]", o.Failures[1].TestName)
-	assert.Equal(t, 3, o.Summary.Failed)
-	assert.Zero(t, o.Summary.Passed)
+	failures, counts := pytestOutcome("pytest", strings.Replace(log, "\nnoise\n", "\n___ fake_header ___\nnoise\n", 1))
+	assert.Equal(t, threeFailures, failures)
+	assert.Equal(t, "0/3/0", counts)
+}
+
+// With -vv or CI set, the short summary has whole messages.
+func TestPytestMultiLineMessageInSummary(t *testing.T) {
+	log := strings.Replace(readPytestLog(t, "cov"), " - assert 1 == 2\n", " - assert 1 == 2\n=== Summary ===\n  ERROR could not open config\n", 1)
+	failures, _ := pytestOutcome("pytest -vv", log)
+	assert.Equal(t, threeFailures, failures)
+}
+
+// A run that was cut off in its short summary still has every block.
+func TestPytestSummaryCutOff(t *testing.T) {
+	log, _, ok := strings.Cut(readPytestLog(t, "cov"), "FAILED two/test_fail.py::TestC")
+	require.True(t, ok)
+	failures, counts := pytestOutcome("pytest", log)
+	assert.Len(t, failures, 3)
+	assert.Equal(t, "0/3/0", counts)
 }
