@@ -2,6 +2,7 @@ package formatters
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -10,7 +11,15 @@ import (
 type logRun struct {
 	runner string
 	first  int
-	closed int // line after the closing counts, or zero if they never came
+	closed int   // line after the closing counts, or zero if they never came
+	marks  []int // lines that show or hint at the runner
+	sure   bool
+	proof  int // when sure, the first line that only this runner prints
+}
+
+// sureBefore reports whether the run had certainly started by line.
+func (r logRun) sureBefore(line int) bool {
+	return r.sure && r.proof < line
 }
 
 const (
@@ -27,13 +36,21 @@ type runMarker int
 const (
 	header runMarker = iota
 	rerun
+	hint // other programs print such lines too
 	testOutput
 	counts
 )
 
+// logLayout is what findRuns made of a log.
+type logLayout struct {
+	runs    []logRun
+	cleared bool // a run printed inside another one was taken out of the lines
+	unsure  bool // the enclosing run may have started after the one taken out
+}
+
 // findRuns pairs a runner's start with its own counts. A test can print
 // another runner's entire report between those two lines.
-func findRuns(lines []string) ([]logRun, bool) {
+func findRuns(lines []string, commands runnerCommands) logLayout {
 	var runs []logRun
 	open := make(map[string]int)
 	for i, line := range lines {
@@ -49,30 +66,76 @@ func findRuns(lines []string) ([]logRun, bool) {
 			open[name] = last
 			continue
 		}
+		if started && jestTestSummaryPattern.MatchString(line) && vitestRunHeaderPattern.MatchString(lines[runs[index].first]) {
+			continue // a test printed it: Vitest's own summary looks different
+		}
 		if !started || marker == header {
 			index = len(runs)
 			runs = append(runs, logRun{runner: name, first: i})
 			open[name] = index
 		}
+		run := &runs[index]
+		run.marks = append(run.marks, i)
+		if marker != hint && !run.sure {
+			run.sure, run.proof = true, i
+		}
 		if marker == counts {
-			runs[index].closed = i + 1
+			run.closed = i + 1
 			delete(open, name)
 		}
 	}
-	return outerRuns(runs, lines)
+	return outerRuns(settleHints(runs, commands), lines, commands)
+}
+
+// settleHints drops runs that nothing but hints speak for, unless the command
+// names a run of that runner that isn't there yet. A hint can also come before
+// another run that the command names, as when a build prints
+// "✔ Built client (300ms)" like node does. Then the hinted run starts after it.
+func settleHints(runs []logRun, commands runnerCommands) []logRun {
+	missing := make(map[string]int)
+	for runner, calls := range commands {
+		missing[runner] = len(calls)
+	}
+	for _, run := range runs {
+		if run.sure {
+			missing[run.runner]--
+		}
+	}
+	runs = slices.DeleteFunc(runs, func(run logRun) bool {
+		return !run.sure && missing[run.runner] <= 0
+	})
+	seen := make(map[string]int)
+	for i, inner := range runs {
+		if inner.closed == 0 || seen[inner.runner] >= len(commands[inner.runner]) {
+			continue
+		}
+		seen[inner.runner]++
+		for j := range runs[:i] {
+			outer := &runs[j]
+			if outer.runner != inner.runner && outer.first < inner.first &&
+				inner.closed <= outer.closed && !outer.sureBefore(inner.first) {
+				next, _ := slices.BinarySearch(outer.marks, inner.closed)
+				outer.first = outer.marks[next]
+			}
+		}
+	}
+	slices.SortFunc(runs, func(a, b logRun) int { return a.first - b.first })
+	return runs
 }
 
 // outerRuns leaves out a report enclosed by another suite. Clear its lines
 // too, since different runners use some of the same failure and test marks.
-func outerRuns(runs []logRun, lines []string) ([]logRun, bool) {
-	var outer []logRun
-	nested := false
+func outerRuns(runs []logRun, lines []string, commands runnerCommands) logLayout {
+	var layout logLayout
 	for _, run := range runs {
-		if len(outer) > 0 {
-			prev := &outer[len(outer)-1]
+		if len(layout.runs) > 0 {
+			prev := &layout.runs[len(layout.runs)-1]
 			if prev.runner != run.runner && run.closed != 0 && run.closed <= prev.closed {
 				clear(lines[run.first:run.closed])
-				nested = true
+				layout.cleared = true
+				if !prev.sureBefore(run.first) && len(commands[prev.runner]) == 0 {
+					layout.unsure = true
+				}
 				continue
 			}
 			if sameReport(*prev, run, lines) {
@@ -80,9 +143,9 @@ func outerRuns(runs []logRun, lines []string) ([]logRun, bool) {
 				continue
 			}
 		}
-		outer = append(outer, run)
+		layout.runs = append(layout.runs, run)
 	}
-	return outer, nested
+	return layout
 }
 
 // Go reports each package, Playwright prints several count lines, and
@@ -135,7 +198,11 @@ var (
 	// A TAP "ok 1 - adds" and Jest's "FAIL file" aren't Go packages.
 	goPackageLine   = regexp.MustCompile(`^(?:ok|FAIL)\s+\S+\s+(?:[\d.]+s|\(cached\)|\[.+ failed\])`)
 	pytestStartLine = regexp.MustCompile(`^=+ test session starts =+$`)
-	nodeStartLine   = regexp.MustCompile(`^(?:TAP version \d+|# Subtest: |[ℹ#] tests \d+|▶ |[✔﹣] .+ \([\d.]+ms\))`)
+	// Quiet pytest has no header: its dots or the first report section open it.
+	pytestQuietLine = regexp.MustCompile(`^(?:[.FEsxX]+ +\[ *\d+%\]|=+ (?:FAILURES|ERRORS|short test summary info) =+)$`)
+	nodeStartLine   = regexp.MustCompile(`^(?:TAP version \d+|# Subtest: |[ℹ#] tests \d+)`)
+	nodeHintLine    = regexp.MustCompile(`^(?:▶ |[✔﹣] .+ \([\d.]+ms\))`)
+	jestTestFile    = regexp.MustCompile(`\.(?:test|spec)\.\w|__tests__/`)
 )
 
 // markRun uses the runners' own line patterns. In particular, a suite line
@@ -157,10 +224,14 @@ func markRun(line string) (string, runMarker) {
 		return playwrightRunner, counts
 	case nodeStartLine.MatchString(line):
 		return nodeRunner, testOutput
+	case nodeHintLine.MatchString(line):
+		return nodeRunner, hint
 	case nodeDurationPattern.MatchString(line):
 		return nodeRunner, counts
 	case pytestStartLine.MatchString(line):
 		return pytestRunner, header
+	case pytestQuietLine.MatchString(line):
+		return pytestRunner, testOutput
 	case strings.Contains(line, "::") && pytestResultPattern.MatchString(line):
 		return pytestRunner, testOutput
 	case isPytestCounts(line), pytestNoTestsRanPattern.MatchString(line):
@@ -179,12 +250,15 @@ func markJest(line string) (string, runMarker) {
 	switch {
 	case vitestTestSummaryPattern.MatchString(line), jestTestSummaryPattern.MatchString(line), jestNoTestsPattern.MatchString(line), jestNoTestsFoundPattern.MatchString(line):
 		return jestRunner, counts
-	case vitestFileSummaryPattern.MatchString(line), jestSuiteSummaryPattern.MatchString(line),
-		jestSuitePassPattern.MatchString(line), jestFailureHeaderPattern.MatchString(line):
+	case vitestFileSummaryPattern.MatchString(line), jestSuiteSummaryPattern.MatchString(line):
 		return jestRunner, testOutput
-	case jestSuiteFailPattern.MatchString(line) && !strings.Contains(line, " > ") && !strings.Contains(line, " [ "):
-		// Vitest's "FAIL file > test" can follow its closing counts.
-		return jestRunner, testOutput
+	case jestSuiteFailPattern.MatchString(line) && (strings.Contains(line, " > ") || strings.Contains(line, " [ ")):
+		return "", testOutput // Vitest's "FAIL file > test" can follow its closing counts.
+	case jestSuitePassPattern.MatchString(line), jestSuiteFailPattern.MatchString(line), jestFailureHeaderPattern.MatchString(line):
+		if jestTestFile.MatchString(line) {
+			return jestRunner, testOutput
+		}
+		return jestRunner, hint
 	}
 	return "", testOutput
 }

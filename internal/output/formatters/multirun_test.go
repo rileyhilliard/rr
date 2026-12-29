@@ -164,3 +164,43 @@ func TestParseRunOutcome_IncompleteTotal(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"passed":19,"failed":0,"skipped":0,"errors":0}`, string(data))
 }
+
+// Two runs the command names are both counted, whatever else is in the log.
+func TestParseRunOutcome_NamedRunsAreKept(t *testing.T) {
+	node := string(readFixture(t, "nodetest-pass.txt"))
+	const quietPytest = ".F                                                       [100%]\n" +
+		"=================================== FAILURES ===================================\n" +
+		"___________________________________ test_pay ___________________________________\n\n" +
+		"    def test_pay():\n>       assert 1 == 2\nE       assert 1 == 2\n\ntests/test_pay.py:5: AssertionError\n" +
+		"%s=========================== short test summary info ============================\n" +
+		"FAILED tests/test_pay.py::test_pay - assert 1 == 2\n1 failed, 1 passed in 0.02s\n"
+	quiet := strings.Replace(quietPytest, "%s", "", 1)
+	quietWithVitest := strings.Replace(quietPytest, "%s", "----------------------------- Captured stdout call -----------------------------\n"+vitestPass, 1)
+	assertion := output.TestFailure{TestName: "s > fails", File: "tests/a.test.ts", Line: 4, Message: "AssertionError: expected 1 to be 2"}
+	pay := output.TestFailure{TestName: "test_pay", File: "tests/test_pay.py", Line: 5, Message: "assert 1 == 2"}
+	tests := []struct {
+		name, command, log string
+		summary            TestSummary
+		failures           []output.TestFailure
+	}{
+		{"quiet pytest after Vitest", "vitest run && pytest -q", vitestPass + quiet, TestSummary{Passed: 20, Failed: 1}, []output.TestFailure{pay}},
+		{"quiet pytest prints a Vitest report", "pytest -q", quietWithVitest, TestSummary{Passed: 1, Failed: 1}, []output.TestFailure{pay}},
+		{"a banner like node's", "echo '▶ unit'; vitest run; echo '▶ node'; node --test",
+			"▶ unit\n" + vitestFailure + "▶ node\n" + node, TestSummary{Passed: 8, Failed: 1}, []output.TestFailure{assertion}},
+		{"a build line like node's", "npm run build && vitest run && vitest run b && node --test",
+			"✔ Built client (300ms)\n" + vitestPass + vitestPass + node, TestSummary{Passed: 44}, nil},
+		{"a banner before one run", "make test", "▶ unit\n" + vitestPass, TestSummary{Passed: 19}, nil},
+		{"a script's PASS before one run", "vitest run", "PASS  lint\n" + vitestPass, TestSummary{Passed: 19}, nil},
+		{"a script's PASS after one run", "vitest run", vitestPass + "PASS  lint\n", TestSummary{Passed: 19}, nil},
+		{"a Jest summary printed by Vitest", "vitest run", vitestStart + jestPass + strings.TrimPrefix(vitestPass, vitestStart), TestSummary{Passed: 19}, nil},
+		{"unnamed runs behind a banner", "make test", "▶ unit\n" + vitestPass + node, TestSummary{Passed: 6, Incomplete: true}, nil},
+		{"node's tests run Vitest", "node --test", "✔ adds (0.3ms)\n" + vitestFailure + node, TestSummary{Passed: 6}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ParseRunOutcome(tt.command, "", []byte(tt.log))
+			assert.Equal(t, &tt.summary, got.Summary)
+			assert.ElementsMatch(t, tt.failures, got.Failures)
+		})
+	}
+}

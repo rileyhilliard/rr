@@ -389,8 +389,9 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 
 	log, closeLog := w.orchestrator.config.openLog(task)
 	defer closeLog()
-	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, log)
-	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, log)
+	both := &taskOutput{log: log}
+	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, both)
+	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, both)
 	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
 	result := w.newResult(task)
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
@@ -404,7 +405,9 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	result.Ran = true
 	result.ExitCode = exitCode
 	result.Error = err
-	result.Output = append(stdout.finish(), stderr.finish()...)
+	stdout.finish()
+	stderr.finish()
+	result.Output = both.lines
 	return result
 }
 

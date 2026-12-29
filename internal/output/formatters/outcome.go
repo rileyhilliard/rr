@@ -130,8 +130,10 @@ func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 	// and failure names and messages carry.
 	log = bytes.ReplaceAll(log, []byte("\r\n"), []byte("\n"))
 	lines := strings.Split(string(log), "\n")
-	runs, nested := findRuns(lines)
-	if nested {
+	commands := commandsIn(command, lines)
+	layout := findRuns(lines, commands)
+	runs := layout.runs
+	if layout.cleared {
 		// A report printed by a test can outscore the suite that ran it.
 		log = []byte(strings.Join(lines, "\n"))
 	}
@@ -141,13 +143,16 @@ func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 			return o
 		}
 		o = invocation{formatter, command, lines}.parse(projectDir)
+		if o.Summary != nil {
+			o.Summary.Incomplete = layout.unsure
+		}
 	} else {
 		primary := ""
 		if formatter != nil {
 			primary = formatter.Name()
 		}
-		selected, incomplete := selectRuns(runs, lines, command, primary)
-		o = combineRuns(selected, projectDir, incomplete)
+		selected, incomplete := selectRuns(runs, lines, command, primary, commands)
+		o = combineRuns(selected, projectDir, incomplete || layout.unsure)
 	}
 	if s := o.Summary; s != nil {
 		o.NoTests = s.NoTests

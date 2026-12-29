@@ -24,17 +24,23 @@ type runnerCommands map[string][]string
 func commandsIn(command string, lines []string) runnerCommands {
 	commands := make(runnerCommands)
 	commands.add(command)
-	for i, line := range lines {
+	for _, line := range lines {
 		if nodeScriptPattern.MatchString(line) {
 			commands.add(line[len("> "):])
-			// Node also reads script lines. Don't give it the flags of
-			// every other command in the script a second time.
-			if nodeCommandPattern.MatchString(line) {
-				lines[i] = ""
-			}
 		}
 	}
 	return commands
+}
+
+// clearNodeScripts blanks the script lines that node's formatter reads for
+// flags. Each run already has its own command, and such a line has the flags
+// of every command in the script.
+func clearNodeScripts(lines []string) {
+	for i, line := range lines {
+		if nodeScriptPattern.MatchString(line) && nodeCommandPattern.MatchString(line) {
+			lines[i] = ""
+		}
+	}
 }
 
 func (commands runnerCommands) add(command string) {
@@ -68,8 +74,8 @@ type invocation struct {
 
 // selectRuns keeps the usual choice and runners explicitly named in a
 // command. Another runner's output alone could come from a test.
-func selectRuns(runs []logRun, lines []string, command, primary string) ([]invocation, bool) {
-	commands := commandsIn(command, lines)
+func selectRuns(runs []logRun, lines []string, command, primary string, commands runnerCommands) ([]invocation, bool) {
+	clearNodeScripts(lines)
 	var selected []invocation
 	incomplete := false
 	for i, run := range runs {

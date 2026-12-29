@@ -120,13 +120,15 @@ printf last`, gate)
 			require.Len(t, lines, 7, "syncing, running, three lines, the result, and the final newline: %q", lines)
 			assert.ElementsMatch(t, []string{prefix + "first", prefix + "warning"}, lines[2:4])
 			assert.Equal(t, prefix+"last", lines[4], "a last line without a newline shows before the result")
+			assert.True(t, strings.HasSuffix(string(result.Output), "\nlast"),
+				"the output keeps the order in which the lines came: %q", result.Output)
 		})
 	}
 }
 
-// What a task's result, log and failure parsing get is the task's exact
-// output: from the local worker in the order it was written, and from a host
-// worker stdout then stderr.
+// What a task's result, log and failure parsing get is the task's whole
+// output. The local worker has one stream. A host worker has two, so lines
+// written at the same moment can swap places, but only between the streams.
 func TestStream_KeepsTheFullOutput(t *testing.T) {
 	const command = `i=0; while [ $i -lt 100 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done; echo; printf end`
 	var written, stdout, stderr strings.Builder
@@ -135,11 +137,6 @@ func TestStream_KeepsTheFullOutput(t *testing.T) {
 		fmt.Fprintf(&stdout, "out %d\n", i)
 		fmt.Fprintf(&stderr, "err %d\n", i)
 	}
-	want := map[string]string{
-		"local worker": written.String() + "\nend",
-		"host worker":  stdout.String() + "\nend" + stderr.String(),
-	}
-
 	for _, worker := range streamWorkers(t) {
 		t.Run(worker.name, func(t *testing.T) {
 			o, _ := newStreamOrchestrator()
@@ -147,7 +144,20 @@ func TestStream_KeepsTheFullOutput(t *testing.T) {
 			t.Cleanup(cancel)
 			result := worker.run(o, ctx, TaskInfo{Name: "task", Command: command})
 			require.True(t, result.Success(), "exit %d err %v", result.ExitCode, result.Error)
-			assert.Equal(t, want[worker.name], string(result.Output))
+			if worker.name == "local worker" {
+				assert.Equal(t, written.String()+"\nend", string(result.Output))
+				return
+			}
+			var fromStdout, fromStderr strings.Builder
+			for line := range strings.Lines(string(result.Output)) {
+				if strings.HasPrefix(line, "err ") {
+					fromStderr.WriteString(line)
+				} else {
+					fromStdout.WriteString(line)
+				}
+			}
+			assert.Equal(t, stdout.String()+"\nend", fromStdout.String())
+			assert.Equal(t, stderr.String(), fromStderr.String())
 		})
 	}
 }
