@@ -260,7 +260,7 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	}
 
 	if cfg.PruneWorktreesEnabled() {
-		pruneAfterSync(conn, localDir, opts)
+		return pruneAfterSync(conn, localDir, opts)
 	}
 
 	return nil
@@ -268,17 +268,21 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 
 // pruneAfterSync removes the directories on the host that nothing needs any
 // more. A failure is a prune_failed warning: it never fails the sync that just
-// succeeded.
-func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) {
+// succeeded. The only error is ErrLock, when this run lost the host.
+func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) error {
 	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, Pruned: opts.Pruned})
+	if errors.IsCode(err, errors.ErrLock) {
+		return err
+	}
 	if err == nil || opts.Warn == nil {
-		return
+		return nil
 	}
 	opts.Warn(SyncWarning{
 		Code:    "prune_failed",
 		Message: fmt.Sprintf("couldn't clean up old synced directories on %s: %v", conn.Name, err),
 		Details: map[string]interface{}{"code": "prune_failed", "error": err.Error()},
 	})
+	return nil
 }
 
 // recordServer has the host put the rsync it's about to run for this run on

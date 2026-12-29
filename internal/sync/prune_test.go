@@ -201,6 +201,17 @@ func TestPrune_LostHostIsALockError(t *testing.T) {
 	}
 }
 
+// The prune after a sync only warns when it fails, but not about a lost host.
+func TestSync_LostHostWhilePruning(t *testing.T) {
+	f := newPruneHost(t)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), listScript}
+	err := SyncWithOptions(f.conn, f.localDir, config.SyncConfig{}, nil, nil)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
+}
+
 func TestSplitRemoteDir(t *testing.T) {
 	for dir, want := range map[string][2]string{
 		"~/rr/app":         {"~/rr", "app"},

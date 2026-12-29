@@ -102,7 +102,11 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 	} else {
 		o.runOnHosts(ctx)
 	}
-	return o.buildResult(time.Since(startTime)), nil
+	result := o.buildResult(time.Since(startTime))
+	result.Stopped = !stoppedByFailFast(ctx) && slices.ContainsFunc(result.TaskResults, func(r TaskResult) bool {
+		return errors.IsCode(r.Error, errors.ErrInterrupted)
+	})
+	return result, nil
 }
 
 // runOnHosts runs the tasks on the run's hosts, one worker per host.
@@ -294,10 +298,6 @@ func (o *Orchestrator) buildResult(duration time.Duration) *Result {
 			result.Passed++
 		} else {
 			result.Failed++
-		}
-		// Tasks that the caller's stop cut off or kept from starting have this.
-		if errors.IsCode(o.results[i].Error, errors.ErrInterrupted) {
-			result.Stopped = true
 		}
 	}
 	return result
