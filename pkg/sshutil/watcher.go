@@ -19,6 +19,10 @@ import (
 // are running and stops them when its input ends while some still are. It's one
 // per connection rather than per command because sshd's MaxSessions (10 by
 // default) counts it, and parallel dependencies share a connection.
+//
+// The watcher only knows a shell once its pid has gone to rr and back, and its
+// own session takes a while to start. Until then a guard stands in for it: a
+// background process that starts along with the command (see pidReporter.wrap).
 
 var watchLog = logger.NewEnvLogger("[ssh]")
 
@@ -32,25 +36,39 @@ var watchLog = logger.NewEnvLogger("[ssh]")
 // line each and have no single quote, backslash or exclamation mark.
 var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript), oneLine(watchedTargets))
 
-// watchScript takes watchedTargets as $1. When ps or awk doesn't work (some
-// builds of busybox have no etime), it's left with each shell and the group it leads, if the SSH server made it a
-// leader: OpenSSH does, Dropbear doesn't.
+// watchScript takes watchedTargets as $1.
 const watchScript = `
 exec >/dev/null 2>&1;
+` + stopFunction + `
 running=;
-while read -r line; do running=$line; since=$(date +%s); done;
+while read -r line; do
+	case $line in
+	guard*) kill -KILL ${line#guard};;
+	*) running=$line; since=$(date +%s);;
+	esac;
+done;
 [ "$running" ] || exit 0;
-silent=$(( $(date +%s) - since ));
-targets=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$running" -v silent="$silent" -v self=$$ "$1") ||
-	targets=$(for shell in $running; do kill -0 "$shell" && echo "-$shell $shell"; done);
-[ "$targets" ] || exit 0;
-for target in $targets; do kill -TERM $target; done;
-sleep 3;
-for target in $targets; do kill -KILL $target; done`
+stop "$running" $(( $(date +%s) - since ))`
+
+// stopFunction defines stop, which stops the commands of the login shells $1,
+// last heard of $2 seconds ago. When ps or awk doesn't work (some builds of
+// busybox have no etime), it's left with each shell and the group it leads, if
+// the SSH server made it a leader: OpenSSH does, Dropbear doesn't.
+const stopFunction = `
+pick=$1;
+stop() {
+	targets=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$1" -v silent="$2" "$pick") ||
+		targets=$(for shell in $1; do kill -0 "$shell" && echo "-$shell $shell"; done);
+	[ "$targets" ] || exit 0;
+	for target in $targets; do kill -TERM $target; done;
+	sleep 3;
+	for target in $targets; do kill -KILL $target; done;
+};`
 
 // watchedTargets is the awk program that picks what to signal out of ps's
-// list: process groups, as -pgid, or single processes where the group is the
-// watcher's own (Dropbear runs a whole connection in one). It skips a shell
+// list: process groups, as -pgid, or single processes where the group isn't the
+// shell's own (Dropbear runs a whole connection in one). A shell's group comes
+// after what runs under it, because its guard is in there. It skips a shell
 // younger than the last line of input, which listed it: sshd can take hours to
 // notice a dead connection, and by then another process may have the pid. The
 // minute allowed on top is for a host clock that was set forward meanwhile.
@@ -67,13 +85,42 @@ END {
 	for (i = 1; i <= count; i++) {
 		pid = queue[i];
 		if (i <= shells && age[pid] + 60 < silent) continue;
-		if (group[pid] == group[self]) print pid;
-		else if (group[pid] > 1) print "-" group[pid];
+		if (i <= shells && pid in group && group[pid] != pid) shared[group[pid]] = 1;
+		if (group[pid] in shared) targets = pid " " targets;
+		else if (group[pid] > 1) targets = "-" group[pid] " " targets;
 		n = split(children[pid], found);
 		for (j = 1; j <= n; j++) queue[++count] = found[j];
 	}
+	print targets;
 	exit (NR == 0);
 }`
+
+// guardScript starts the guard of the login shell it runs under, and leaves its
+// pid in $!. It takes watchedTargets as $1. The guard looks once a second
+// whether that shell still has the same parent, the sshd process of this
+// connection. Once it hasn't, sshd is gone, and the guard stops the command like
+// the watcher does. It ends with the shell, when the watcher takes over, or
+// after a minute: by then the watcher is up, or the host has no session for it.
+//
+// It asks ps for the parent rather than sending sshd a signal 0, which fails
+// just as well when sshd runs as root. It lists every process because busybox's
+// ps has no -p. With no answer, or a parent that's pid 1 from the start, it
+// can't tell and gives up. It ignores SIGTERM because it's in the group it stops.
+const guardScript = stopFunction + `
+parent() {
+	ps -A -o pid= -o ppid= 2>/dev/null | while read -r pid ppid; do [ $pid = $PPID ] && echo $ppid; done;
+};
+sshd=$(parent);
+{
+	trap "" TERM;
+	[ $sshd -gt 1 ] || exit;
+	left=60;
+	while now=$(parent); [ $now = $sshd ]; do
+		left=$((left - 1));
+		[ $left -gt 0 ] && sleep 1 || exit;
+	done;
+	[ $now ] && stop $PPID 0;
+} </dev/null >/dev/null 2>&1 &`
 
 func oneLine(script string) string {
 	return strings.Join(strings.Fields(script), " ")
@@ -92,14 +139,16 @@ type watcher struct {
 
 	mu      sync.Mutex
 	shells  []int
+	guards  []int          // of shells the host's watcher hasn't heard of yet
 	session *ssh.Session   // nil until the host has started it
 	stdin   io.WriteCloser // the session's
 	closed  bool           // takes no more shells
 }
 
 // watchShell puts shell on the list of its connection's watcher, starting one
-// if there's none. It doesn't wait for the host.
-func (c *Client) watchShell(shell int) *watcher {
+// if there's none. The watcher then takes over from guard, which is 0 when the
+// shell has none. It doesn't wait for the host.
+func (c *Client) watchShell(shell, guard int) *watcher {
 	for {
 		next := &watcher{ended: make(chan struct{})}
 		current, found := watchers.LoadOrStore(c.Client, next)
@@ -107,7 +156,7 @@ func (c *Client) watchShell(shell int) *watcher {
 			go next.run(c)
 		}
 		w := current.(*watcher)
-		if w.add(shell) {
+		if w.add(shell, guard) {
 			return w
 		}
 		next.previous = w.ended
@@ -184,13 +233,16 @@ func (w *watcher) isClosed() bool {
 }
 
 // add reports false when the watcher takes no more shells.
-func (w *watcher) add(shell int) bool {
+func (w *watcher) add(shell, guard int) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return false
 	}
 	w.shells = append(w.shells, shell)
+	if guard > 1 {
+		w.guards = append(w.guards, guard)
+	}
 	w.send()
 	return true
 }
@@ -220,15 +272,20 @@ func (w *watcher) close() int {
 	return left
 }
 
-// send writes the list, and ends a closed watcher, whose list is empty. The
-// SIGKILL is for one that isn't reading yet, because the login shell that
-// starts it is slow; a host that ignores it gets the end of the input. All of
-// this only fails when the connection or the watcher is gone, which run reports.
+// send writes the list, then the guards it makes unnecessary, and ends a closed
+// watcher, whose list is empty. The SIGKILL is for one that isn't reading yet,
+// because the login shell that starts it is slow; a host that ignores it gets
+// the end of the input. All of this only fails when the connection or the
+// watcher is gone, which run reports.
 func (w *watcher) send() {
 	if w.session == nil {
 		return
 	}
 	_, _ = fmt.Fprintln(w.stdin, strings.Trim(fmt.Sprint(w.shells), "[]"))
+	for _, guard := range w.guards {
+		_, _ = fmt.Fprintf(w.stdin, "guard%d\n", guard)
+	}
+	w.guards = nil // once each: later the pid can be another process's
 	if w.closed {
 		_ = w.stdin.Close()
 		_ = w.session.Signal(ssh.SIGKILL)
@@ -275,15 +332,16 @@ type watchedCommand struct {
 	over    bool
 }
 
-// started has the command watched from now on. shell is 0 when it's unknown.
-func (w *watchedCommand) started(shell int) {
+// started has the command watched from now on. shell and guard are 0 when
+// they're unknown.
+func (w *watchedCommand) started(shell, guard int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.over || shell <= 1 {
 		return
 	}
 	w.shell = shell
-	w.watcher = w.client.watchShell(shell)
+	w.watcher = w.client.watchShell(shell, guard)
 }
 
 // end stops watching the command, whether or not it's still running. A shell

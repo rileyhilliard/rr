@@ -547,7 +547,7 @@ invalidations:
     dirs: [.venv/]
 ```
 
-`lockfile` is relative to the project root, and `dirs` are relative to the remote project directory. A dir that doesn't exist on the remote is skipped. If it exists but rr can't read its age (both GNU and BSD `stat` fail, or the command can't run), the sync fails and nothing is deleted. Like `exclude`, your list replaces the defaults. Set `invalidations: []` to turn the behavior off.
+`lockfile` is relative to the project root, and `dirs` are relative to the remote project directory. Each has to be a directory inside the project: `""`, `.` and `../other` are config errors, because rr would delete the whole project or something next to it. A dir that doesn't exist on the remote is skipped. If it exists but rr can't read its age (both GNU and BSD `stat` fail, or the command can't run), the sync fails and nothing is deleted. Like `exclude`, your list replaces the defaults. Set `invalidations: []` to turn the behavior off.
 
 ### Pattern syntax
 
@@ -624,7 +624,7 @@ lock:
 1. Before running a command, `rr` atomically creates a `rr.lock/` directory inside the lock `dir` on the remote, with an `info.json` describing the holder. There is one lock per host and lock `dir`: projects share a lock only when they use the same host and the same `lock.dir`.
 2. While it holds the lock, `rr` touches `info.json` every 30s as a heartbeat
 3. If another instance holds the lock, `rr` waits up to `timeout`, retrying every 2 seconds. It reports the holder once when the wait starts (a `lock` `waiting` event, or the spinner text with `--pretty`). Ctrl+C or SIGTERM stops the wait: nothing runs, and `rr` exits 130 with `INTERRUPTED`
-4. If the holder's heartbeat is older than `stale`, the lock is considered abandoned and taken over with a warning
+4. If the holder's heartbeat is older than `stale`, by the host's clock, the lock is considered abandoned and taken over with a warning
 5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken immediately without waiting for `stale`. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
 6. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. `rr pull` on its own doesn't take the lock
 7. A parallel or sharded run holds a host only while it has something to run there, and lets waiting runs in after each subtask. See [Sharing hosts between runs](#sharing-hosts-between-runs)

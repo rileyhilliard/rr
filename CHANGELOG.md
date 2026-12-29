@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Update rr on every machine that shares your hosts. The lock fixes below only hold between runs that have them.
+
+### Changed
+
+- When `fail_fast`, Ctrl+C or a timeout ends a parallel or sharded run early, the subtasks that never ran are counted as `skipped`, and `total` includes them. The run used to report only the ones that had finished. `--pretty` says how many didn't run. (#300)
+- `sync.invalidations` rejects a directory that isn't inside the project, like `""`, `.` or `../other`, as a config error.
+
+### Fixed
+
+- An rr that was killed within about a second of its command starting left that command running on the host. The host now stops it in that case too. If rr is gone before the command has started, it doesn't start. (#351)
+- `configs/schema.json` rejected settings that rr accepts and missed others, so editors flagged working `.rr.yaml` files. It covers every setting now, and a test compares it with the config rr reads. (#352)
+- Two runs that found the same abandoned lock could both take the host. Only one gets it now.
+- A machine whose clock was ahead of the host's could take over a lock that was still in use. A lock's age is measured by the host's clock now.
+- `rr sync` didn't keep its lock fresh, so another run could take the host during a sync longer than `lock.stale`.
+- A run that lost its lock, for example because the machine slept, could delete the next run's lock when it finished.
+- An `invalidations` entry like `""` or `../other` made a sync delete the whole remote project, or a directory next to it.
+
 ## [0.31.1] - 2026-12-28
 
 ### Added

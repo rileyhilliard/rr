@@ -32,7 +32,6 @@ func TestKilledRR_StopsRemoteCommand(t *testing.T) {
 	bin := buildRRBinary(t) // before HOME changes, or go build fills the new one
 	observer := GetSSHConnection(t)
 	RequireRemoteRsync(t, observer)
-	waitForWatchers(t, observer, false)
 	home := setupParallelSSHHome(t)
 	seedKnownHosts(t, home)
 
@@ -48,25 +47,37 @@ func TestKilledRR_StopsRemoteCommand(t *testing.T) {
 		".rr.yaml": fmt.Sprintf("version: 1\nhost: h\nlock:\n  dir: %s-locks\n", dir),
 	})
 
-	stdout := &lockedBuffer{}
-	rr := exec.Command(bin, "run", printShellAndJob)
-	rr.Dir = project
-	rr.Env = append(os.Environ(), "HOME="+home)
-	rr.Stdout, rr.Stderr = stdout, os.Stderr
-	require.NoError(t, rr.Start())
-	t.Cleanup(func() { _ = rr.Process.Kill() })
+	tests := []struct {
+		name string
+		when func(t *testing.T) // returns when it's time to kill rr
+	}{
+		{name: "with the watcher up", when: func(t *testing.T) { waitForWatchers(t, observer, true) }},
+		// #351: the watcher hasn't started yet.
+		{name: "right after the first output", when: func(*testing.T) {}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waitForWatchers(t, observer, false)
+			stdout := &lockedBuffer{}
+			rr := exec.Command(bin, "run", printShellAndJob)
+			rr.Dir = project
+			rr.Env = append(os.Environ(), "HOME="+home)
+			rr.Stdout, rr.Stderr = stdout, os.Stderr
+			require.NoError(t, rr.Start())
+			t.Cleanup(func() { _ = rr.Process.Kill() })
 
-	pids := strings.Fields(waitForLine(t, stdout))
-	require.Len(t, pids, 2)
-	killRemoteAtEnd(t, observer, pids...)
-	waitForWatchers(t, observer, true)
+			pids := strings.Fields(waitForLine(t, stdout))
+			tt.when(t)
+			require.NoError(t, rr.Process.Kill())
+			_ = rr.Wait()
+			require.Len(t, pids, 2)
+			killRemoteAtEnd(t, observer, pids...)
 
-	require.NoError(t, rr.Process.Kill())
-	_ = rr.Wait()
-
-	for i, what := range []string{"the command", "its background process"} {
-		assert.Eventually(t, func() bool { return !remoteRunning(t, observer, pids[i]) },
-			15*time.Second, 200*time.Millisecond, "%s (pid %s) outlived rr", what, pids[i])
+			for i, what := range []string{"the command", "its background process"} {
+				assert.Eventually(t, func() bool { return !remoteRunning(t, observer, pids[i]) },
+					15*time.Second, 200*time.Millisecond, "%s (pid %s) outlived rr", what, pids[i])
+			}
+		})
 	}
 }
 

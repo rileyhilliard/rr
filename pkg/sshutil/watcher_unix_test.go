@@ -175,6 +175,103 @@ func TestWatchCommand_SharedGroup(t *testing.T) {
 	assertRunning(t, "the finished command's process", finished, true)
 }
 
+// rr can die before the host's watcher has heard of a command, or has even
+// started (#351). What went along with the command has to stop it then.
+func TestPIDReporter_GuardStopsCommand(t *testing.T) {
+	const noPS = "#!/bin/sh\nexit 1\n"
+	tests := []struct {
+		name    string
+		command string // prints the pid of its shell and of another process
+		noPS    bool
+		// What's left some time after sshd is gone.
+		shellRuns, otherRuns bool
+	}{
+		{name: "command running", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`},
+		{name: "ignores SIGTERM", command: `trap "" TERM; sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`},
+		{name: "background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo $$ \$!; wait"; :`},
+		{name: "command finished", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!`, otherRuns: true},
+		{name: "no ps", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`, noPS: true, shellRuns: true, otherRuns: true},
+	}
+	for _, shell := range hostShells(t) {
+		for _, tt := range tests {
+			t.Run(filepath.Base(shell[0])+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+				bin := t.TempDir()
+				writeExecutable(t, filepath.Join(bin, "sh"), fmt.Sprintf("#!/bin/sh\nexec %s \"$@\"\n", strings.Join(shell, " ")))
+				if tt.noPS {
+					writeExecutable(t, filepath.Join(bin, "ps"), noPS)
+				}
+
+				// The login shell leads a group, and its parent stands in for sshd.
+				stdout, stderr := &sharedBuffer{}, &sharedBuffer{}
+				reported := make(chan [2]int, 1)
+				reporter := newPIDReporter(stderr, func(shell, guard int) { reported <- [2]int{shell, guard} })
+				sshd := exec.Command("bash", "-c", `set -m; /bin/sh -c "$1" & set +m; wait`, "sshd", reporter.wrap(tt.command))
+				sshd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+				sshd.Stdout, sshd.Stderr = stdout, reporter
+				sshd.WaitDelay = time.Millisecond // its children keep the pipes open
+				require.NoError(t, sshd.Start())
+
+				require.Eventually(t, func() bool { return strings.HasSuffix(stdout.String(), "\n") }, 10*time.Second, 5*time.Millisecond)
+				var pid, other int
+				_, err := fmt.Sscan(stdout.String(), &pid, &other)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					_ = syscall.Kill(other, syscall.SIGKILL)
+				})
+				pids := <-reported
+				assert.Equal(t, pid, pids[0])
+
+				require.NoError(t, sshd.Process.Kill())
+				_ = sshd.Wait()
+
+				// The guard is the last to go, whatever it decided.
+				require.Eventually(t, func() bool { return !running(pids[1]) }, 15*time.Second, 20*time.Millisecond, "the guard is still running")
+				assertRunning(t, "the shell", pid, tt.shellRuns)
+				assertRunning(t, "the other process", other, tt.otherRuns)
+				assert.Empty(t, stderr.String())
+			})
+		}
+	}
+}
+
+// When rr dies while the login shell is still starting, there's no guard and no
+// watcher yet, and the command must not start.
+func TestPIDReporter_ConnectionGoneBeforeCommand(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	reporter := newPIDReporter(io.Discard, func(int, int) {})
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	defer w.Close()
+	shell := exec.Command("sh", "-c", reporter.wrap(fmt.Sprintf("echo ok > %q", started)))
+	shell.Stderr = w
+
+	assert.Error(t, shell.Run())
+	assert.NoFileExists(t, started)
+}
+
+// The watcher tells a guard to go, or it would cut short what a command does
+// after Ctrl+C, once rr has exited.
+func TestWatcher_TakesOverFromGuard(t *testing.T) {
+	client := startExecServer(t)
+	startWatched(t, client, "echo $$; sleep 60")
+
+	guard := exec.Command("sleep", "60")
+	require.NoError(t, guard.Start())
+	ended := make(chan error, 1)
+	go func() { ended <- guard.Wait() }()
+	t.Cleanup(func() { _ = guard.Process.Kill() })
+
+	client.watchShell(os.Getpid(), guard.Process.Pid).remove(os.Getpid())
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guard is still running")
+	}
+}
+
 // The watcher runs under whatever sh and ps the host has.
 func TestWatchCommand(t *testing.T) {
 	const noPS = "#!/bin/sh\nexit 1\n"
