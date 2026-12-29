@@ -4,6 +4,7 @@ package lock
 // place, leave it, and tell whose turn it is.
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -48,15 +49,22 @@ type Ticket struct {
 // command as what it says it's waiting to run. The caller passes the ticket
 // to TryAcquire with WithTicket on each attempt, and calls Leave when it
 // stops waiting. If the ticket can't be written, the returned ticket holds no
-// place and its run competes for the lock without waiting its turn.
-func JoinQueue(conn *host.Connection, cfg config.LockConfig, command string) *Ticket {
-	return joinQueue(conn, cfg, newQueuedRun(command, runDir(conn), false), 0)
+// place and its run competes for the lock without waiting its turn. That goes
+// for a host that doesn't answer before ctx ends, too. slow, if set, is called
+// as WithSlowFunc's callback is.
+func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig, command string, slow func()) *Ticket {
+	a := &asker{conn: conn, ctx: ctx, slow: slow}
+	return a.joinQueue(cfg, newQueuedRun(command, runDir(conn), false), 0)
 }
 
 // joinQueue writes a ticket for run. after is the epoch of a ticket this one
 // must sort behind even if both are from the same second, or 0.
-func joinQueue(conn *host.Connection, cfg config.LockConfig, run QueuedRun, after int64) *Ticket {
+func (a *asker) joinQueue(cfg config.LockConfig, run QueuedRun, after int64) *Ticket {
+	conn := a.conn
 	t := &Ticket{conn: conn, dir: queueDir(cfg)}
+	if a.ctx.Err() != nil {
+		return t
+	}
 	content, err := json.Marshal(run)
 	if err != nil {
 		debugf("couldn't describe this run for the queue on %s, waiting without a place in it: %v", conn.Name, err)
@@ -73,13 +81,13 @@ if [ "$a" -ge "$e" ] && [ "$a" -le $((e + %d)) ]; then e=$((a + 1)); fi
 n="$e-%s"
 mkdir -p "$q" && { printf '%%s\n' "$content" > "$q/$n" || { rm -f "$q/$n"; false; }; } && printf '%%s\n' "$n"`,
 		t.dir, after, int(ticketTTL.Seconds()), ticketNameTail(run))
-	stdout, stderr, exitCode, err := conn.Client.Exec(cmd)
-	if err != nil || exitCode != 0 {
+	answer, err := a.ask(cmd)
+	if err != nil || answer.ExitCode != 0 {
 		debugf("couldn't join the queue on %s, waiting without a place in it: exitCode=%d, stderr=%q, err=%v",
-			conn.Name, exitCode, string(stderr), err)
+			conn.Name, answer.ExitCode, string(answer.Stderr), err)
 		return t
 	}
-	t.name = strings.TrimSpace(string(stdout))
+	t.name = strings.TrimSpace(string(answer.Stdout))
 	return t
 }
 
@@ -104,16 +112,24 @@ func machineHash() string {
 	return dirHash(token)
 }
 
-// Leave gives up the ticket's place. Idempotent, and safe on a nil ticket.
-func (t *Ticket) Leave() {
+// Leave gives up the ticket's place. Idempotent, and safe on a nil ticket. A
+// host still gets the command when ctx has ended, but less time to answer it.
+func (t *Ticket) Leave(ctx context.Context) {
+	if t != nil {
+		t.leave(&asker{conn: t.conn, ctx: ctx})
+	}
+}
+
+// leave gives up the ticket within the caller's wait for the host.
+func (t *Ticket) leave(a *asker) {
 	if t == nil || t.name == "" {
 		return
 	}
 	// A failure only delays the next run until ticketTTL.
-	_, stderr, exitCode, err := t.conn.Client.Exec(fmt.Sprintf("rm -f %q", filepath.Join(t.dir, t.name)))
-	if err != nil || exitCode != 0 {
+	answer, err := a.ask(fmt.Sprintf("rm -f %q", filepath.Join(t.dir, t.name)))
+	if err != nil || answer.ExitCode != 0 {
 		debugf("couldn't leave the queue on %s: exitCode=%d, stderr=%q, err=%v",
-			t.conn.Name, exitCode, string(stderr), err)
+			t.conn.Name, answer.ExitCode, string(answer.Stderr), err)
 	}
 	t.name = ""
 }
@@ -131,8 +147,9 @@ func (t *Ticket) resuming() bool {
 // could take it first, or because a run of its own directory is coming back
 // to the host. It refreshes t on the way. A nil ticket is a run that hasn't
 // joined, so everyone in the queue is ahead of it.
-func mustWait(conn *host.Connection, cfg config.LockConfig, t *Ticket) bool {
-	live, err := liveTickets(conn, cfg, t)
+func (a *asker) mustWait(cfg config.LockConfig, t *Ticket) bool {
+	conn := a.conn
+	live, err := a.liveTickets(cfg, t)
 	if err != nil {
 		debugf("couldn't read the queue on %s: %v", conn.Name, err)
 		return false // the lock attempt that follows reports a dead connection
@@ -231,7 +248,7 @@ func resumingDirs(live []ticketPlace) map[string]bool {
 // liveTickets refreshes own (if it has a place) and returns the live tickets
 // in line order, deleting expired ones, all in one round trip. Tickets of runs
 // on this machine that were killed don't have to expire first.
-func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]ticketPlace, error) {
+func (a *asker) liveTickets(cfg config.LockConfig, own *Ticket) ([]ticketPlace, error) {
 	cmd := fmt.Sprintf("q=%q\n", queueDir(cfg))
 	if own != nil && own.name != "" {
 		// Our ticket can be gone if another run expired it (this machine
@@ -240,14 +257,14 @@ func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]t
 			`if [ -s "$q/$own" ]; then touch "$q/$own"; else mkdir -p "$q" && printf '%s\n' "$content" > "$q/$own"; fi` + "\n"
 	}
 	cmd += eachTicket(`printf '%s\n' "$n"`, `rm -f "$q/$n"`)
-	stdout, _, _, err := conn.Client.Exec(cmd)
+	answer, err := a.ask(cmd)
 	if err != nil {
 		return nil, err
 	}
 
 	var live []ticketPlace
 	var ended []string
-	for _, name := range strings.Split(string(stdout), "\n") {
+	for _, name := range strings.Split(string(answer.Stdout), "\n") {
 		place, ok := parseTicketName(name)
 		switch {
 		case !ok:
@@ -258,10 +275,13 @@ func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]t
 		}
 	}
 	if len(ended) > 0 {
-		_, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("q=%q; rm -f %s", queueDir(cfg), strings.Join(ended, " ")))
-		if err != nil || exitCode != 0 {
+		answer, err := a.ask(fmt.Sprintf("q=%q; rm -f %s", queueDir(cfg), strings.Join(ended, " ")))
+		if err != nil || answer.ExitCode != 0 {
 			debugf("couldn't remove the tickets of dead runs on %s: exitCode=%d, stderr=%q, err=%v",
-				conn.Name, exitCode, string(stderr), err)
+				a.conn.Name, answer.ExitCode, string(answer.Stderr), err)
+			if a.noAnswer != nil {
+				return nil, a.noAnswer
+			}
 		}
 	}
 	sort.Slice(live, func(i, j int) bool { return live[i].name < live[j].name })

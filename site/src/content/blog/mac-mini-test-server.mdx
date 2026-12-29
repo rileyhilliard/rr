@@ -120,7 +120,7 @@ hosts:
     dir: ${HOME}/rr-work/${PROJECT}
 ```
 
-Include `mini-tail` only after you've configured it. rr dials a host's aliases in parallel and prefers earlier entries, so put the LAN alias first. The remote directory here is separate from the manual test copy. rr manages it: a copy you haven't used for 14 days is removed by a later sync, along with anything that exists only there. Keep test data elsewhere on the mini, or set `prune_idle_days: 0` under `defaults`.
+Include `mini-tail` only after you've configured it. rr dials a host's aliases in order and tries the next one after half a second of silence, so put the LAN alias first. The remote directory here is separate from the manual test copy. rr manages it: a copy you haven't used for 14 days is removed by a later sync, along with anything that exists only there. Keep test data elsewhere on the mini, or set `prune_idle_days: 0` under `defaults`.
 
 Use `rr doctor` to check configuration, SSH keys and agent, host connectivity, and local rsync. The recording shows those checks and each host's aliases:
 

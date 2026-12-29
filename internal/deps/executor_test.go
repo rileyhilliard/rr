@@ -123,7 +123,7 @@ func TestExecutor_LeavesSessionsForTheHeartbeat(t *testing.T) {
 		host config.Host
 		want int
 	}{
-		"SSH host":   {config.Host{SSH: []string{"box"}}, 8},
+		"SSH host":   {config.Host{SSH: []string{"box"}}, 7},
 		"local host": {config.Host{Local: true}, 12},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -156,6 +156,8 @@ func (f *PlaywrightFormatter) readLoadError(line string) bool {
 		File:     location[1],
 		Line:     lineNumber,
 		Message:  joinMessage(f.loadMessage),
+		// A spec file that didn't load is only in the stack trace.
+		TestFileUnknown: true,
 	})
 	f.loadMessage = nil
 	return true

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -265,7 +266,7 @@ func TestHostWorker_ConnectsWithProbeTimeout(t *testing.T) {
 		host:         box,
 	}
 
-	err = worker.ensureConnection()
+	err = worker.ensureConnection(t.Context())
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "within 300ms")
@@ -475,4 +476,11 @@ func TestLocalWorker_TimeoutExitCode(t *testing.T) {
 
 	require.ErrorIs(t, result.Error, context.DeadlineExceeded)
 	assert.Equal(t, config.TimeoutExitCode, result.ExitCode)
+}
+
+func TestConnectWithin_StopsWithTheRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := connectWithin(time.Minute)(ctx, "box", config.Host{SSH: []string{"box.invalid"}})
+	assert.True(t, errors.IsCode(err, errors.ErrInterrupted), "got %v", err)
 }

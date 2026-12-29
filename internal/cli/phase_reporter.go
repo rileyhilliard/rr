@@ -113,21 +113,7 @@ func warnNoTests(details map[string]interface{}) {
 	if noTests, ok := details["no_tests"].(bool); !ok || !noTests {
 		return
 	}
-	// Deliberately says nothing about where relative paths resolve: that
-	// depends on the offset and on --cwd, and details.remote_cwd already
-	// reports the answer. Stale directory advice is worse than none.
-	msg := "No tests ran - the runner collected none, or skipped every one. " +
-		"Check the path or filter you passed."
-	if tasks, ok := details["no_tests_tasks"].([]string); ok && len(tasks) > 0 {
-		msg = fmt.Sprintf("No tests ran in: %s. Check the path or filter passed to those subtasks.",
-			strings.Join(tasks, ", "))
-	}
-	// A pipe is why the exit code can't be trusted here: the shell reports the
-	// last stage's status, so a runner that failed upstream still exits 0.
-	if piped, ok := details["piped_exit_code"].(bool); ok && piped {
-		msg += " The command pipes its output, so the exit code came from the last stage, not the runner - " +
-			"set shell: \"bash -o pipefail -c\" on the host to propagate it."
-	}
+	msg, _ := details["message"].(string)
 	ui.PrintWarning(msg)
 }
 

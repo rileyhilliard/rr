@@ -130,7 +130,7 @@ Treat the first two weeks as the baseline. The targets are starting guesses.
 
 ## Changes made while building
 
-- The waiting event is `phase: "connect", status: "waiting"` (`roundRobinWait`), not a `lock` phase; the Queue board uses the real event and the same-machine message ("All hosts locked by your own runs (pid N: cmd); waiting up to 5m0s").
+- The waiting event is `phase: "connect", status: "waiting"` (`roundRobinWait`), not a `lock` phase; the Queue board uses the real event and the same-machine message ("All hosts locked by your own runs: host: 'cmd' (pid N, this machine); waiting up to 5m0s").
 - The monitor's usage bars use its threshold colors (cyan, purple, pink), as `RenderGradientBar` does, not the brand gradient.
 - The site's fonts have no braille or `▰▱` glyphs, so sparklines and bars are SVG dot grids decoded from the same braille characters the TUI draws. `internal/monitor/site_golden_test.go` and `src/lib/monitor/render.test.ts` pin both sides to `fixtures/monitor-golden.json`.
 - The Agent session fixes `TestItoa` (a real test) instead of `TestLockAcquisition`, which doesn't exist; the docs' example name is stale.

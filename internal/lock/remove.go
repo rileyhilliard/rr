@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
-	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
@@ -72,7 +71,7 @@ case $? in (%d) rm -f "$guard"; exit %d;; (%d) echo stopped;; esac`, command, ss
 // error when the host can't remove the lock or another run is at it. The lock
 // is then as it was. After the rename the lock is free, so files that can't be
 // deleted then only show up in the debug log.
-func removeLockHeldBy(conn *host.Connection, lockDir string, holder []byte, staleAfter time.Duration, jobs jobsMode) (removed, stopped bool, err error) {
+func (a *asker) removeLockHeldBy(lockDir string, holder []byte, staleAfter time.Duration, jobs jobsMode) (removed, stopped bool, err error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix) // never fails (see crypto/rand)
 	cmd := fmt.Sprintf(`d=%[1]q; holder=%[2]s; f="$d/info.json"; gone="$d.removed-%[3]s"
@@ -101,22 +100,20 @@ rm -rf "$gone" || true`,
 		lockDir, util.ShellQuote(strings.TrimRight(string(holder), "\n")), hex.EncodeToString(suffix),
 		staleSeconds(staleAfter), int(removalGuardTTL.Seconds()), exitLockHeld, exitLockFailed, mtimeOf("$1"),
 		jobs.step(exitLockHeld), removalWaitSeconds)
-	stdout, stderr, exitCode, err := conn.Client.Exec(cmd)
-	debugf("removing the lock at %s: exitCode=%d, stderr=%q, err=%v", lockDir, exitCode, string(stderr), err)
+	answer, err := a.askWithin(answerLimit+removalExtra, cmd)
+	debugf("removing the lock at %s: exitCode=%d, stderr=%q, err=%v", lockDir, answer.ExitCode, string(answer.Stderr), err)
 	if err != nil {
-		return false, false, errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Couldn't remove lock directory at %s", lockDir),
-			"Check your SSH connection.")
+		return false, false, commandError(err, fmt.Sprintf("Couldn't remove lock directory at %s", lockDir))
 	}
-	switch exitCode {
+	switch answer.ExitCode {
 	case 0:
-		return true, strings.TrimSpace(string(stdout)) == "stopped", nil
+		return true, strings.TrimSpace(string(answer.Stdout)) == "stopped", nil
 	case exitLockHeld:
 		return false, false, nil
 	}
 	return false, false, errors.New(errors.ErrLockFailed,
 		fmt.Sprintf("Couldn't remove lock directory at %s", lockDir),
-		fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+		fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(answer.Stderr))))
 }
 
 // staleSeconds is the age in seconds removeLockHeldBy needs a lock to be over.
@@ -133,32 +130,31 @@ func staleSeconds(staleAfter time.Duration) int64 {
 // info.json may not say whose it is. A removal that fails can still have
 // deleted info.json, and a lock that doesn't say whose it is never
 // goes stale. So it puts infoJSON back, unless there's an info.json already.
-func removeOwnLock(conn *host.Connection, lockDir, infoFile string, infoJSON []byte) error {
-	removeErr := forceRemove(conn.Client, lockDir)
+func (a *asker) removeOwnLock(lockDir, infoFile string, infoJSON []byte) error {
+	removeErr := a.forceRemove(lockDir)
 	if removeErr == nil {
 		return nil
 	}
-	if _, err := claimLock(conn, infoFile, infoJSON, ""); err != nil {
-		debugf("couldn't restore %s after a failed removal: %v", infoFile, err)
+	answer, err := a.ask(claimInfo(infoFile, infoJSON))
+	if err != nil || (answer.ExitCode != 0 && answer.ExitCode != exitLockHeld) {
+		debugf("couldn't restore %s after a failed removal: exitCode=%d, stderr=%q, err=%v", infoFile, answer.ExitCode, string(answer.Stderr), err)
 	}
 	return removeErr
 }
 
 // forceRemove removes a directory and all its contents.
-func forceRemove(client sshutil.SSHClient, dir string) error {
+func (a *asker) forceRemove(dir string) error {
 	rmCmd := fmt.Sprintf("rm -rf %q", dir)
 	debugf("forceRemove: executing %s", rmCmd)
-	_, stderr, exitCode, err := client.Exec(rmCmd)
-	debugf("forceRemove: exitCode=%d, stderr=%q, err=%v", exitCode, string(stderr), err)
+	answer, err := a.ask(rmCmd)
+	debugf("forceRemove: exitCode=%d, stderr=%q, err=%v", answer.ExitCode, string(answer.Stderr), err)
 	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
-			"Check your SSH connection.")
+		return commandError(err, fmt.Sprintf("Couldn't remove lock directory at %s", dir))
 	}
-	if exitCode != 0 {
+	if answer.ExitCode != 0 {
 		return errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
-			fmt.Sprintf("Remote error: %s", string(stderr)))
+			fmt.Sprintf("Remote error: %s", string(answer.Stderr)))
 	}
 	return nil
 }

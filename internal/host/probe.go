@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -103,7 +105,10 @@ func (e *ProbeError) Unwrap() error {
 // Returns the total latency (TCP + SSH handshake time) on success.
 // Returns a ProbeError with categorized failure reason on error.
 func Probe(sshAlias string, timeout time.Duration) (time.Duration, error) {
-	_, latency, err := ProbeAndConnect(sshAlias, timeout)
+	client, latency, err := probeAndConnectWhen(context.Background(), sshAlias, timeout, true, nil, nil)
+	if client != nil {
+		_ = client.Close() // the probe has its result, even if the host hung up
+	}
 	return latency, err
 }
 
@@ -112,15 +117,33 @@ func Probe(sshAlias string, timeout time.Duration) (time.Duration, error) {
 // measure latency, close the connection, then the caller would dial again.
 // Returns the connected client, latency, and any error.
 func ProbeAndConnect(sshAlias string, timeout time.Duration) (*sshutil.Client, time.Duration, error) {
-	start := time.Now()
+	return probeAndConnectWhen(context.Background(), sshAlias, timeout, false, nil, nil)
+}
 
-	client, err := sshutil.Dial(sshAlias, timeout)
+func probeAndConnectWhen(ctx context.Context, alias string, timeout time.Duration, probe bool, starting func(), mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+	// The network probe has its own budget (often shorter than the wait
+	// between logins). A caller's context covers the wait as well.
+	turn, err := logins.Default.Before(ctx, alias, probe)
 	if err != nil {
-		return nil, 0, categorizeProbeError(sshAlias, err)
+		if stderrors.Is(err, sshutil.ErrNoAnswer) {
+			return nil, 0, err
+		}
+		return nil, 0, errors.WrapWithCode(err, errors.ErrInterrupted,
+			fmt.Sprintf("Stopped waiting to log in to '%s'", alias), "Run the command again when you're ready.")
 	}
-
-	latency := time.Since(start)
-	return client, latency, nil
+	if starting != nil {
+		starting()
+	}
+	start := time.Now()
+	client, err := sshutil.DialWhenContext(ctx, alias, timeout, mayLogIn)
+	turn.Finish(err == nil)
+	if err != nil {
+		return nil, 0, categorizeProbeError(alias, err)
+	}
+	if turn != nil && !probe {
+		client.OnFirstAnswer(turn.Answered, turn.Closed)
+	}
+	return client, time.Since(start), nil
 }
 
 // ProbeResult contains the result of probing a single SSH alias.
@@ -137,8 +160,16 @@ type ProbeResult struct {
 func ProbeAll(sshAliases []string, timeout time.Duration) []ProbeResult {
 	results := make([]ProbeResult, len(sshAliases))
 
+	var refusal error
 	for i, alias := range sshAliases {
-		latency, err := Probe(alias, timeout)
+		var latency time.Duration
+		err := refusal
+		if err == nil {
+			latency, err = Probe(alias, timeout)
+			if stderrors.Is(err, sshutil.ErrNoAnswer) {
+				refusal = err
+			}
+		}
 		results[i] = ProbeResult{
 			SSHAlias: alias,
 			Latency:  latency,

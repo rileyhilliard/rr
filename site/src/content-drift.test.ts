@@ -69,17 +69,22 @@ describe("copy matches the Go source", () => {
 
   it("uses rr's wait message and its default five-minute wait", () => {
     const loadbalance = read("internal/cli/loadbalance.go");
-    expect(loadbalance).toContain('"All hosts locked by your own runs (%s); waiting up to %s"');
-    expect(loadbalance).toContain('desc = fmt.Sprintf("pid %d: %s", h.Pid, h.Command)');
-    expect(loadbalance).toContain("waitTimeout = 5 * time.Minute");
+    expect(loadbalance).toContain('"All hosts locked by your own runs: %s; waiting up to %s"');
+    expect(loadbalance).toContain("desc += fmt.Sprintf(\": '%s'\", command)");
+    expect(loadbalance).toContain('desc += fmt.Sprintf(" (pid %d", h.Pid)');
+    expect(loadbalance).toMatch(/defaultHostWait\s+= 5 \* time\.Minute/);
     expect(WAIT_TIMEOUT).toBe("5m0s");
-    expect(JSON.parse(waitEvent({ id: 1, pid: 7, command: "x" })).details.wait_timeout_s).toBe(300);
-    expect(waitMessage({ id: 1, pid: 7, command: "x" })).toContain("(pid 7: x)");
+    expect(JSON.parse(waitEvent("a", { id: 1, pid: 7, command: "x" })).details.wait_timeout_s).toBe(
+      300,
+    );
+    expect(waitMessage("a", { id: 1, pid: 7, command: "x" })).toContain(
+      "a: 'x' (pid 7, this machine)",
+    );
   });
 
   it("retries the locks as often as the How it works diagram says", () => {
     expect(read("internal/cli/loadbalance.go")).toContain(
-      `time.NewTimer(${POLL_MS / 1000} * time.Second)`,
+      `hostRetryInterval = ${POLL_MS / 1000} * time.Second`,
     );
   });
 });

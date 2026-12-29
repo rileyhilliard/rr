@@ -13,6 +13,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/load"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
@@ -25,13 +26,16 @@ import (
 // it, so its state needs no lock.
 type hostWorker struct {
 	orchestrator *Orchestrator
+	durations    PhaseDurations
+	sampler      load.Sampler
 	hostName     string
 	host         config.Host
 	conn         *host.Connection
 	// hostLock is nil while the host isn't locked, or locking is off. After a
-	// release that failed it's still set, for the next one to try again.
-	hostLock *lock.Lock
-	hadLock  bool // whether it ever got the host's lock in this run
+	// release that can be retried it's still set for the next attempt.
+	hostLock    *lock.Lock
+	hadLock     bool // whether it ever got the host's lock in this run
+	unavailable bool // the worker already reported the host leaving the run
 
 	// What's done on the host under the lock it holds now (see release).
 	synced bool
@@ -40,27 +44,35 @@ type hostWorker struct {
 }
 
 // ensureConnection establishes an SSH connection to the host if needed, and
-// fails when the connection it already has has died. It doesn't reconnect:
-// the heartbeat couldn't touch the lock while the connection was down, so
-// another rr may have taken it as stale; the host leaves the run instead of
-// running tasks unlocked.
-func (w *hostWorker) ensureConnection() error {
+// fails when the connection it already has has died (see checkConnection).
+func (w *hostWorker) ensureConnection(ctx context.Context) error {
 	if w.conn != nil {
-		if w.conn.Alive() {
-			return nil
-		}
-		return errors.WrapWithCode(sshutil.ErrConnectionLost, errors.ErrSSH,
-			fmt.Sprintf("Lost the connection to '%s'", w.hostName),
-			"The network dropped or the machine running rr slept. Run 'rr doctor' to check the host.")
+		return w.checkConnection()
 	}
 
-	conn, err := w.orchestrator.connect(w.hostName, w.host)
+	start := time.Now()
+	conn, err := w.orchestrator.connect(ctx, w.hostName, w.host)
+	w.durations.Connect += time.Since(start)
 	if err != nil {
 		return err
 	}
+	conn.LocalReason = w.orchestrator.config.LocalReason
 	w.conn = conn
 	w.orchestrator.markReached()
 	return nil
+}
+
+// checkConnection fails when the worker's connection has died. It doesn't
+// reconnect: the heartbeat couldn't touch the lock while the connection was
+// down, so another rr may have taken it as stale; the host leaves the run
+// instead of running tasks unlocked.
+func (w *hostWorker) checkConnection() error {
+	if w.conn.Alive() {
+		return nil
+	}
+	return errors.WrapWithCode(sshutil.ErrConnectionLost, errors.ErrSSH,
+		fmt.Sprintf("Lost the connection to '%s'", w.hostName),
+		"The network dropped or the machine running rr slept. Run 'rr doctor' to check the host.")
 }
 
 // connectTimeout is how long each connection attempt to a host may take: the
@@ -74,12 +86,13 @@ func connectTimeout(cfg Config, resolved *config.ResolvedConfig) time.Duration {
 
 // connectWithin returns the function that opens a host's connection, giving
 // each SSH alias timeout to answer, or the default when it's 0.
-func connectWithin(timeout time.Duration) func(string, config.Host) (*host.Connection, error) {
-	return func(hostName string, h config.Host) (*host.Connection, error) {
+func connectWithin(timeout time.Duration) func(context.Context, string, config.Host) (*host.Connection, error) {
+	return func(ctx context.Context, hostName string, h config.Host) (*host.Connection, error) {
 		selector := host.NewSelector(map[string]config.Host{hostName: h})
 		if timeout > 0 {
 			selector.SetTimeout(timeout)
 		}
+		selector.SetContext(ctx)
 		return selector.Select(hostName)
 	}
 }
@@ -106,13 +119,16 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 	}
 	w.hostLock = nil
 
+	var waiting time.Time
 	opts := []lock.AcquireOption{
 		lock.WithContext(ctx),
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			waiting = time.Now()
 			w.reportLockWait(holder)
 			onWait()
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
+		lock.WithSlowFunc(w.reportHostSlow),
 		// While other hosts work, waiting on costs the run nothing, and this
 		// host can still take over what's left.
 		lock.WithPatience(func() bool { return w.orchestrator.othersAtWork(w.hostName) }),
@@ -121,7 +137,9 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 		opts = append(opts, lock.WithReturn())
 	}
 	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
+	start := time.Now()
 	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", opts...)
+	w.durations.AddLock(start, waiting)
 	if err != nil {
 		return err
 	}
@@ -138,31 +156,32 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 // syncs and sets up again.
 func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
 	lockCfg := w.lockConfig()
+	start := time.Now()
 	yielded, err := w.hostLock.Yield(ctx, lockCfg,
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
 			w.reportYield(holder)
 			onWait()
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
+		lock.WithSlowFunc(w.reportHostSlow),
 	)
+	if yielded {
+		w.durations.Queue += time.Since(start)
+	}
 	if err != nil {
 		return err
 	}
-	if yielded && !w.markerUnchanged() {
+	if !yielded || w.conn.InPlace() {
+		return nil
+	}
+	marker, err := rrsync.MarkerStamp(w.conn)
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return err
+	}
+	if err != nil || marker == "" || marker != w.marker {
 		w.forgetSync()
 	}
 	return nil
-}
-
-// markerUnchanged reports whether the sync marker is still the one our sync
-// left. Not being able to tell counts as no. A host that runs in place is
-// never synced to.
-func (w *hostWorker) markerUnchanged() bool {
-	if w.conn.InPlace() {
-		return true
-	}
-	marker, err := rrsync.MarkerStamp(w.conn)
-	return err == nil && marker != "" && marker == w.marker
 }
 
 // forgetSync makes the next task sync and set up again.
@@ -174,7 +193,7 @@ func (w *hostWorker) forgetSync() {
 // lock, where 'rr monitor' and waiting runs see it. It fails when the
 // connection died or another run took the lock over (ErrLock).
 func (w *hostWorker) claimHost(task string) error {
-	if err := w.ensureConnection(); err != nil {
+	if err := w.checkConnection(); err != nil {
 		return err
 	}
 	if w.hostLock == nil {
@@ -188,28 +207,44 @@ func (w *hostWorker) claimHost(task string) error {
 }
 
 // release gives up the host's lock. Another run may use the directory from
-// here on, so whatever runs next has to lock, sync and set up again.
-func (w *hostWorker) release() {
+// here on, so whatever runs next has to lock, sync and set up again. It
+// reports failures and returns the cause if the host can't be used again.
+func (w *hostWorker) release() error {
 	w.forgetSync()
 	w.orchestrator.setAtWork(w.hostName, false)
-	if w.hostLock == nil {
-		return
+	err := w.hostLock.Release()
+	if err == nil {
+		w.hostLock = nil
+		return nil
 	}
-	if err := w.hostLock.Release(); err != nil {
-		if w.conn.Alive() { // a dead one is already reported as lost
-			w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s", w.hostName, errorMessage(err)))
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		w.hostLock = nil // the connection is closed, so there's no retry
+		if !w.unavailable {
+			w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s. If it stays locked, run 'rr unlock %s' once it answers.",
+				w.hostName, errorMessage(err), w.hostName))
 		}
-		return
+		return err
 	}
-	w.hostLock = nil
+	if w.conn.Alive() {
+		w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s", w.hostName, errorMessage(err)))
+	}
+	return nil
 }
 
 // close releases the lock and closes the connection.
 func (w *hostWorker) close() {
-	w.release()
+	_ = w.release() // release reports the failure and this worker is done
 	if w.conn != nil {
 		_ = w.conn.Close() // nothing is left to do on it
 		w.conn = nil
+	}
+}
+
+// reportHostSlow names the host holding up a lock command.
+func (w *hostWorker) reportHostSlow() {
+	w.orchestrator.outputMgr.Warn(host.SlowMessage(w.hostName))
+	if slow := w.orchestrator.config.OnHostSlow; slow != nil {
+		slow(w.hostName)
 	}
 }
 
@@ -291,11 +326,19 @@ func (w *hostWorker) ensureSync() error {
 	// Perform sync. The caller's options carry the invalidation, provenance
 	// and prune callbacks, so a parallel sync reports the same notices as a
 	// single run.
-	if err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions()); err != nil {
+	start := time.Now()
+	err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions())
+	w.durations.Sync += time.Since(start)
+	if err != nil {
 		return err
 	}
-	w.synced = true
-	w.marker, _ = rrsync.MarkerStamp(w.conn) // unread, it only costs another sync after a yield
+	// An unreadable marker costs another sync after a yield. A host
+	// that didn't answer can't run the task at all.
+	marker, err := rrsync.MarkerStamp(w.conn)
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return err
+	}
+	w.synced, w.marker = true, marker
 	return nil
 }
 
@@ -313,7 +356,9 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
 	return w.setups.ensure(w.orchestrator.config.Setup, task, func(command string, env map[string]string) error {
 		var stdout, stderr bytes.Buffer
+		start := time.Now()
 		exitCode, err := w.execCommand(ctx, command, env, w.remoteDir(), &stdout, &stderr)
+		w.durations.Setup += time.Since(start)
 		return setupError(exitCode, err, stdout.String()+stderr.String())
 	})
 }
@@ -351,13 +396,18 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 		workDir = w.remoteDir()
 	}
 
-	result := w.newResult(task)
 	log, closeLog := w.orchestrator.config.openLog(task)
 	defer closeLog()
-	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, log)
-	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, log)
+	both := &taskOutput{log: log}
+	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, both)
+	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, both)
 	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
+	stopLoad := w.sampler.Start(execCtx, w.conn)
+	result := w.newResult(task)
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
+	result.EndTime = time.Now()
+	result.Load = stopLoad()
+	result.Duration = result.EndTime.Sub(result.StartTime)
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode, err = config.TimeoutExitCode, w.orchestrator.config.timeoutError(task, err)
 	} else {
@@ -366,9 +416,9 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	result.Ran = true
 	result.ExitCode = exitCode
 	result.Error = err
-	result.Output = append(stdout.finish(), stderr.finish()...)
-	result.EndTime = time.Now()
-	result.Duration = result.EndTime.Sub(result.StartTime)
+	stdout.finish()
+	stderr.finish()
+	result.Output = both.lines
 	return result
 }
 

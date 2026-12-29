@@ -162,6 +162,8 @@ func (r *pytestReport) failure(entry *pytestSummaryEntry) PytestFailure {
 		}
 	}
 	if entry == nil {
+		// An error's traceback starts in the fixture, a failure's in the test.
+		failure.TestFileUnknown = r.isError
 		return failure
 	}
 
@@ -175,6 +177,9 @@ func (r *pytestReport) failure(entry *pytestSummaryEntry) PytestFailure {
 	}
 	if failure.File == "" {
 		failure.File = entry.file
+	}
+	if failure.File != entry.file {
+		failure.TestFile = entry.file
 	}
 	if failure.Message == "" {
 		failure.Message = entry.message

@@ -1,0 +1,34 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/dev/shop
+collected 3 items
+
+py/tests/test_a.py EF.                                                   [100%]
+
+==================================== ERRORS ====================================
+___________________________ ERROR at setup of test_x ___________________________
+
+    @pytest.fixture
+    def db():
+>       raise RuntimeError("no db")
+E       RuntimeError: no db
+
+py/tests/conftest.py:4: RuntimeError
+=================================== FAILURES ===================================
+____________________________________ test_y ____________________________________
+
+    def test_y():
+>       helper()
+
+py/tests/test_a.py:5: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def helper():
+>       assert 1 == 2
+E       assert 1 == 2
+
+py/tests/test_a.py:9: AssertionError
+=========================== short test summary info ============================
+FAILED py/tests/test_a.py::test_y - assert 1 == 2
+ERROR py/tests/test_a.py::test_x - RuntimeError: no db
+===================== 1 failed, 1 passed, 1 error in 0.01s =====================

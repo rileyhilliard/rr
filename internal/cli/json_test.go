@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -372,6 +373,8 @@ func TestErrorToJSON_ConnectionCodes(t *testing.T) {
 		{"different reasons", unreachable(probe(host.ProbeFailTimeout), probe(host.ProbeFailAuth)), ErrCodeSSHConnectionFail},
 		{"a probe and something else", unreachable(probe(host.ProbeFailTimeout), fmt.Errorf("lost")), ErrCodeSSHConnectionFail},
 		{"no probe", errors.WrapWithCode(fmt.Errorf("lost"), errors.ErrSSH, "Lost the connection", ""), ErrCodeSSHConnectionFail},
+		{"no answer", errors.WrapWithCode(sshutil.ErrNoAnswer, errors.ErrSSH, "'a' didn't answer", ""), ErrCodeSSHTimeout},
+		{"no answer before the user stopped", errors.WrapWithCode(stderrors.Join(context.Canceled, sshutil.ErrNoAnswer), errors.ErrInterrupted, "Stopped", ""), ErrCodeInterrupted},
 		{"another failure over a connection", errors.WrapWithCode(probe(host.ProbeFailTimeout), errors.ErrLockFailed, "Lock command failed", ""), ErrCodeLockFailed},
 	}
 	for _, tt := range tests {

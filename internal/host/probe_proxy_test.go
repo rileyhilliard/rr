@@ -108,7 +108,7 @@ func TestDialAliases_ProxyFailureNamesTheJumpHost(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dial := func(alias string, _ time.Duration) (*sshutil.Client, time.Duration, error) {
+			dial := func(alias string, _ time.Duration, _ func() error) (*sshutil.Client, time.Duration, error) {
 				return nil, 0, tt.failures[alias]
 			}
 			var events []ConnectionEvent

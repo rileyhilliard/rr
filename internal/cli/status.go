@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	gosync "sync"
@@ -12,7 +14,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/ui"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/spf13/cobra"
 )
 
@@ -86,6 +90,8 @@ type HostStatus struct {
 	Name    string        `json:"name"`
 	Aliases []AliasStatus `json:"aliases"`
 	Healthy bool          `json:"healthy"`
+	Status  string        `json:"status"`
+	Error   string        `json:"error,omitempty"`
 }
 
 // AliasStatus represents a single SSH alias's probe result.
@@ -96,9 +102,8 @@ type AliasStatus struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// Selected is the first reachable host in preference order: where the next
-// run goes unless that host is locked, in which case the run moves on to the
-// next one.
+// Selected is the first free host in preference order, or the first busy
+// host when every host that answered is busy.
 type Selected struct {
 	Host  string `json:"host"`
 	Alias string `json:"alias"`
@@ -131,7 +136,10 @@ func statusCommand() error {
 		return err
 	}
 
-	results := probeAllHosts(order, hosts)
+	if err := checkLooks(logins.Status, order, hosts); err != nil {
+		return err
+	}
+	results := checkStatus(order, hosts, resolved)
 	selected := findSelectedHost(results)
 
 	// Where does this tree sync? (reflects worktree isolation)
@@ -180,51 +188,106 @@ func statusHosts(resolved *config.ResolvedConfig) ([]string, map[string]config.H
 type probeResult struct {
 	HostName string
 	Aliases  []host.ProbeResult
+	Answer   PsHost
 }
 
-// probeAllHosts probes the hosts in order, in parallel, and returns their
-// results in that order.
-func probeAllHosts(order []string, hosts map[string]config.Host) []probeResult {
+// checkStatus asks every host at the same time and returns the results in
+// preference order. What connecting says about an alias is its result. Only
+// the aliases that weren't needed are probed, so a check costs a host one
+// login for each alias.
+func checkStatus(order []string, hosts map[string]config.Host, resolved *config.ResolvedConfig) []probeResult {
+	timeout := resolved.Global.Defaults.ProbeTimeout
+	if timeout <= 0 {
+		timeout = host.DefaultProbeTimeout
+	}
 	results := make([]probeResult, len(order))
 	var wg gosync.WaitGroup
-
-	timeout := host.DefaultProbeTimeout
-
 	for i, name := range order {
-		wg.Add(1)
-		go func(i int, hostName string, hostCfg config.Host) {
-			defer wg.Done()
-
-			var aliasResults []host.ProbeResult
-			if hostCfg.Local {
-				// Nothing to dial: a local host is this machine.
-				aliasResults = []host.ProbeResult{{SSHAlias: host.LocalAlias, Success: true}}
-			} else {
-				aliasResults = host.ProbeAll(hostCfg.SSH, timeout)
-			}
-
-			results[i] = probeResult{
-				HostName: hostName,
-				Aliases:  aliasResults,
-			}
-		}(i, name, hosts[name])
+		wg.Go(func() {
+			var dialed aliasResults
+			answer := askHost(name, hosts[name], resolved.Project.Lock, timeout, dialed.record)
+			results[i] = probeResult{HostName: name, Answer: answer, Aliases: dialed.complete(hosts[name], timeout)}
+		})
 	}
-
 	wg.Wait()
 	return results
 }
 
-// findSelectedHost returns the first reachable host in results' order, with
-// its first reachable alias, or nil when none is reachable.
+// aliasResults collects what connecting to a host said about its aliases.
+// askHost can give up while the dial still runs, hence the lock.
+type aliasResults struct {
+	mu      gosync.Mutex
+	byAlias map[string]host.ProbeResult
+}
+
+func (r *aliasResults) record(event host.ConnectionEvent) {
+	if event.Type != host.EventConnected && event.Type != host.EventFailed {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.byAlias == nil {
+		r.byAlias = make(map[string]host.ProbeResult)
+	}
+	r.byAlias[event.Alias] = host.ProbeResult{
+		SSHAlias: event.Alias, Latency: event.Latency, Error: event.Error, Success: event.Type == host.EventConnected,
+	}
+}
+
+// complete returns a result for each of the host's aliases, in order, and
+// probes the ones that have none. After a refusal it doesn't: the others
+// usually lead to the same host.
+func (r *aliasResults) complete(h config.Host, timeout time.Duration) []host.ProbeResult {
+	if h.Local {
+		return []host.ProbeResult{{SSHAlias: host.LocalAlias, Success: true}}
+	}
+	r.mu.Lock()
+	known := maps.Clone(r.byAlias)
+	r.mu.Unlock()
+	results := make([]host.ProbeResult, len(h.SSH))
+	var refusal error
+	for i, alias := range h.SSH {
+		result, ok := known[alias]
+		switch {
+		case ok:
+		case refusal != nil:
+			result = host.ProbeResult{SSHAlias: alias, Error: refusal}
+		default:
+			result = host.ProbeAll([]string{alias}, timeout)[0]
+		}
+		if stderrors.Is(result.Error, sshutil.ErrNoAnswer) {
+			refusal = result.Error
+		}
+		results[i] = result
+	}
+	return results
+}
+
+// findSelectedHost keeps the first busy host as a fallback while looking
+// for a free one. The alias is the first that connected in config order.
 func findSelectedHost(results []probeResult) *Selected {
-	for _, result := range results {
+	var busy *Selected
+	for i := range results {
+		result := &results[i]
+		switch result.Answer.Status {
+		case psNotAnswering, psUnreachable:
+			continue
+		}
 		for _, alias := range result.Aliases {
-			if alias.Success {
-				return &Selected{Host: result.HostName, Alias: alias.SSHAlias}
+			if !alias.Success {
+				continue
 			}
+			selected := &Selected{Host: result.HostName, Alias: alias.SSHAlias}
+			if result.Answer.Status != psBusy {
+				return selected
+			}
+			if busy == nil {
+				busy = selected
+			}
+			break
 		}
 	}
-	return nil
+	return busy
 }
 
 // outputStatusJSON outputs status in JSON format.
@@ -237,13 +300,18 @@ func outputStatusJSON(results []probeResult, scope string, selected *Selected, m
 		Project:  mapping,
 	}
 
-	for _, result := range results {
+	for i := range results {
+		result := &results[i]
 		hostStatus := HostStatus{
 			Name:    result.HostName,
 			Aliases: make([]AliasStatus, 0, len(result.Aliases)),
-			Healthy: false,
+			Healthy: result.Answer.answered(),
+			Status:  result.Answer.Status,
 		}
 
+		if !hostStatus.Healthy {
+			hostStatus.Error = result.Answer.Error
+		}
 		for _, alias := range result.Aliases {
 			as := AliasStatus{
 				Alias: alias.SSHAlias,
@@ -251,7 +319,6 @@ func outputStatusJSON(results []probeResult, scope string, selected *Selected, m
 			if alias.Success {
 				as.Status = "connected"
 				as.Latency = alias.Latency.String()
-				hostStatus.Healthy = true
 			} else {
 				as.Status = "failed"
 				if alias.Error != nil {
@@ -275,6 +342,30 @@ func outputStatusJSON(results []probeResult, scope string, selected *Selected, m
 	return enc.Encode(output)
 }
 
+// statusRow shows each alias's own connection failure. On a connected
+// alias the host's answer determines whether a run can use it.
+func statusRow(result *probeResult, alias host.ProbeResult) ui.StatusTableRow {
+	row := ui.StatusTableRow{Host: result.HostName, Alias: alias.SSHAlias, Status: "fail"}
+	switch {
+	case !alias.Success:
+		row.Latency = "Connection failed"
+		if alias.Error != nil {
+			row.Latency = shortCause(alias.Error)
+		}
+	case result.Answer.Status == psNotAnswering:
+		row.Latency = connectedNoAnswer
+	case result.Answer.Status == psUnreachable:
+		row.Latency = shortCause(result.Answer.cause)
+	default:
+		row.Status = "ok"
+		row.Latency = formatLatency(alias.Latency)
+		if result.Answer.Status == psBusy {
+			row.Latency += " (busy)"
+		}
+	}
+	return row
+}
+
 // outputStatusText outputs status in human-readable format using a table.
 func outputStatusText(results []probeResult, scope string, selected *Selected, mapping *ProjectMapping) error {
 	mutedStyle := lipgloss.NewStyle().Foreground(ui.ColorMuted)
@@ -282,28 +373,10 @@ func outputStatusText(results []probeResult, scope string, selected *Selected, m
 
 	// Build table rows
 	var rows []ui.StatusTableRow
-	for _, result := range results {
+	for i := range results {
+		result := &results[i]
 		for _, alias := range result.Aliases {
-			row := ui.StatusTableRow{
-				Host:  result.HostName,
-				Alias: alias.SSHAlias,
-			}
-
-			if alias.Success {
-				row.Status = "ok"
-				row.Latency = formatLatency(alias.Latency)
-			} else {
-				row.Status = "fail"
-				errMsg := "Connection failed"
-				if probeErr, ok := alias.Error.(*host.ProbeError); ok {
-					errMsg = probeErr.Summary()
-				} else if alias.Error != nil {
-					errMsg = alias.Error.Error()
-				}
-				row.Latency = errMsg
-			}
-
-			rows = append(rows, row)
+			rows = append(rows, statusRow(result, alias))
 		}
 	}
 
@@ -326,7 +399,7 @@ func outputStatusText(results []probeResult, scope string, selected *Selected, m
 			mutedStyle.Render(fmt.Sprintf("(via %s)", selected.Alias)),
 		)
 	} else {
-		fmt.Printf("Selected: %s\n", errorStyle.Render("none (no reachable hosts)"))
+		fmt.Printf("Selected: %s\n", errorStyle.Render("none (no hosts answered)"))
 	}
 	switch scope {
 	case statusScopeProject:

@@ -109,14 +109,20 @@ func Run(opts RunOptions) (int, error) {
 		// localRunDir re-stats and degrades to the project root, so a second
 		// computation could silently discard an explicit --cwd that passed
 		// validation a moment ago.
+		start := time.Now()
 		exitCode, err = runLocal(wf.Context(), opts.TTY, opts.Command, offsetRunDir(wf, offset), streamHandler)
+		wf.durations.Exec = time.Since(start)
 	} else {
 		remoteProjectDir = config.ExpandRemote(wf.Conn.Host.Dir)
 		fullCmd, cmdErr := buildRemoteRunCommand(wf, opts, remoteProjectDir)
 		if cmdErr != nil {
 			return 1, cmdErr
 		}
+		stopLoad := wf.sampleLoad(wf.Context())
+		start := time.Now()
 		exitCode, err = runRemote(wf.Context(), wf.Conn.Client, opts.TTY, fullCmd, ttyOutput, streamHandler)
+		wf.durations.Exec = time.Since(start)
+		stopLoad()
 	}
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
@@ -179,7 +185,7 @@ func Run(opts RunOptions) (int, error) {
 
 	// In structured mode, emit result and return - no decorations
 	if !PrettyMode() {
-		wf.Reporter.CommandComplete(exitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.commandComplete(exitCode, execDuration)
 		printLogTail(logPath, opts.Tail)
 		return exitCode, nil
 	}
@@ -694,6 +700,7 @@ func warnMissingSubdir(result *parallel.Result, subdir exec.Subdir) {
 // remoteCWD (--cwd) or the caller's subdirectory.
 // Used for flake detection - run the same test multiple times to surface intermittent failures.
 func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFlag bool, remoteCWD string) (int, error) {
+	start := time.Now()
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
 	if err != nil {
@@ -746,6 +753,8 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		LocalReason: target.reason,
+		StartTime:   start,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		Subdir:      subdir,
@@ -767,7 +776,8 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
-	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
+	reports := make(taskReports, len(tasks))
+	reportUnstarted := reports.reportTasks(&parallelCfg, logWriter, resolved.ProjectRoot)
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
@@ -790,5 +800,5 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 
 	warnMissingSubdir(result, subdir)
 
-	return renderParallelResult(result, resolved.ProjectRoot, logWriter, "repeat", target.reason, true), nil
+	return reports.renderParallelResult(result, logWriter, "repeat", target.reason, true), nil
 }

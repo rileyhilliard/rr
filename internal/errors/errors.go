@@ -29,6 +29,9 @@ const (
 	// ErrInterrupted means the user stopped rr (Ctrl+C, SIGTERM) while it
 	// waited for a lock or pulled files.
 	ErrInterrupted = "INTERRUPTED"
+	// ErrRateLimited means rr refused to ask a host again, because commands on
+	// this machine have asked it too often in the last minute.
+	ErrRateLimited = "RATE_LIMITED"
 )
 
 // Error represents a structured error with code, message, suggestion, and optional cause.

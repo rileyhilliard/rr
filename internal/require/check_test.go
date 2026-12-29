@@ -7,9 +7,11 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,31 +50,27 @@ func TestCheckRequirement_UsesHostSetupCommands(t *testing.T) {
 	tool := filepath.Join(binDir, "rrprobetool")
 	require.NoError(t, os.WriteFile(tool, []byte("#!/bin/sh\n"), 0o755))
 
-	host := &config.Host{
+	hostCfg := &config.Host{
 		Shell:         "bash -c",
 		Dir:           filepath.Join(t.TempDir(), "not-synced-yet"),
 		SetupCommands: []string{`export PATH="` + binDir + `:$PATH"`},
 	}
 
-	got, err := CheckRequirement(shellClient{}, host, "rrprobetool")
+	got, err := CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: *hostCfg}, "rrprobetool")
 	require.NoError(t, err)
 	assert.True(t, got.Satisfied, "setup_commands put the tool on PATH")
 	assert.Equal(t, tool, got.Path)
 
 	// Setup commands that print (nvm announcing a version) don't end up in the path.
-	host.SetupCommands = append([]string{"echo Now using node v20"}, host.SetupCommands...)
-	got, err = CheckRequirement(shellClient{}, host, "rrprobetool")
+	hostCfg.SetupCommands = append([]string{"echo Now using node v20"}, hostCfg.SetupCommands...)
+	got, err = CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: *hostCfg}, "rrprobetool")
 	require.NoError(t, err)
 	assert.True(t, got.Satisfied)
 	assert.Equal(t, tool, got.Path)
 
-	got, err = CheckRequirement(shellClient{}, &config.Host{Shell: "bash -c"}, "rrprobetool")
+	got, err = CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: config.Host{Shell: "bash -c"}}, "rrprobetool")
 	require.NoError(t, err, "a missing tool isn't an error")
 	assert.False(t, got.Satisfied, "without the setup command the tool isn't on PATH")
-
-	got, err = CheckRequirement(shellClient{}, nil, "sh")
-	require.NoError(t, err)
-	assert.True(t, got.Satisfied, "no host config: plain lookup")
 }
 
 // A failing setup command stops the lookup before it runs. That's reported as
@@ -84,15 +82,15 @@ func TestCheckRequirement_SetupCommandFails(t *testing.T) {
 	}
 	t.Setenv("HOME", t.TempDir())
 
-	host := &config.Host{
+	hostCfg := &config.Host{
 		Shell:         "bash -c",
 		SetupCommands: []string{"echo 'no such venv' >&2; false"},
 	}
-	_, err := CheckRequirement(shellClient{}, host, "sh")
+	_, err := CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: *hostCfg}, "sh")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no such venv")
 
-	results, err := CheckAll(shellClient{}, host, []string{"sh", "bash"}, NewCache(), "box")
+	results, err := CheckAll(t.Context(), &host.Connection{Name: "box", Client: shellClient{}, Host: *hostCfg}, []string{"sh", "bash"}, NewCache())
 	require.Error(t, err)
 	assert.Nil(t, results)
 }
@@ -108,7 +106,7 @@ func TestCheckRequirement_AliasDoesNotCount(t *testing.T) {
 	rc := "alias rrprobealias=true\n"
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".bashrc"), []byte(rc), 0o644))
 
-	got, err := CheckRequirement(shellClient{}, &config.Host{Shell: "bash -c"}, "rrprobealias")
+	got, err := CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: config.Host{Shell: "bash -c"}}, "rrprobealias")
 	require.NoError(t, err)
 	assert.False(t, got.Satisfied, "path: %q", got.Path)
 }
@@ -116,7 +114,7 @@ func TestCheckRequirement_AliasDoesNotCount(t *testing.T) {
 // A host shell that can't start is a check that couldn't run, not every tool
 // missing (which would send rr provision off to install them).
 func TestCheckRequirement_HostShellFails(t *testing.T) {
-	_, err := CheckRequirement(shellClient{}, &config.Host{Shell: "/nonexistent/shell -c"}, "sh")
+	_, err := CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: config.Host{Shell: "/nonexistent/shell -c"}}, "sh")
 	require.Error(t, err)
 }
 
@@ -133,17 +131,17 @@ func TestCheckRequirement_RelativePathFromProjectDir(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(projectDir, "bin"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "bin", "rrprobetool"), []byte("#!/bin/sh\n"), 0o755))
 
-	host := &config.Host{
+	hostCfg := &config.Host{
 		Shell:         "bash -c",
 		Dir:           projectDir,
 		SetupCommands: []string{`export PATH="./bin:$PATH"`},
 	}
-	got, err := CheckRequirement(shellClient{}, host, "rrprobetool")
+	got, err := CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: *hostCfg}, "rrprobetool")
 	require.NoError(t, err)
 	assert.True(t, got.Satisfied)
 
-	host.Dir = filepath.Join(projectDir, "not-synced-yet")
-	got, err = CheckRequirement(shellClient{}, host, "sh")
+	hostCfg.Dir = filepath.Join(projectDir, "not-synced-yet")
+	got, err = CheckRequirement(t.Context(), &host.Connection{Client: shellClient{}, Host: *hostCfg}, "sh")
 	require.NoError(t, err)
 	assert.True(t, got.Satisfied)
 }
@@ -172,7 +170,7 @@ func TestCheckAll_CheckThatCannotRunIsAnError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cache := NewCache()
-			_, err := CheckAll(brokenClient{err: tt.err}, nil, []string{"jq"}, cache, "mini")
+			_, err := CheckAll(t.Context(), &host.Connection{Name: "mini", Client: brokenClient{err: tt.err}}, []string{"jq"}, cache)
 
 			var structured *rrerrors.Error
 			require.ErrorAs(t, err, &structured)
@@ -184,4 +182,21 @@ func TestCheckAll_CheckThatCannotRunIsAnError(t *testing.T) {
 			assert.False(t, cached)
 		})
 	}
+}
+
+// hungClient never answers.
+type hungClient struct{ sshutil.SSHClient }
+
+func (hungClient) Exec(string) ([]byte, []byte, int, error) { select {} }
+func (hungClient) Close() error                             { return nil }
+
+func TestCheckAll_HungHostEnds(t *testing.T) {
+	defer func(old time.Duration) { checkLimit = old }(checkLimit)
+	checkLimit = 20 * time.Millisecond
+
+	_, err := CheckAll(t.Context(), &host.Connection{Name: "mini", Client: hungClient{}}, []string{"jq", "go"}, NewCache())
+
+	require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+	assert.Contains(t, err.Error(), "'mini' didn't answer")
 }

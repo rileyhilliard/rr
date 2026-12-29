@@ -67,9 +67,9 @@ func TestFormatLatency(t *testing.T) {
 
 func TestFindSelectedHost(t *testing.T) {
 	tests := []struct {
-		name        string
-		results     []probeResult
-		expectsHost bool // whether we expect a host to be selected
+		name    string
+		results []probeResult
+		want    *Selected
 	}{
 		{
 			name: "returns nil when no hosts are healthy",
@@ -82,7 +82,7 @@ func TestFindSelectedHost(t *testing.T) {
 					},
 				},
 			},
-			expectsHost: false,
+			want: nil,
 		},
 		{
 			name: "selects first healthy host",
@@ -95,7 +95,7 @@ func TestFindSelectedHost(t *testing.T) {
 					},
 				},
 			},
-			expectsHost: true,
+			want: &Selected{Host: "dev", Alias: "dev-vpn"},
 		},
 		{
 			name: "selects first successful alias",
@@ -109,23 +109,18 @@ func TestFindSelectedHost(t *testing.T) {
 					},
 				},
 			},
-			expectsHost: true,
+			want: &Selected{Host: "gpu-box", Alias: "gpu-vpn"},
 		},
 		{
-			name:        "empty results returns nil",
-			results:     []probeResult{},
-			expectsHost: false,
+			name:    "empty results returns nil",
+			results: []probeResult{},
+			want:    nil,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := findSelectedHost(tt.results)
-			if tt.expectsHost {
-				assert.NotNil(t, got)
-			} else {
-				assert.Nil(t, got)
-			}
+			assert.Equal(t, tt.want, findSelectedHost(tt.results))
 		})
 	}
 }
@@ -145,6 +140,7 @@ func TestOutputStatusJSON(t *testing.T) {
 			results: []probeResult{
 				{
 					HostName: "dev",
+					Answer:   PsHost{Status: "free"},
 					Aliases: []host.ProbeResult{
 						{SSHAlias: "dev-lan", Success: true, Latency: 10 * time.Millisecond},
 						{SSHAlias: "dev-vpn", Success: false, Error: fmt.Errorf("connection refused")},

@@ -99,6 +99,7 @@ const (
 	ErrCodeCommandFailed     = "COMMAND_FAILED"
 	ErrCodeDependencyMissing = "DEPENDENCY_MISSING"
 	ErrCodeInterrupted       = "INTERRUPTED"
+	ErrCodeRateLimited       = "RATE_LIMITED"
 	ErrCodeUnknown           = "UNKNOWN"
 )
 
@@ -109,6 +110,29 @@ func WriteJSONSuccess(w io.Writer, data interface{}) error {
 		Data:    data,
 	}
 	return writeJSONEnvelope(w, env)
+}
+
+// hostReportError keeps the reasons with the report when no host answered.
+func hostReportError(causes []error) error {
+	return errors.WrapWithCode(stderrors.Join(causes...), errors.ErrSSH,
+		"Couldn't reach any host",
+		"Each host's error explains why. Run 'rr doctor' for a full diagnosis.")
+}
+
+// writeHostReport writes the data even on failure. ExitError tells run that
+// this document has already reported the error.
+func writeHostReport(w io.Writer, data any, failure error) error {
+	if failure == nil {
+		return WriteJSONSuccess(w, data)
+	}
+	detail := ErrorToJSON(failure)
+	if detail.Code != ErrCodeSSHTimeout {
+		detail.Code = ErrCodeSSHConnectionFail
+	}
+	if err := writeJSONEnvelope(w, JSONEnvelope{Data: data, Error: detail}); err != nil {
+		return err
+	}
+	return errors.NewExitError(1)
 }
 
 // WriteJSONFromError converts a Go error to a JSON error response. The
@@ -142,12 +166,17 @@ func ErrorToJSON(err error) *JSONError {
 	// Check if it's our structured error type (handles wrapped errors)
 	var rrErr *errors.Error
 	if stderrors.As(err, &rrErr) {
-		return &JSONError{
+		detail := &JSONError{
 			Code:       publicCode(rrErr),
 			Message:    rrErr.Message,
 			Cause:      causeText(rrErr),
 			Suggestion: rrErr.Suggestion,
 		}
+		var refusal *lookRefusal
+		if stderrors.As(err, &refusal) {
+			detail.Details = map[string]int{"retry_after_seconds": refusal.retrySeconds}
+		}
+		return detail
 	}
 
 	// Check if it's a probe error (SSH-related, handles wrapped errors)
@@ -177,6 +206,7 @@ var internalToPublicCode = map[string]string{
 	errors.ErrLockFailed:     ErrCodeLockFailed,
 	errors.ErrExec:           ErrCodeCommandFailed,
 	errors.ErrInterrupted:    ErrCodeInterrupted,
+	errors.ErrRateLimited:    ErrCodeRateLimited,
 }
 
 // mapErrorCode maps an internal error code to its public code, or UNKNOWN.
@@ -202,6 +232,9 @@ func publicCode(err *errors.Error) string {
 
 // probeCodes returns the different codes of the failed probes under err.
 func probeCodes(err error) []string {
+	if err == sshutil.ErrNoAnswer { //nolint:errorlint // walks the chain itself
+		return []string{ErrCodeSSHTimeout}
+	}
 	switch e := err.(type) { //nolint:errorlint // walks the chain itself
 	case *host.ProbeError:
 		return []string{probeCode(e.Reason)}
@@ -221,6 +254,11 @@ func probeCodes(err error) []string {
 		return codes
 	case interface{ Unwrap() error }:
 		return probeCodes(e.Unwrap())
+	case interface{ Timeout() bool }:
+		// The monitor also returns raw dial and context timeouts.
+		if e.Timeout() {
+			return []string{ErrCodeSSHTimeout}
+		}
 	}
 	return nil
 }

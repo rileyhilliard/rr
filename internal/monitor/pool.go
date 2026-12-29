@@ -136,36 +136,12 @@ func (p *Pool) runDial(alias string, pending *pendingDial) {
 }
 
 // dialHost connects to a host and returns the SSH address that answered.
-// The alias is looked up in the hosts config to get the actual SSH addresses to try.
-// Multiple SSH addresses are tried in parallel - the first to connect wins, but
-// earlier addresses in the list are preferred if they connect within a short window.
+// With no configured addresses, the host name itself is the SSH alias.
 func (p *Pool) dialHost(alias string) (*sshutil.Client, string, error) {
-	hostCfg, ok := p.hosts[alias]
-	if !ok || len(hostCfg.SSH) == 0 {
-		// Fall back to using alias directly (for backwards compatibility or simple configs)
-		client, err := sshutil.Dial(alias, p.timeout)
-		return client, alias, err
+	addresses := p.hosts[alias].SSH
+	if len(addresses) == 0 {
+		addresses = []string{alias}
 	}
-
-	// Single address - no need for parallel logic
-	if len(hostCfg.SSH) == 1 {
-		client, err := sshutil.Dial(hostCfg.SSH[0], p.timeout)
-		return client, hostCfg.SSH[0], err
-	}
-
-	// Multiple addresses - try in parallel, prefer earlier ones
-	return p.dialParallel(alias, hostCfg.SSH)
-}
-
-// dialParallel tries multiple SSH addresses concurrently.
-// It prefers earlier addresses in the list (e.g., LAN over VPN) but won't block
-// waiting for them if a later address connects first. If a preferred address
-// connects within the grace window of a less-preferred one, the preferred one
-// wins. The race itself lives in host.DialAliases. No event handler is
-// passed - the monitor doesn't need per-alias connection events. When every
-// address fails, the error aggregates all failures with an actionable
-// suggestion.
-func (p *Pool) dialParallel(alias string, addresses []string) (*sshutil.Client, string, error) {
 	result, err := host.DialAliases(alias, addresses, host.DialOptions{
 		Timeout: p.timeout,
 	})

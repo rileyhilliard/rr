@@ -3,6 +3,7 @@ package lock
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -115,12 +116,31 @@ func (i *LockInfo) HasLiveLocalJob() bool {
 	return i.JobPGID > 0 && i.SameMachine() && jobGroupAlive(i.JobPGID, i.JobStarted)
 }
 
+// ShortCommand shows the first nonblank line in a holder message.
+// Keep a prefix even when the first word alone exceeds the limit.
+func ShortCommand(command string) string {
+	const limit = 60
+	line, _, _ := strings.Cut(strings.TrimSpace(command), "\n")
+	line = strings.Join(strings.Fields(line), " ")
+	chars := []rune(line)
+	if len(chars) <= limit {
+		return line
+	}
+	prefix := string(chars[:limit])
+	if chars[limit] != ' ' {
+		if space := strings.LastIndexByte(prefix, ' '); space > 0 {
+			prefix = prefix[:space]
+		}
+	}
+	return prefix + "..."
+}
+
 // Describe returns a human-readable description with command, holder, age,
 // and whether the holder is on this machine.
 func (i *LockInfo) Describe() string {
 	desc := ""
-	if i.Command != "" {
-		desc = "'" + i.Command + "' held by "
+	if command := ShortCommand(i.Command); command != "" {
+		desc = "'" + command + "' held by "
 	}
 	desc += i.User + "@" + i.Hostname + " (pid " + itoa(i.PID)
 	if !i.Started.IsZero() {

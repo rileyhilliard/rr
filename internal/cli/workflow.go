@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/internal/require"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/tty"
@@ -67,12 +69,15 @@ type WorkflowContext struct {
 	ResultDetails map[string]interface{}
 
 	// Internal state
-	target     execTarget // local or remote, decided once in loadAndValidateConfig
-	selector   *host.Selector
-	signalChan chan os.Signal
-	ctx        context.Context
-	cancel     context.CancelFunc
-	closeOnce  sync.Once
+	durations       parallel.PhaseDurations
+	target          execTarget // local or remote, decided once in loadAndValidateConfig
+	selector        *host.Selector
+	signalChan      chan os.Signal
+	ctx             context.Context
+	cancel          context.CancelFunc
+	closeOnce       sync.Once
+	releaseReported atomic.Bool
+	slowReported    sync.Map // names of the hosts slowCandidate has reported
 }
 
 // AddResultDetail records an extra key for the final result envelope.
@@ -124,18 +129,19 @@ func (w *WorkflowContext) setupSignalHandler() {
 		// Cancel context first so in-flight SSH commands can clean up
 		cancel(exec.SignalCause{Signal: sig})
 
-		// Second signal force-quits immediately (users expect double Ctrl+C
-		// to kill). Local commands are killed first: exiting doesn't stop
-		// them, since each runs in its own session. A --tty command's
-		// deferred terminal restore never runs past os.Exit, so restore
-		// here or the shell is left in raw mode.
-		if _, ok := <-w.signalChan; !ok {
-			return
-		}
-		host.KillLocalCommands()
-		tty.RestoreAll()
-		os.Exit(130)
+		// Another one force-quits: users expect double Ctrl+C to kill.
+		forceQuitOnNextStop(w.signalChan)
 	}()
+}
+
+// forceQuit ends rr without waiting for any host. Local commands are killed
+// first: exiting doesn't stop them, since each runs in its own session. A --tty
+// command's deferred terminal restore never runs past os.Exit, so restore here
+// or the shell is left in raw mode.
+func forceQuit() {
+	host.KillLocalCommands()
+	tty.RestoreAll()
+	os.Exit(130)
 }
 
 // GetReporter returns the workflow's phase reporter, lazily initializing if needed.
@@ -175,6 +181,10 @@ func (w *WorkflowContext) Close() {
 		}
 		if w.Lock != nil {
 			w.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+		}
+		// SelectHost doesn't cache load-balanced connections.
+		if w.Conn != nil && (w.selector == nil || w.selector.GetCached() != w.Conn) {
+			w.Conn.Close()
 		}
 		if w.selector != nil {
 			w.selector.Close()
@@ -292,6 +302,7 @@ func setupHostSelector(ctx *WorkflowContext, opts WorkflowOptions) {
 		ctx.selector = host.NewSelector(projectHosts)
 		ctx.selector.SetHostOrder(hostOrder)
 	}
+	ctx.selector.SetContext(ctx.Context())
 	ctx.selector.SetLocalFallback(localFallback)
 	ctx.selector.SetLocalHost(config.LocalHost(ctx.Resolved))
 
@@ -335,6 +346,7 @@ func selectHostInteractively(ctx *WorkflowContext, preferredHost string, quiet b
 // connectPhase handles the connection phase of the workflow.
 func connectPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	connectStart := time.Now()
+	defer func() { ctx.durations.Connect += time.Since(connectStart) }()
 
 	// Resolve preferred host using resolution order
 	preferredHost := opts.Host
@@ -484,6 +496,7 @@ func syncPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	}
 
 	syncStart := time.Now()
+	defer func() { ctx.durations.Sync += time.Since(syncStart) }()
 
 	if !PrettyMode() {
 		return syncStructured(ctx, syncStart)
@@ -667,9 +680,10 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	hostName := ctx.Conn.Name
 	lockStart := time.Now()
+	var waiting time.Time
 	acquireOpts := []lock.AcquireOption{
 		lock.WithContext(ctx.Context()),
-		lock.WithWarnFunc(lockWarn(hostName)),
+		ctx.lockWarnings(lockWarn(hostName)),
 	}
 
 	if PrettyMode() {
@@ -678,9 +692,12 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 		var err error
 		ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
+			slowHostNotice("lock", hostName, lockSpinner),
 			lock.WithWaitFunc(func(holder *lock.LockInfo) {
+				waiting = time.Now()
 				lockSpinner.SetLabel(lockWaitMessage(hostName, holder, lockCfg.Timeout))
 			}))...)
+		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {
 			lockSpinner.Fail()
 			return err
@@ -698,9 +715,12 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	var err error
 	ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
+		slowHostNotice("lock", hostName, nil),
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			waiting = time.Now()
 			lockWaitingEvent(hostName, holder, lockCfg.Timeout)
 		}))...)
+	ctx.durations.AddLock(lockStart, waiting)
 	if err != nil {
 		reporter.PhaseFailed("lock", err)
 		return err
@@ -725,6 +745,65 @@ func lockWaitingEvent(hostName string, holder *lock.LockInfo, timeout time.Durat
 			"holders":        holderDetails([]hostAttempt{{hostName: hostName, lockInfo: holder}}),
 			"wait_timeout_s": timeout.Seconds(),
 		},
+	})
+}
+
+// lockWarnings stays silent when Close retries a release after the result.
+// An interrupted run can reach Close without reporting a result, and still
+// needs to say when the command is shutting down on the host.
+func (w *WorkflowContext) lockWarnings(warn func(string)) lock.AcquireOption {
+	return lock.WithWarnFunc(func(msg string) {
+		if !w.releaseReported.Load() {
+			warn(msg)
+		}
+	})
+}
+
+// slowCandidate is slowHostNotice for a host that load balancing asks again
+// and again. A host that takes long for every answer is reported once, unless
+// a spinner shows it.
+func (w *WorkflowContext) slowCandidate(hostName string, spinner *ui.Spinner) lock.AcquireOption {
+	if spinner != nil {
+		return slowHostNotice("connect", hostName, spinner)
+	}
+	return lock.WithSlowFunc(w.reportSlowOnce(hostName))
+}
+
+func (w *WorkflowContext) reportSlowOnce(hostName string) func() {
+	return func() {
+		if _, reported := w.slowReported.LoadOrStore(hostName, true); !reported {
+			hostSlowEvent("connect", hostName)
+		}
+	}
+}
+
+// slowHostNotice updates an active spinner in place so the next frame
+// doesn't overwrite the warning.
+func slowHostNotice(phase, hostName string, spinner *ui.Spinner) lock.AcquireOption {
+	return lock.WithSlowFunc(func() {
+		if spinner != nil {
+			spinner.SetLabel(host.SlowMessage(hostName))
+			return
+		}
+		hostSlowEvent(phase, hostName)
+	})
+}
+
+// hostSlowEvent says that hostName has left the run waiting for an answer for
+// host.SlowAnswer, during phase ("connect" or "lock"). Without it a run on a
+// hung host looks stuck until rr gives up.
+func hostSlowEvent(phase, hostName string) {
+	msg := host.SlowMessage(hostName)
+	if PrettyMode() {
+		ui.PrintWarning(msg)
+		return
+	}
+	WritePhaseEvent(PhaseEvent{
+		Type:    "phase",
+		Phase:   phase,
+		Status:  "waiting",
+		Host:    hostName,
+		Details: map[string]interface{}{"message": msg},
 	})
 }
 
@@ -1068,10 +1147,16 @@ func (w *WorkflowContext) pullThenRelease(pullItems []config.PullItem, dest stri
 	ExecutePullPhase(w, pullItems, dest)
 	interrupted = len(pullItems) > 0 && w.Context().Err() != nil
 	if w.Lock != nil {
-		w.Lock.Release() //nolint:errcheck // Lock release errors are non-fatal
+		if err := w.Lock.Release(); err != nil {
+			cause := ErrorToJSON(err)
+			msg := fmt.Sprintf("Warning: couldn't release the lock on %s: %s. If it stays locked, run 'rr unlock %s' once it answers.",
+				w.Conn.Name, strings.TrimSuffix(cause.Message, "."), w.Conn.Name)
+			reportLockWarning(w.Conn.Name, msg, cause)
+		}
 		if w.Lock.Lost() {
 			w.reportLostLock(exitCode)
 		}
+		w.releaseReported.Store(true)
 	}
 	return interrupted
 }
@@ -1206,7 +1291,7 @@ func requirementsPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	}
 
 	// Check requirements with caching
-	results, err := require.CheckAll(ctx.Conn.Client, &ctx.Conn.Host, reqs, require.GlobalCache(), ctx.Conn.Name)
+	results, err := require.CheckAll(ctx.Context(), ctx.Conn, reqs, require.GlobalCache())
 	if err != nil {
 		return err
 	}
@@ -1234,21 +1319,26 @@ func missingRequirementsError(missing, taskName string) error {
 	return errors.New(errors.ErrDependency, "Missing required tools: "+missing, suggestion)
 }
 
-// lockWarn reports a lock warning for hostName (a stale or dead-holder lock
-// was stolen): a lock warn event in structured mode, a warning line with
-// --pretty. The lock package reports these only through this callback.
+// lockWarn reports a lock warning for hostName as a lock warn event in
+// structured mode or a warning line with --pretty.
 func lockWarn(hostName string) func(msg string) {
-	return func(msg string) {
-		if PrettyMode() {
-			ui.PrintWarning(msg)
-			return
-		}
-		WritePhaseEvent(PhaseEvent{
-			Type:    "phase",
-			Phase:   "lock",
-			Status:  "warn",
-			Host:    hostName,
-			Details: map[string]interface{}{"message": msg},
-		})
+	return func(msg string) { reportLockWarning(hostName, msg, nil) }
+}
+
+func reportLockWarning(hostName, msg string, cause *JSONError) {
+	if PrettyMode() {
+		ui.PrintWarning(msg)
+		return
 	}
+	details := map[string]interface{}{"message": msg}
+	if cause != nil {
+		details["error"] = cause
+	}
+	WritePhaseEvent(PhaseEvent{
+		Type:    "phase",
+		Phase:   "lock",
+		Status:  "warn",
+		Host:    hostName,
+		Details: details,
+	})
 }

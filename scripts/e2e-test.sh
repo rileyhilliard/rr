@@ -129,7 +129,8 @@ run_test_contains() {
 build_binary() {
     log_info "Building rr binary..."
     RR_BIN="$(mktemp -d)/rr"
-    if go build -o "$RR_BIN" ./cmd/rr; then
+    # The tag turns off the login limit, which this many commands would reach.
+    if go build -tags=rr_integration -o "$RR_BIN" ./cmd/rr; then
         log_pass "Build successful"
     else
         log_fail "Build failed"

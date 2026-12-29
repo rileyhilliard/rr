@@ -97,7 +97,7 @@ MagicDNS names the destination; Tailscale chooses its transport path. You would 
 
 [Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh) is a separate feature for managing SSH authentication and access through Tailscale. You can use a MagicDNS name with your existing SSH server without enabling that feature. Neither choice adds a fallback hostname list to OpenSSH.
 
-## How does rr dial every address at once?
+## How does rr choose between LAN and Tailscale?
 
 For remote test commands, rr offers another way to choose among addresses, for example when a [Mac mini test server](/blog/mac-mini-test-server/) is reachable over both LAN and Tailscale. It syncs your working tree with rsync over SSH, locks a free host, runs the command there, and streams output back. It is one option when the connection is part of running work remotely; the SSH configurations above handle interactive shells.
 
@@ -111,17 +111,17 @@ hosts:
       - gpu-away
 ```
 
-rr dials every entry in parallel. If the first alias connects first, rr uses it immediately. If a later alias connects first, rr waits up to 500ms for an earlier one before settling. That preference window lets a slightly slower LAN connection win without waiting through a dead LAN address's full timeout. Losing connections are closed. The preference follows list order; rr has no Tailscale-specific selection logic.
+rr dials the entries in order. The next one starts when the one before it fails, or hasn't shown its host key after 500ms. A dead LAN address costs that half second instead of a full timeout, and a LAN connection that works is the only one the host sees. The order is the one in the list; rr has no Tailscale-specific selection logic.
 
 > [!WARNING]
 > rr's SSH parser skips `Match` blocks, so the conditional `gpu` alias above will not apply its probe inside rr. Define plain aliases in their own `Host` blocks and list them separately in rr.
 
-rr reads settings including `HostName`, `IdentityFile`, `ProxyCommand`, and `ProxyJump` from `~/.ssh/config`. A user or port written in the `ssh:` entry wins over the one there. To dial LAN and Tailscale in parallel, list each address as its own alias. The [SSH setup guide](/docs/ssh-setup/) covers configuring access.
+rr reads settings including `HostName`, `IdentityFile`, `ProxyCommand`, and `ProxyJump` from `~/.ssh/config`. A user or port written in the `ssh:` entry wins over the one there. To let rr choose between LAN and Tailscale, list each address as its own alias. The [SSH setup guide](/docs/ssh-setup/) covers configuring access.
 
 Run `rr status` to inspect which aliases answer and which host is selected. This recording shows hosts and the aliases they answered on, including LAN and Tailscale paths:
 
 <CommandDemo command="status" caption="rr status lists each host and the alias it answered on, LAN or Tailscale." />
 
-Runs default to a per-alias probe timeout of `2s`, controlled by `defaults.probe_timeout` or overridden with `--probe-timeout`. The [configuration reference](/docs/configuration/) documents that setting. It limits individual connection attempts; it is separate from the 500ms preference window after a successful connection.
+Runs default to a per-alias probe timeout of `2s`, controlled by `defaults.probe_timeout` or overridden with `--probe-timeout`. The [configuration reference](/docs/configuration/) documents that setting. It limits individual connection attempts; it is separate from the 500ms rr gives an entry before it also tries the next one.
 
 If every alias fails, rr reports the attempted aliases and a troubleshooting suggestion. The error code is `SSH_TIMEOUT`, `SSH_AUTH_FAILED` or `SSH_HOST_KEY` when they all failed for that reason, and `SSH_CONNECTION_FAILED` otherwise. Use `rr doctor` to check each alias's connectivity and latency; it warns when only some connect. The [troubleshooting guide](/docs/troubleshooting/) covers connection problems, and the [installation instructions](/#install) provide the binary if you want to try this workflow.

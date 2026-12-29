@@ -24,6 +24,9 @@ type PytestFailure struct {
 	File     string
 	Line     int
 	Message  string
+	// As in output.TestFailure.
+	TestFile        string
+	TestFileUnknown bool
 }
 
 // PytestSummary contains the overall test run summary.
@@ -132,6 +135,9 @@ var (
 	// run of a minute or more adds the time in hours: "in 81.42s (0:01:21)".
 	// Quiet mode (-q) drops the ==== around it.
 	pytestCountsPattern = regexp.MustCompile(`^(?:=+ )?\d+ \w+(?: \w+)?(?:, \d+ \w+(?: \w+)?)* in [\d.]+s(?: \([^)]*\))?(?: =+)?$`)
+
+	// Matches that line when -k or -m left no test: "3 deselected in 0.00s".
+	pytestAllDeselectedPattern = regexp.MustCompile(`^(?:=+ )?\d+ deselected(?:, \d+ warnings?)? in `)
 
 	// Matches a count every such line has one of, so that a test printing
 	// "10 rows in 0.5s" doesn't look like the end of a run.
@@ -513,7 +519,8 @@ func (f *PytestFormatter) Reset() {
 // RanNothing implements output.NoTestsReporter.
 //
 // True only on positive evidence from the output: pytest said "no tests ran",
-// or it reported collecting zero items. A "collected N>0 items" line means
+// it reported collecting zero items, or its filters deselected all it
+// collected. Otherwise a "collected N>0 items" line means
 // tests were found, so an intentional --collect-only run reports false.
 func (f *PytestFormatter) RanNothing() bool {
 	if len(f.GetResults()) > 0 {
@@ -521,6 +528,10 @@ func (f *PytestFormatter) RanNothing() bool {
 	}
 	if passed, failed, skipped, errs := f.GetTestCounts(); passed+failed+skipped+errs > 0 {
 		return false
+	}
+	runs := f.runs()
+	if !slices.ContainsFunc(runs, func(run *pytestRun) bool { return !pytestAllDeselectedPattern.MatchString(run.counts) }) {
+		return true
 	}
 	if f.sawCollected && f.collected > 0 {
 		return false
@@ -539,6 +550,9 @@ func (f *PytestFormatter) GetTestFailures() []output.TestFailure {
 			File:     pf.File,
 			Line:     pf.Line,
 			Message:  pf.Message,
+
+			TestFile:        pf.TestFile,
+			TestFileUnknown: pf.TestFileUnknown,
 		}
 	}
 	return failures

@@ -37,6 +37,10 @@ ssh -vv <host-alias>
 - `SSH_HOST_KEY` → rr checks `~/.ssh/known_hosts` and never prompts; verify the fingerprint, then accept the key once with `ssh -o StrictHostKeyChecking=accept-new <host-alias> exit`
 - "Couldn't reach '...' through jump host '...'" → the `ProxyJump` leg failed; the line under it is `ssh`'s own message. Check `ssh <jump-host>`, then that the jump host can reach the target's `HostName`/`Port`
 
+### "didn't answer the last 2 times rr logged in"
+
+The host accepts SSH but no command comes back, usually because it's overloaded or hangs. rr leaves it alone for 30 seconds and then tries again. Use another host until then, and don't retry in a loop. If it keeps happening, someone has to look at the machine: see `docs/troubleshooting.md` for what a login costs.
+
 ### "command not found" Errors
 
 **Symptoms:** Tool exists but rr can't find it

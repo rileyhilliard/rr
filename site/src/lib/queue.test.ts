@@ -40,9 +40,12 @@ describe("the queue follows rr's host choice", () => {
   });
 
   it("says what it waits on, as rr does for runs on this machine", () => {
-    expect(waitMessage(agent(1))).toBe(
-      "All hosts locked by your own runs (pid 40001: go test ./pkg1/...); waiting up to 5m0s",
+    expect(waitMessage("m4-mini", agent(1))).toBe(
+      "All hosts locked by your own runs: m4-mini: 'go test ./pkg1/...' (pid 40001, this machine); waiting up to 5m0s",
     );
-    expect(JSON.parse(waitEvent(agent(1)))).toMatchObject({ phase: "connect", status: "waiting" });
+    expect(JSON.parse(waitEvent("m4-mini", agent(1)))).toMatchObject({
+      phase: "connect",
+      status: "waiting",
+    });
   });
 });

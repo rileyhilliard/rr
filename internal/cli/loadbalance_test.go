@@ -16,6 +16,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,7 +99,7 @@ func TestWaitMessage(t *testing.T) {
 
 	msg := waitMessage(sameMachine, time.Minute)
 	assert.Contains(t, msg, "your own runs")
-	assert.Contains(t, msg, "pid 46822: rr test-backend")
+	assert.Contains(t, msg, "m4-mini: 'rr test-backend' (pid 46822, this machine)")
 	assert.Contains(t, msg, "1m0s")
 
 	msg = waitMessage(remote, time.Minute)
@@ -215,6 +216,8 @@ func waitedOnHost(t *testing.T, name, state string) hostAttempt {
 		})
 	case "disconnected":
 		require.NoError(t, client.Close())
+	case "hung":
+		return hostAttempt{hostName: name, conn: stalledHost(t, name)}
 	default:
 		t.Fatalf("unknown host state %q", state)
 	}
@@ -266,6 +269,13 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 			wantSkipped: []string{"one", "two"},
 		},
 		{
+			name:        "the other host hangs",
+			states:      []string{"hung", "full disk"},
+			wantCode:    errors.ErrLockFailed,
+			wantErr:     "on two: mkdir: No space left on device",
+			wantSkipped: []string{"one", "two"},
+		},
+		{
 			name:        "every host disconnects",
 			states:      []string{"disconnected", "disconnected"},
 			wantCode:    errors.ErrSSH,
@@ -284,6 +294,7 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			withStructuredOutput(t)
+			t.Cleanup(lock.SetAnswerLimitForTesting(300 * time.Millisecond))
 			lockCfg := config.LockConfig{Enabled: true, WaitTimeout: time.Second, Stale: time.Minute, Dir: mockLockDir}
 			locked := []hostAttempt{waitedOnHost(t, "one", tt.states[0]), waitedOnHost(t, "two", tt.states[1])}
 			attempts := slices.Concat(tt.firstPass, locked)
@@ -584,4 +595,66 @@ exit 1
 	assert.Equal(t, 130, exitErr.ExitCode(), stderr)
 	assert.Contains(t, stderr, `"code": "INTERRUPTED"`)
 	assert.NotContains(t, stderr, `"type":"result"`, "no result event: no subtask ran")
+}
+
+func TestHolderWaiting(t *testing.T) {
+	for _, phase := range []string{"lock", "connect"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := stalledWorkflow(t, config.LocalFallbackNever)
+			ctx.Resolved.Project.Lock.WaitTimeout = 50 * time.Millisecond
+			ctx.Resolved.Project.Lock.Dir = t.TempDir()
+			conn := host.NewLocalHostConnection("mini", config.Host{Local: true})
+			owner := host.NewLocalHostConnection("mini", config.Host{Local: true})
+			t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+			command := "make test " + strings.Repeat("x", 80)
+			holder, err := lock.TryAcquire(owner, ctx.Resolved.Project.Lock, command)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, holder.Release()) })
+			stderr := captureStderr(t, func() {
+				if phase == "lock" {
+					ctx.Conn = conn
+					err = lockPhase(ctx, WorkflowOptions{Host: "mini"})
+				} else {
+					_, err = tryHosts(ctx, WorkflowOptions{}, []string{"mini"}, func(string) (*host.Connection, error) { return conn, nil })
+				}
+			})
+			require.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+			waiting := eventsWith(parseEvents(t, stderr), phase, "waiting")
+			require.Len(t, waiting, 1)
+			details := waiting[0].Details
+			assert.Contains(t, details["message"], "make test...")
+			assert.NotContains(t, details["message"], command)
+			holders := details["holders"].([]any)
+			require.Len(t, holders, 1)
+			assert.Equal(t, command, holders[0].(map[string]any)["command"])
+		})
+	}
+}
+
+func TestStopWaiting(t *testing.T) {
+	for _, stalled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stalled=%t", stalled), func(t *testing.T) {
+			ctx := stalledWorkflow(t, config.LocalFallbackNever)
+			ctx.ctx, ctx.cancel = context.WithCancel(t.Context())
+			attempt := waitedOnHost(t, "mini", "held")
+			block := blockCommand(t)
+			attempt.conn.Client = hookedClient{MockClient: attempt.conn.Client.(*sshtesting.MockClient), onExec: func(cmd string) {
+				if strings.HasPrefix(cmd, makeMockLock) {
+					ctx.cancel()
+					if stalled {
+						block(cmd)
+					}
+				}
+			}}
+			_, err := roundRobinWait(ctx, []hostAttempt{attempt}, ctx.Resolved.Project.Lock, "test", nil, nil)
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, "INTERRUPTED", ErrorToJSON(err).Code)
+			if stalled {
+				assert.ErrorIs(t, err, sshutil.ErrNoAnswer)
+				assert.Equal(t, "Stopped while waiting for 'mini' to answer", ErrorToJSON(err).Message)
+			} else {
+				assert.Equal(t, "Stopped waiting for the lock on mini", ErrorToJSON(err).Message)
+			}
+		})
+	}
 }

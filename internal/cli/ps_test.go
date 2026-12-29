@@ -322,8 +322,8 @@ func TestPs_RunsFromThisMachine(t *testing.T) {
 	lockBase := psProject(t, "hosts: [dev]")
 	lockCfg := config.LockConfig{Enabled: true, Timeout: time.Second, Stale: 10 * time.Minute, Dir: lockBase}
 	holdLocalHostLock(t, lockCfg)
-	waiting := lock.JoinQueue(host.NewLocalHostConnection("dev", config.Host{Local: true, Dir: "/srv/rr/web"}), lockCfg, "rr lint")
-	t.Cleanup(waiting.Leave)
+	waiting := lock.JoinQueue(t.Context(), host.NewLocalHostConnection("dev", config.Host{Local: true, Dir: "/srv/rr/web"}), lockCfg, "rr lint", nil)
+	t.Cleanup(func() { waiting.Leave(context.Background()) })
 
 	got := runPsProcess(t, "ps")
 
@@ -444,18 +444,39 @@ func TestPs_OutsideAProjectAsksEveryHost(t *testing.T) {
 	})
 }
 
+// failedHostsJSON checks both streams and the single failure document.
+func failedHostsJSON(t *testing.T, got rrExit, code string) []map[string]any {
+	t.Helper()
+	assert.Equal(t, 1, got.code)
+	assert.Empty(t, got.stderr)
+	var env struct {
+		Success *bool
+		Data    struct{ Hosts []map[string]any }
+		Error   struct{ Code, Suggestion string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(got.stdout), &env), got.stdout)
+	require.NotNil(t, env.Success)
+	assert.False(t, *env.Success)
+	assert.Equal(t, code, env.Error.Code)
+	assert.Contains(t, env.Error.Suggestion, "error")
+	assert.Contains(t, env.Error.Suggestion, "rr doctor")
+	assert.NotContains(t, env.Error.Suggestion, "rr status")
+	return env.Data.Hosts
+}
+
 func TestPs_NoHostAnswers(t *testing.T) {
 	psProject(t, "hosts: [zzz, aaa]")
 
 	got := runPsProcess(t, "ps")
-	assert.Equal(t, 1, got.code)
-	hosts := psHostsJSON(t, got.stdout)
-	assert.Equal(t, []string{"zzz unreachable", "aaa unreachable"}, psHostStates(t, got.stdout))
+	hosts := failedHostsJSON(t, got, "SSH_CONNECTION_FAILED")
+	require.Len(t, hosts, 2)
+	assert.Equal(t, "zzz", hosts[0]["name"])
+	assert.Equal(t, "aaa", hosts[1]["name"])
 	for _, h := range hosts {
+		assert.Equal(t, "unreachable", h["status"])
 		assert.Contains(t, h["error"], "connection refused")
 		assert.Equal(t, []any{}, h["waiting"])
 	}
-	assert.Equal(t, "SSH_CONNECTION_FAILED", psErrorCode(t, got.stderr))
 
 	pretty := runPsProcess(t, "ps", "--pretty")
 	assert.Equal(t, 1, pretty.code)
@@ -542,7 +563,7 @@ hosts:
 	default:
 		t.Fatalf("rr ps didn't connect to both hosts:\n%s", got.stdout)
 	}
-	hosts := psHostsJSON(t, got.stdout)
+	hosts := failedHostsJSON(t, got, "SSH_CONNECTION_FAILED")
 	require.Len(t, hosts, 2)
 	for _, h := range hosts {
 		assert.Equal(t, "unreachable", h["status"])
@@ -591,7 +612,7 @@ func TestPs_GivesUpOnAHostThatFreezes(t *testing.T) {
 
 	answers := askWithin(t, 20*time.Second, map[string]config.Host{"dev": {Local: true}}, lockBase)
 
-	assert.Equal(t, "unreachable", answers["dev"].Status)
+	assert.Equal(t, "not_answering", answers["dev"].Status)
 	assert.Contains(t, answers["dev"].Error, "'dev' didn't answer within 1s")
 }
 

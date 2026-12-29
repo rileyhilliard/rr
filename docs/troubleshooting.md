@@ -213,6 +213,24 @@ if [ -z "$SSH_AUTH_SOCK" ]; then
 fi
 ```
 
+### "'X' didn't answer the last 2 times rr logged in"
+
+The host accepts the connection, and then no command comes back within 5 seconds. After two such logins in a row, rr leaves the host alone for 30 seconds and lets one command try again. Until then, commands that need the host fail with `SSH_TIMEOUT`, and runs with other hosts use those.
+
+The host is usually overloaded. Log in by hand and look at what's running. If a login itself is slow, look at what it starts: the message of the day, `~/.ssh/rc`, and the shell's profile files run on every login. A status line that calls `docker info` can take seconds on a busy machine, and each rr command waits for it. Keep these scripts to things that answer at once, or let a timer write the output to a file and print that.
+
+### "commands on this machine have checked 'X' 20 times" (`RATE_LIMITED`)
+
+`rr ps`, `rr status` and `rr monitor --once` log in to every host each time. More than 20 looks at a host within a minute, from all rr commands on this machine, are refused, since a loop around them can bring a host down. Use what fits what you were after:
+
+- To record CPU, memory and lock holders over time: `rr monitor --json --interval 5s --for 10m`. It logs in once.
+- To see how a run went: `details.timing` and `details.load` in its result.
+- To wait for a free host: start the run. It takes the first free host, or queues.
+
+### "Waiting 3s before logging in to X"
+
+rr has logged in to that host 20 times in the last minute, and spreads further logins out, one every 3 seconds. The command isn't refused. If you run many small commands, join them in one `rr run`.
+
 ### "SSH config contains Match directive" warning
 
 **Symptom:** Warning like "Host 'myserver' not found in SSH config (config has a Match block at line 12 that may hide later entries)"

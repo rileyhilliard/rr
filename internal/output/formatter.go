@@ -25,9 +25,26 @@ type Formatter interface {
 // TestFailure represents a single test failure with location and message.
 type TestFailure struct {
 	TestName string
-	File     string
-	Line     int
-	Message  string
+	// File and Line are where it failed, which can be in a fixture or a helper.
+	File    string
+	Line    int
+	Message string
+	// TestFile is the file the test is in, when that isn't File.
+	TestFile string
+	// TestFileUnknown is set when File may be another file than the test's, and
+	// the output doesn't say which one the test is in.
+	TestFileUnknown bool
+}
+
+// OwnFile returns the file the test is in, or "" when that isn't known.
+func (f *TestFailure) OwnFile() string {
+	switch {
+	case f.TestFileUnknown:
+		return ""
+	case f.TestFile != "":
+		return f.TestFile
+	}
+	return f.File
 }
 
 // TestSummaryProvider is an optional interface for formatters that track test results.

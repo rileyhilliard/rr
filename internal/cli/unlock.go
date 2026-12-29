@@ -1,6 +1,7 @@
 package cli
 
 import (
+	stderrors "errors"
 	"fmt"
 	"os"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/internal/ui"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // UnlockOptions holds options for the unlock command.
@@ -241,6 +243,9 @@ func unlockHost(hostName string, hostCfg config.Host, lockCfg config.LockConfig,
 			break
 		}
 		connErr = err
+		if stderrors.Is(err, sshutil.ErrNoAnswer) {
+			break // the other addresses lead to the same host
+		}
 	}
 
 	if conn == nil {

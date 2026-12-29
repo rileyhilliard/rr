@@ -46,20 +46,18 @@ func ListQueue(conn *host.Connection, cfg config.LockConfig) ([]QueuedRun, error
 	cmd := fmt.Sprintf("q=%q\n"+`[ -e "$q" ] || exit 0
 ls "$q/" >/dev/null || exit 1
 `, queueDir(cfg)) + eachTicket(printTicket, ":")
-	stdout, stderr, exitCode, err := conn.Client.Exec(cmd)
+	answer, err := background(conn).ask(cmd)
 	if err != nil {
-		return nil, errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Couldn't read the queue on %s", conn.Name),
-			"Check your SSH connection.")
+		return nil, commandError(err, fmt.Sprintf("Couldn't read the queue on %s", conn.Name))
 	}
-	if exitCode != 0 {
+	if answer.ExitCode != 0 {
 		return nil, errors.New(errors.ErrLockFailed,
-			fmt.Sprintf("Couldn't read the queue on %s: %s", conn.Name, strings.TrimSpace(string(stderr))),
+			fmt.Sprintf("Couldn't read the queue on %s: %s", conn.Name, strings.TrimSpace(string(answer.Stderr))),
 			fmt.Sprintf("Check that %s on that host is a directory you can read.", queueDir(cfg)))
 	}
 
 	var runs []QueuedRun
-	for _, line := range strings.Split(string(stdout), "\n") {
+	for _, line := range strings.Split(string(answer.Stdout), "\n") {
 		name, content, _ := strings.Cut(line, "\t")
 		if place, ok := parseTicketName(name); ok && !place.ended {
 			runs = append(runs, describeTicket(place, content))

@@ -39,7 +39,8 @@ function initial(hosts: string[]): { state: QueueState; next: number } {
 export function QueueBoard({ hosts }: { hosts: string[] }) {
   const [{ state }, setQueue] = useState(() => initial(hosts));
   const active = hosts.filter((host) => state.holders[host]).length + state.waiting.length;
-  const firstHolder = hosts.map((host) => state.holders[host]).find(Boolean);
+  const firstHost = hosts.find((host) => state.holders[host]);
+  const firstHolder = firstHost && state.holders[firstHost];
 
   const start = () =>
     setQueue(({ state, next }) => ({
@@ -138,11 +139,11 @@ export function QueueBoard({ hosts }: { hosts: string[] }) {
               waited longest. With <code>--pretty</code>:
             </p>
             <pre className="text-waiting mt-1 overflow-x-auto text-[12px] whitespace-pre-wrap">
-              ⣾ {waitMessage(firstHolder)}
+              ⣾ {waitMessage(firstHost, firstHolder)}
             </pre>
             <p className="text-ink-2 mt-2 text-[12px]">And the event an agent reads on stderr:</p>
             <pre className="text-ink-2 mt-1 text-[12px] break-all whitespace-pre-wrap">
-              {waitEvent(firstHolder)}
+              {waitEvent(firstHost, firstHolder)}
             </pre>
           </>
         ) : (

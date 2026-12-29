@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1958,4 +1959,21 @@ func TestWorkflowContext_FirstSignalKeepsLock(t *testing.T) {
 	ctx.Close()
 	_, statErr := os.Stat(lockDir)
 	assert.True(t, os.IsNotExist(statErr), "Close releases the lock")
+}
+
+// A run that waits for a hung host says which one, and how long it goes on.
+func TestHostSlowEvent(t *testing.T) {
+	defer func(old bool) { prettyMode = old }(prettyMode)
+
+	prettyMode = false
+	out := captureStderr(t, func() { hostSlowEvent("connect", "mini") })
+	var event PhaseEvent
+	require.NoError(t, json.Unmarshal([]byte(out), &event))
+	assert.Equal(t, "connect", event.Phase)
+	assert.Equal(t, "waiting", event.Status)
+	assert.Equal(t, "mini", event.Host)
+	assert.Equal(t, map[string]interface{}{"message": "'mini' hasn't answered for 5s. rr gives up on it after 20s."}, event.Details)
+
+	prettyMode = true
+	assert.Contains(t, captureStderr(t, func() { hostSlowEvent("lock", "mini") }), "'mini' hasn't answered for 5s")
 }

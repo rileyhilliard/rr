@@ -42,6 +42,8 @@ type TaskInfo struct {
 	Subtasks    []string `json:"subtasks,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
 	Shards      int      `json:"shards,omitempty"` // runs with no args split this many ways
+	// ShardWithArgs says that runs with args split too.
+	ShardWithArgs bool `json:"shard_with_args,omitempty"`
 }
 
 // TaskOptions holds options for task execution.
@@ -193,8 +195,10 @@ func RunTask(opts TaskOptions) (int, error) {
 	}
 	execCtx, stopTimer := withTaskTimeout(wf.Context(), task)
 	defer stopTimer()
+	stopLoad := wf.sampleLoad(execCtx)
 	result, err := exec.ExecuteTask(execCtx, wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
 	execDuration := time.Since(execStart)
+	stopLoad()
 	streamHandler.Flush()
 
 	// Before any return below: a cancelled run drops err, and a failed one
@@ -210,6 +214,8 @@ func RunTask(opts TaskOptions) (int, error) {
 	if err := wf.reportUnfinishedTask(opts.TaskName, task, result, err); err != nil {
 		return 1, err
 	}
+	wf.durations.Setup = result.SetupDuration
+	wf.durations.Exec = execDuration - result.SetupDuration
 
 	// Pull files if task has pull config, and release the lock early
 	if wf.pullThenRelease(task.Pull, "", result.ExitCode) {
@@ -226,6 +232,11 @@ func RunTask(opts TaskOptions) (int, error) {
 
 	// Record test summary/failures from the run log and note broken pipes.
 	outcome := attachRunOutcome(wf, command, logPath, result.ExitCode)
+	if result.ExitCode != 0 {
+		if rerun := rerunCommand(opts.TaskName, task, command, wf.WorkDir, outcome.Failures); rerun != "" {
+			wf.AddResultDetail("rerun", rerun)
+		}
+	}
 	if streamHandler.BrokenPipe() {
 		wf.AddResultDetail("broken_pipe", true)
 	}
@@ -241,7 +252,7 @@ func RunTask(opts TaskOptions) (int, error) {
 			fmt.Printf("\n%s\n", lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(failureHint))
 		}
 	} else {
-		wf.Reporter.CommandComplete(result.ExitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.commandComplete(result.ExitCode, execDuration)
 	}
 
 	printLogTail(logPath, opts.Tail)
@@ -402,8 +413,16 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		StageHandler: &depStageHandler{quiet: opts.Quiet || !PrettyMode()},
 	})
 
+	stopLoad := wf.sampleLoad(ctx)
 	result, err := executor.Execute(ctx, plan)
 	execDuration := time.Since(execStart)
+	stopLoad()
+	for _, stage := range result.StageResults {
+		for _, command := range stage.TaskResults {
+			wf.durations.Setup += command.SetupDuration
+			wf.durations.Exec += command.Duration - command.SetupDuration
+		}
+	}
 	streamHandler.Flush()
 
 	if wf.Context().Err() != nil {
@@ -439,7 +458,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		// be dead code that reads as coverage. Surfacing zero-test subtasks in
 		// dependency chains needs output capture plumbed through the executor.
 	} else {
-		wf.Reporter.CommandComplete(exitCode, wf.Conn.Name, time.Since(wf.StartTime), execDuration, wf.ResultDetails)
+		wf.commandComplete(exitCode, execDuration)
 	}
 
 	return exitCode, nil
@@ -707,6 +726,8 @@ func outputTasksJSON(cfg *config.Config) error {
 			Description: task.Description,
 			Hosts:       task.Hosts,
 			Shards:      task.Shards,
+
+			ShardWithArgs: task.ShardWithArgs,
 		}
 
 		if config.IsParallelTask(&task) {
@@ -785,7 +806,11 @@ func outputTasksText(cfg *config.Config) error {
 		}
 
 		if config.IsShardedTask(&task) {
-			fmt.Printf("    %s\n", mutedStyle.Render(fmt.Sprintf("shards: %d over the hosts, or one run with args", task.Shards)))
+			shards := fmt.Sprintf("shards: %d over the hosts, or one run with args", task.Shards)
+			if task.ShardWithArgs {
+				shards = fmt.Sprintf("shards: %d over the hosts, also with args", task.Shards)
+			}
+			fmt.Printf("    %s\n", mutedStyle.Render(shards))
 		}
 
 		// Host restrictions if any
@@ -1199,6 +1224,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 // runTaskRepeated runs a task N times in parallel across available hosts.
 // Used for flake detection - run the same task multiple times to surface intermittent failures.
 func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, localFlag bool) (int, error) {
+	start := time.Now()
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
 	if err != nil {
@@ -1266,6 +1292,8 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	// single run, so invalidation, provenance and prune notices show up.
 	syncNotices := &parallelSyncNotices{idleAfter: config.PruneIdleAfter(resolved)}
 	parallelCfg := parallel.Config{
+		LocalReason: target.reason,
+		StartTime:   start,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,
@@ -1287,7 +1315,11 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
-	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
+	reports := make(taskReports, len(tasks))
+	for i := range reports {
+		reports[i] = taskReport{name: taskName, task: task}
+	}
+	reportUnstarted := reports.reportTasks(&parallelCfg, logWriter, resolved.ProjectRoot)
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
@@ -1305,7 +1337,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	}
 	reportUnstarted()
 
-	return renderParallelResult(result, resolved.ProjectRoot, logWriter, taskName+"-repeat", target.reason, true), nil
+	return reports.renderParallelResult(result, logWriter, taskName+"-repeat", target.reason, true), nil
 }
 
 // repeatedCommand is the command each run of 'rr <task> --repeat' executes,

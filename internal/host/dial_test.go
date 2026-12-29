@@ -1,203 +1,143 @@
 package host
 
 import (
+	"context"
 	stderrors "errors"
-	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// fakeDialConn is a lightweight closable client for exercising raceAliases
-// without real SSH connections.
-type fakeDialConn struct {
-	alias string
-
-	mu     sync.Mutex
-	closed bool
-}
-
-func (f *fakeDialConn) Close() error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.closed = true
-	return nil
-}
-
-func (f *fakeDialConn) isClosed() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.closed
-}
-
-// fakeDialer builds a per-alias dial function from scripted behaviors.
-type fakeDialBehavior struct {
-	delay   time.Duration
-	err     error
-	latency time.Duration
-}
-
-// fakeConnTracker records connections handed out by the fake dialer so tests
-// can assert on their closed state without racing the dial goroutines.
-type fakeConnTracker struct {
-	mu    sync.Mutex
-	conns map[string]*fakeDialConn
-}
-
-func (tr *fakeConnTracker) conn(alias string) *fakeDialConn {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	return tr.conns[alias]
-}
-
-func (tr *fakeConnTracker) isClosed(alias string) bool {
-	c := tr.conn(alias)
-	return c != nil && c.isClosed()
-}
-
-func newFakeDialer(behaviors map[string]fakeDialBehavior) (func(alias string) (*fakeDialConn, time.Duration, error), *fakeConnTracker) {
-	tracker := &fakeConnTracker{conns: make(map[string]*fakeDialConn)}
-
-	dial := func(alias string) (*fakeDialConn, time.Duration, error) {
-		b, ok := behaviors[alias]
-		if !ok {
-			return nil, 0, fmt.Errorf("no behavior scripted for alias %q", alias)
-		}
-		if b.delay > 0 {
-			time.Sleep(b.delay)
-		}
-		if b.err != nil {
-			return nil, 0, b.err
-		}
-		conn := &fakeDialConn{alias: alias}
-		tracker.mu.Lock()
-		tracker.conns[alias] = conn
-		tracker.mu.Unlock()
-		return conn, b.latency, nil
-	}
-
-	return dial, tracker
+// dialWinner bounds the whole fallback, including an alias stuck waiting
+// for permission to log in. Close the winner before its server shuts down.
+func dialWinner(t *testing.T, aliases []string, opts DialOptions) *DialResult {
+	t.Helper()
+	var win *DialResult
+	var err error
+	within(t, 5*time.Second, func() { win, err = DialAliases(t.Name(), aliases, opts) })
+	require.NoError(t, err)
+	t.Cleanup(func() { win.Client.Close() })
+	return win
 }
 
 func TestRaceAliases_FirstAliasWinsImmediately(t *testing.T) {
-	dial, _ := newFakeDialer(map[string]fakeDialBehavior{
-		"lan": {latency: 5 * time.Millisecond},
-		"vpn": {delay: 50 * time.Millisecond, latency: 20 * time.Millisecond},
+	withSSHHome(t)
+	lan := startAliasServer(t, nil, nil)
+	vpn := startAliasServer(t, nil, nil)
+	var events []ConnectionEvent
+	win := dialWinner(t, []string{lan.addr, vpn.addr}, DialOptions{
+		OnEvent: func(e ConnectionEvent) { events = append(events, e) },
 	})
 
-	var events []ConnectionEvent
-	handler := func(e ConnectionEvent) { events = append(events, e) }
-
-	win, err := raceAliases(t.Name(), []string{"lan", "vpn"}, 200*time.Millisecond, handler, dial)
-	require.NoError(t, err)
-	require.NotNil(t, win)
-
-	assert.Equal(t, "lan", win.alias)
-	assert.Equal(t, 0, win.index)
-	assert.Equal(t, 5*time.Millisecond, win.latency)
-
-	// Trying events fire per alias, in priority order, before anything else.
-	require.GreaterOrEqual(t, len(events), 3)
-	assert.Equal(t, EventTrying, events[0].Type)
-	assert.Equal(t, "lan", events[0].Alias)
-	assert.Equal(t, EventTrying, events[1].Type)
-	assert.Equal(t, "vpn", events[1].Alias)
-
-	// Winner gets a single EventConnected with its latency and no fallback marker.
-	connected := eventsOfType(events, EventConnected)
-	require.Len(t, connected, 1)
-	assert.Equal(t, "lan", connected[0].Alias)
-	assert.Equal(t, 5*time.Millisecond, connected[0].Latency)
-	assert.Equal(t, "connected via lan", connected[0].Message)
+	assert.Equal(t, lan.addr, win.Alias)
+	assert.Zero(t, win.Index)
+	assert.Positive(t, win.Latency)
+	assert.EqualValues(t, 1, lan.connections.Load())
+	assert.EqualValues(t, 1, lan.logins.Load())
+	assert.Zero(t, vpn.connections.Load(), "a healthy LAN address needs no fallback connection")
+	assert.Zero(t, vpn.logins.Load())
+	assert.Equal(t, []ConnectionEvent{
+		{Type: EventTrying, Alias: lan.addr, Message: "trying alias " + lan.addr},
+		{Type: EventConnected, Alias: lan.addr, Message: "connected via " + lan.addr, Latency: win.Latency},
+	}, events)
 }
 
 func TestRaceAliases_FirstAliasWinsWithinGrace(t *testing.T) {
-	// The later alias connects first; the preferred alias lands inside the
-	// grace window and must win. The loser must be closed.
-	dial, conns := newFakeDialer(map[string]fakeDialBehavior{
-		"lan": {delay: 60 * time.Millisecond, latency: 60 * time.Millisecond},
-		"vpn": {latency: 2 * time.Millisecond},
+	withSSHHome(t)
+	const grace = 100 * time.Millisecond
+	lan := startAliasServer(t, nil, func() error {
+		// An agent approval takes longer than the head start.
+		<-time.After(2 * grace)
+		return nil
+	})
+	vpn := startAliasServer(t, nil, nil)
+
+	win := dialWinner(t, []string{lan.addr, vpn.addr}, DialOptions{Grace: grace})
+	assert.Equal(t, lan.addr, win.Alias)
+	assert.EqualValues(t, 1, lan.logins.Load())
+	assert.Zero(t, vpn.connections.Load())
+	assert.Zero(t, vpn.logins.Load())
+}
+
+func refusedAddress(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, ln.Close())
+	return ln.Addr().String()
+}
+
+func TestRaceAliases_RefusalSkipsGrace(t *testing.T) {
+	withSSHHome(t)
+	vpn := startAliasServer(t, nil, nil)
+	refused := refusedAddress(t)
+	var events []ConnectionEvent
+
+	win := dialWinner(t, []string{refused, vpn.addr}, DialOptions{
+		Grace:   time.Minute,
+		OnEvent: func(e ConnectionEvent) { events = append(events, e) },
 	})
 
-	win, err := raceAliases(t.Name(), []string{"lan", "vpn"}, 500*time.Millisecond, nil, dial)
-	require.NoError(t, err)
-	assert.Equal(t, "lan", win.alias)
-	assert.Equal(t, 0, win.index)
-
-	assert.Eventually(t, func() bool { return conns.isClosed("vpn") }, time.Second, 5*time.Millisecond,
-		"less-preferred connection should be closed once the preferred alias wins")
-	assert.False(t, win.client.isClosed(), "winner must stay open")
+	assert.Equal(t, vpn.addr, win.Alias)
+	assert.EqualValues(t, 1, vpn.logins.Load())
+	require.Len(t, events, 4)
+	assert.Equal(t, EventFailed, events[1].Type)
+	assert.Equal(t, "connection refused", events[1].Message)
+	assert.Equal(t, EventTrying, events[2].Type)
+	assert.Equal(t, vpn.addr, events[2].Alias)
 }
 
 func TestRaceAliases_LaterAliasWinsAfterGraceExpiry(t *testing.T) {
-	// The preferred alias is slow (dead LAN); the fallback connects fast and
-	// should win once the grace window expires, without waiting for the full
-	// preferred-alias timeout.
-	dial, conns := newFakeDialer(map[string]fakeDialBehavior{
-		"lan": {delay: 2 * time.Second, err: stderrors.New("dial lan: i/o timeout")},
-		"vpn": {latency: 3 * time.Millisecond},
-	})
+	for _, route := range []string{"TCP", "ProxyJump"} {
+		t.Run(route, func(t *testing.T) {
+			withSSHHome(t)
+			closed := make(chan struct{})
+			first := listen(t, func(c net.Conn) {
+				_, _ = io.Copy(io.Discard, c)
+				close(closed)
+			})
+			if route == "ProxyJump" {
+				// The system ssh connects to the silent listener. rr sees only
+				// the proxy's pipes, and must close them when the fallback wins.
+				config := "Host proxy\n  HostName 127.0.0.1\n  ProxyJump " + first + "\nHost *\n  StrictHostKeyChecking no\n"
+				require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".ssh", "config"), []byte(config), 0o600))
+				first = "proxy"
+			}
+			vpn := startAliasServer(t, nil, nil)
+			const grace = DefaultPreferenceGrace
+			var events []ConnectionEvent
+			start := time.Now()
+			win := dialWinner(t, []string{first, vpn.addr}, DialOptions{
+				Timeout: time.Minute, Grace: grace,
+				OnEvent: func(e ConnectionEvent) {
+					if e.Type == EventTrying && e.Alias == vpn.addr {
+						assert.GreaterOrEqual(t, time.Since(start), grace)
+					}
+					events = append(events, e)
+				},
+			})
 
-	var events []ConnectionEvent
-	handler := func(e ConnectionEvent) { events = append(events, e) }
-
-	start := time.Now()
-	win, err := raceAliases(t.Name(), []string{"lan", "vpn"}, 50*time.Millisecond, handler, dial)
-	elapsed := time.Since(start)
-
-	require.NoError(t, err)
-	assert.Equal(t, "vpn", win.alias)
-	assert.Equal(t, 1, win.index)
-	assert.Less(t, elapsed, time.Second,
-		"race should settle after the grace window, not after the slow alias times out")
-
-	connected := eventsOfType(events, EventConnected)
-	require.Len(t, connected, 1)
-	assert.Equal(t, "connected via vpn (fallback)", connected[0].Message)
-
-	// The slow alias never produced a connection, so nothing to close.
-	assert.Nil(t, conns.conn("lan"))
-}
-
-func TestRaceAliases_BetterAliasReplacesEarlierSuccess(t *testing.T) {
-	// Middle-priority alias connects first, then a higher-priority one lands
-	// within the grace window. The first success must be closed and replaced.
-	dial, conns := newFakeDialer(map[string]fakeDialBehavior{
-		"a": {delay: 120 * time.Millisecond, latency: 120 * time.Millisecond},
-		"b": {delay: 20 * time.Millisecond, latency: 20 * time.Millisecond},
-		"c": {delay: 60 * time.Millisecond, latency: 60 * time.Millisecond},
-	})
-
-	win, err := raceAliases(t.Name(), []string{"a", "b", "c"}, 500*time.Millisecond, nil, dial)
-	require.NoError(t, err)
-	assert.Equal(t, "a", win.alias)
-
-	assert.Eventually(t, func() bool {
-		return conns.isClosed("b") && conns.isClosed("c")
-	}, time.Second, 5*time.Millisecond, "losing connections should be closed")
-	assert.False(t, conns.isClosed("a"))
-}
-
-func TestRaceAliases_LateLoserIsDrainedAndClosed(t *testing.T) {
-	// The winner returns immediately; a straggler succeeds afterwards and must
-	// be closed by the background drain.
-	dial, conns := newFakeDialer(map[string]fakeDialBehavior{
-		"lan": {latency: time.Millisecond},
-		"vpn": {delay: 80 * time.Millisecond, latency: 80 * time.Millisecond},
-	})
-
-	win, err := raceAliases(t.Name(), []string{"lan", "vpn"}, 500*time.Millisecond, nil, dial)
-	require.NoError(t, err)
-	assert.Equal(t, "lan", win.alias)
-
-	assert.Eventually(t, func() bool { return conns.isClosed("vpn") }, time.Second, 5*time.Millisecond,
-		"straggler connection should be drained and closed")
+			assert.Equal(t, vpn.addr, win.Alias)
+			assert.Equal(t, 1, win.Index)
+			assert.EqualValues(t, 1, vpn.logins.Load())
+			require.Len(t, events, 3)
+			assert.Equal(t, EventTrying, events[1].Type)
+			assert.Equal(t, "connected via "+vpn.addr+" (fallback)", events[2].Message)
+			within(t, 3*time.Second, func() { <-closed })
+		})
+	}
 }
 
 func TestRaceAliases_AllFail_AggregatesEveryAlias(t *testing.T) {
@@ -205,16 +145,14 @@ func TestRaceAliases_AllFail_AggregatesEveryAlias(t *testing.T) {
 	errVpn := stderrors.New("dial vpn: i/o timeout")
 	errBackup := &ProbeError{SSHAlias: "backup", Reason: ProbeFailAuth, Cause: stderrors.New("permission denied")}
 
-	dial, _ := newFakeDialer(map[string]fakeDialBehavior{
-		"lan":    {err: errLan},
-		"vpn":    {delay: 10 * time.Millisecond, err: errVpn},
-		"backup": {delay: 5 * time.Millisecond, err: errBackup},
-	})
+	dial := func(alias string, _ time.Duration, _ func() error) (*sshutil.Client, time.Duration, error) {
+		return nil, 0, map[string]error{"lan": errLan, "vpn": errVpn, "backup": errBackup}[alias]
+	}
 
 	var events []ConnectionEvent
 	handler := func(e ConnectionEvent) { events = append(events, e) }
 
-	win, err := raceAliases("gpu-box", []string{"lan", "vpn", "backup"}, 50*time.Millisecond, handler, dial)
+	win, err := DialAliases("gpu-box", []string{"lan", "vpn", "backup"}, DialOptions{OnEvent: handler, Dial: dial})
 	require.Error(t, err)
 	assert.Nil(t, win)
 
@@ -243,17 +181,14 @@ func TestRaceAliases_AllFail_AggregatesEveryAlias(t *testing.T) {
 
 func TestRaceAliases_EventsFirePerAlias(t *testing.T) {
 	aliases := []string{"a", "b", "c", "d"}
-	dial, _ := newFakeDialer(map[string]fakeDialBehavior{
-		"a": {err: stderrors.New("refused")},
-		"b": {err: stderrors.New("refused")},
-		"c": {err: stderrors.New("refused")},
-		"d": {err: stderrors.New("refused")},
-	})
+	dial := func(string, time.Duration, func() error) (*sshutil.Client, time.Duration, error) {
+		return nil, 0, stderrors.New("refused")
+	}
 
 	var events []ConnectionEvent
 	handler := func(e ConnectionEvent) { events = append(events, e) }
 
-	_, err := raceAliases(t.Name(), aliases, 50*time.Millisecond, handler, dial)
+	_, err := DialAliases(t.Name(), aliases, DialOptions{OnEvent: handler, Dial: dial})
 	require.Error(t, err)
 
 	trying := eventsOfType(events, EventTrying)
@@ -265,33 +200,31 @@ func TestRaceAliases_EventsFirePerAlias(t *testing.T) {
 }
 
 func TestRaceAliases_NoAliases(t *testing.T) {
-	dial, _ := newFakeDialer(nil)
-
-	_, err := raceAliases("empty-host", nil, 0, nil, dial)
+	_, err := DialAliases("empty-host", nil, DialOptions{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "needs at least one SSH connection")
 }
 
 func TestRaceAliases_NilHandlerDoesNotPanic(t *testing.T) {
-	dial, _ := newFakeDialer(map[string]fakeDialBehavior{
-		"lan": {latency: time.Millisecond},
-	})
-
-	win, err := raceAliases(t.Name(), []string{"lan"}, 0, nil, dial)
-	require.NoError(t, err)
-	assert.Equal(t, "lan", win.alias)
+	withSSHHome(t)
+	lan := startAliasServer(t, nil, nil)
+	win := dialWinner(t, []string{lan.addr}, DialOptions{})
+	assert.Equal(t, lan.addr, win.Alias)
 }
 
 func TestDialAliases_UsesInjectedDialFunc(t *testing.T) {
 	var mu sync.Mutex
 	var seenTimeouts []time.Duration
 
-	dial := func(alias string, timeout time.Duration) (*sshutil.Client, time.Duration, error) {
+	dial := func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
 		mu.Lock()
 		seenTimeouts = append(seenTimeouts, timeout)
 		mu.Unlock()
 		if alias == "dead" {
 			return nil, 0, stderrors.New("connection refused")
+		}
+		if err := mayLogIn(); err != nil {
+			return nil, 0, err
 		}
 		return &sshutil.Client{Host: alias}, 7 * time.Millisecond, nil
 	}
@@ -318,7 +251,7 @@ func TestDialAliases_UsesInjectedDialFunc(t *testing.T) {
 }
 
 func TestDialAliases_AllFailStructuredError(t *testing.T) {
-	dial := func(alias string, timeout time.Duration) (*sshutil.Client, time.Duration, error) {
+	dial := func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
 		return nil, 0, categorizeProbeError(alias, stderrors.New("connect: connection refused"))
 	}
 
@@ -359,7 +292,7 @@ func TestDialAliases_AllFailSuggestion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dial := func(alias string, _ time.Duration) (*sshutil.Client, time.Duration, error) {
+			dial := func(alias string, _ time.Duration, _ func() error) (*sshutil.Client, time.Duration, error) {
 				return nil, 0, tt.err(alias)
 			}
 			_, err := DialAliases("box", tt.aliases, DialOptions{Dial: dial, Grace: 10 * time.Millisecond})
@@ -379,4 +312,204 @@ func eventsOfType(events []ConnectionEvent, t ConnectionEventType) []ConnectionE
 		}
 	}
 	return out
+}
+
+// The preferred alias shows its key only after the fallback is already
+// authenticating. Hold that login until both keys have been verified.
+func TestRaceAliases_LateKeyCannotReplaceAnActiveLogin(t *testing.T) {
+	withSSHHome(t)
+	loggingIn := make(chan struct{})
+	verified := make(chan struct{})
+	ended := make(chan error, 1)
+	lan := startAliasServer(t, loggingIn, nil)
+	vpn := startAliasServer(t, nil, func() error {
+		close(loggingIn)
+		select {
+		case <-verified:
+			return nil
+		case <-t.Context().Done():
+			return t.Context().Err()
+		}
+	})
+	dial := func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+		if alias != lan.addr {
+			return uncancelableProbe(alias, timeout, mayLogIn)
+		}
+		client, latency, err := uncancelableProbe(alias, timeout, func() error {
+			close(verified)
+			return mayLogIn()
+		})
+		ended <- err
+		return client, latency, err
+	}
+
+	win := dialWinner(t, []string{lan.addr, vpn.addr}, DialOptions{Grace: 20 * time.Millisecond, Dial: dial})
+	assert.Equal(t, vpn.addr, win.Alias)
+	assert.EqualValues(t, 1, vpn.logins.Load())
+	select {
+	case err := <-ended:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiting alias did not end when the fallback won")
+	}
+	lan.waitForClose(t)
+	assert.Zero(t, lan.logins.Load())
+}
+
+// Use the non-cancelable dial so the waiting callback and any late client
+// have to be released by DialAliases itself.
+func uncancelableProbe(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+	return probeAndConnectWhen(context.Background(), alias, timeout, false, nil, mayLogIn)
+}
+
+func TestRaceAliases_FailedLoginReleasesWaitingAlias(t *testing.T) {
+	withSSHHome(t)
+	secondStarted := make(chan struct{})
+	firstLoggingIn := make(chan struct{})
+	secondVerified := make(chan struct{})
+	lan := startAliasServer(t, secondStarted, func() error {
+		close(firstLoggingIn)
+		select {
+		case <-secondVerified:
+			return stderrors.New("key refused")
+		case <-t.Context().Done():
+			return t.Context().Err()
+		}
+	})
+	vpn := startAliasServer(t, firstLoggingIn, nil)
+	var events []ConnectionEvent
+	win := dialWinner(t, []string{lan.addr, vpn.addr}, DialOptions{
+		Grace: 20 * time.Millisecond,
+		OnEvent: func(e ConnectionEvent) {
+			events = append(events, e)
+			if e.Type == EventTrying && e.Alias == vpn.addr {
+				close(secondStarted)
+			}
+		},
+		Dial: func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+			return uncancelableProbe(alias, timeout, func() error {
+				if alias == vpn.addr {
+					close(secondVerified)
+				}
+				return mayLogIn()
+			})
+		},
+	})
+
+	assert.Equal(t, vpn.addr, win.Alias)
+	assert.EqualValues(t, 1, lan.logins.Load())
+	assert.EqualValues(t, 1, vpn.logins.Load())
+	require.Len(t, events, 4)
+	assert.Equal(t, EventFailed, events[2].Type)
+	assert.Equal(t, "authentication failed", events[2].Message)
+	assert.Equal(t, EventConnected, events[3].Type)
+	lan.waitForClose(t)
+}
+
+func TestRaceAliases_LateLoserIsDrainedAndClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dial DialFunc
+	}{
+		{"cancel a stalled handshake", nil},
+		{"close a late success", uncancelableProbe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSSHHome(t)
+			original := loginTurn
+			loginTurn = 200 * time.Millisecond
+			t.Cleanup(func() { loginTurn = original })
+			release := make(chan struct{})
+			lan := startAliasServer(t, nil, func() error {
+				select {
+				case <-release:
+					return nil
+				case <-t.Context().Done():
+					return t.Context().Err()
+				}
+			})
+			vpn := startAliasServer(t, nil, nil)
+			start := time.Now()
+
+			win := dialWinner(t, []string{lan.addr, vpn.addr}, DialOptions{
+				Grace: time.Minute, Dial: tc.dial,
+			})
+			assert.GreaterOrEqual(t, time.Since(start), loginTurn)
+			assert.Equal(t, vpn.addr, win.Alias)
+			assert.EqualValues(t, 1, lan.logins.Load())
+			assert.EqualValues(t, 1, vpn.logins.Load())
+			close(release)
+			lan.waitForClose(t)
+			assert.Zero(t, vpn.closed.Load(), "the winning connection stays open")
+		})
+	}
+}
+
+func TestRaceAliases_ChangedKeyFallsBack(t *testing.T) {
+	withSSHHome(t)
+	lan := startAliasServer(t, nil, nil)
+	vpn := startAliasServer(t, nil, nil)
+	sshDir := filepath.Join(os.Getenv("HOME"), ".ssh")
+	oldKey, err := ssh.NewSignerFromKey(newKey(t))
+	require.NoError(t, err)
+	old := knownhosts.Line([]string{knownhosts.Normalize(lan.addr)}, oldKey.PublicKey())
+	require.NoError(t, os.WriteFile(filepath.Join(sshDir, "known_hosts"), []byte(old+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host *\n  StrictHostKeyChecking accept-new\n"), 0o600))
+
+	var events []ConnectionEvent
+	win := dialWinner(t, []string{refusedAddress(t), lan.addr, vpn.addr}, DialOptions{
+		Grace:   time.Minute,
+		OnEvent: func(e ConnectionEvent) { events = append(events, e) },
+	})
+	assert.Equal(t, vpn.addr, win.Alias)
+	assert.Equal(t, 2, win.Index)
+	failed := eventsOfType(events, EventFailed)
+	require.Len(t, failed, 2)
+	var mismatch *sshutil.HostKeyMismatchError
+	assert.ErrorAs(t, failed[1].Error, &mismatch)
+	assert.Equal(t, "host key verification failed", failed[1].Message)
+	assert.Zero(t, lan.logins.Load())
+	assert.EqualValues(t, 1, vpn.logins.Load())
+}
+
+func TestRaceAliases_AllFailKeepsRefusalAndAuthentication(t *testing.T) {
+	withSSHHome(t)
+	vpn := startAliasServer(t, nil, func() error { return stderrors.New("key refused") })
+	refused := refusedAddress(t)
+	_, err := DialAliases("mini", []string{refused, vpn.addr}, DialOptions{})
+	require.Error(t, err)
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH))
+	assert.Contains(t, err.Error(), "probe "+refused+" failed: connection refused")
+	assert.Contains(t, err.Error(), "probe "+vpn.addr+" failed: authentication failed")
+	assert.EqualValues(t, 1, vpn.logins.Load())
+}
+
+func TestRaceAliases_EarliestWaitingAliasGetsNextTurn(t *testing.T) {
+	now := time.Now()
+	race := aliasRace{{phase: waiting}, {phase: waiting}, {phase: loggingIn, until: now.Add(loginTurn)}}
+	index, wake := race.next(now)
+	assert.Equal(t, -1, index, "the active login keeps its turn")
+	assert.Equal(t, now.Add(loginTurn), wake)
+	index, _ = race.next(wake)
+	assert.Equal(t, 0, index, "the first waiting alias gets a turn when a login stalls")
+	race[2].phase = failed
+	index, _ = race.next(now)
+	assert.Equal(t, 0, index, "the first waiting alias gets a turn after a failure")
+}
+
+func TestDialAliases_ContextEndsTheDial(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var events []ConnectionEvent
+	_, err := DialAliases("box", []string{"lan", "vpn"}, DialOptions{
+		Context: ctx,
+		OnEvent: func(e ConnectionEvent) { events = append(events, e) },
+		Dial: func(string, time.Duration, func() error) (*sshutil.Client, time.Duration, error) {
+			cancel()
+			return nil, 0, ctx.Err()
+		},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+	require.Len(t, events, 1, "a stopped dial isn't a failure, and the next alias isn't tried")
+	assert.Equal(t, EventTrying, events[0].Type)
 }

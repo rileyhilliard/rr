@@ -121,9 +121,10 @@ func TestBunTest_Outcome(t *testing.T) {
 			command: "npm test --workspaces",
 			log: bunFailingRun + "Ran 1 test across 1 file. [8.00ms]\nBailed out after 1 failure\n" +
 				"bun test v1.4.2 (744846f84)\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [8.00ms]\n",
-			want: Outcome{Failures: []output.TestFailure{{
-				TestName: "pays", File: "test/a.test.ts", Line: 4, Message: "error: expected a card",
-			}}},
+			want: Outcome{
+				Summary:  &TestSummary{Passed: 1, Incomplete: true},
+				Failures: []output.TestFailure{paysFailure},
+			},
 		},
 		{
 			name:    "a run without tests after one that had some",

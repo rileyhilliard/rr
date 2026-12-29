@@ -11,6 +11,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/load"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
@@ -42,11 +43,14 @@ const (
 	LockFailed          RequeueReason = "lock_failed"          // it can't be locked at all
 	LockLost            RequeueReason = "lock_lost"            // another run took its lock over
 	SyncFailed          RequeueReason = "sync_failed"          // the project couldn't be synced to it
+	NotAnswering        RequeueReason = "not_answering"        // it's connected, but commands don't come back
 	MissingRequirements RequeueReason = "missing_requirements" // it can't run this one task
 )
 
 // Config holds configuration for parallel execution.
 type Config struct {
+	LocalReason string        // Why rr chose this machine, even when a configured local host supplies the lock.
+	StartTime   time.Time     // Invocation start, or zero to start at Run.
 	MaxParallel int           // Max concurrent tasks (0 = unlimited)
 	FailFast    bool          // Stop on first failure
 	Timeout     time.Duration // Per-task timeout (0 = no timeout)
@@ -72,8 +76,9 @@ type Config struct {
 
 	// CheckTask, if set, reports whether a connected host can run a task (its
 	// required tools are there). On an error that task stays off that host for
-	// the rest of the run and goes to another; the host still gets others.
-	CheckTask func(conn *host.Connection, task TaskInfo) error
+	// the rest of the run and goes to another; the host still gets others. ctx
+	// ends when the user stops the run.
+	CheckTask func(ctx context.Context, conn *host.Connection, task TaskInfo) error
 
 	// AfterTask, if set, is called on the worker after each task that ran on
 	// a host, while the worker still holds that host's lock. The CLI pulls
@@ -101,9 +106,9 @@ type Config struct {
 	OnRequeue func(taskName, hostName string, reason RequeueReason, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
-	// dead-holder lock was stolen, or the host dropped out of the run because
-	// it didn't get its lock) so the CLI can report them as
-	// events. The output manager shows them in every mode but OutputNone.
+	// dead-holder lock was stolen, or the worker couldn't take or release
+	// the lock) so the CLI can report them as events. The output manager
+	// shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
 	// OnLockWait, if set, is called once per wait when a worker finds its
@@ -111,6 +116,11 @@ type Config struct {
 	// info can't be read), so the CLI can say who the run is waiting on.
 	// Workers call it concurrently.
 	OnLockWait func(hostName string, holder *lock.LockInfo)
+
+	// OnHostSlow, if set, is called when a host has left a lock command
+	// unanswered for host.SlowAnswer, so the CLI can say which one the run is
+	// waiting on. Workers call it concurrently.
+	OnHostSlow func(hostName string)
 
 	// OnYield, if set, is called when a host with subtasks left goes to runs
 	// that were waiting for it. The host carries on with this run after them.
@@ -133,6 +143,7 @@ func DefaultConfig() Config {
 
 // Result holds the aggregate result of parallel execution.
 type Result struct {
+	Timing      Timing
 	TaskResults []TaskResult  // Results for passed and failed tasks
 	Duration    time.Duration // Total wall-clock time
 	HostsUsed   []string      // Hosts that executed tasks
@@ -156,6 +167,7 @@ func (r *Result) Success() bool {
 
 // TaskResult holds the result of a single task execution.
 type TaskResult struct {
+	Load      *load.Summary
 	TaskName  string
 	TaskIndex int    // Position in task list (for duplicate name handling)
 	Command   string // Original command (for formatter detection)

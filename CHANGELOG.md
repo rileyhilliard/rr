@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.0] - 2026-12-29
+
+### Breaking Changes
+
+The upgrade steps are in [docs/MIGRATION.md](docs/MIGRATION.md).
+
+- `rr status` calls a host healthy only when it answers a command, and says whether it's `free`, `busy`, `not_answering` or `unreachable`. `selected` is the first free host, or the first busy one. It used to be the first that accepted a connection. (#359)
+- When no host answers, `rr ps` and `rr monitor --once --json` write one JSON document to stdout, with the hosts and the error. They wrote `success: true` there, or nothing, and the error to stderr. (#359)
+- `rr ps`, `rr status` and `rr monitor --once` fail with `RATE_LIMITED` after 20 looks at a host in a minute, and name what to use instead. A loop around `rr monitor --once` had hung a shared host.
+- `rr monitor` without a terminal is an error that names the JSON forms. It used to try to draw the dashboard.
+- A subtask's log has stdout and stderr in the order they arrived, also after the subtask has ended.
+
+### Added
+
+- `rr monitor --json` follows the hosts and writes a JSON line with CPU, RAM and who holds each host every `--interval`, for as long as `--for` says. It logs in to each host once, where a loop around `rr monitor --once` logs in every time.
+- `details.timing` in every result: seconds spent connecting, waiting for other runs, syncing, in `setup` and in the command. A parallel run has them per host, plus when each subtask started. It's in `summary.json` too. (#360)
+- `details.load` in the result: average and peak CPU, CPU during the last 20 seconds, and peak memory of the host while the command ran. Parallel runs have it per subtask, in `timing.tasks`. (#360)
+- `details.rerun`: the command that runs only the failed test files again, such as `rr test src/cart.test.ts`. It's left out when rr isn't sure that it works. (#365)
+- `shard_with_args: true` on a task with `shards:` splits runs with arguments too. `--dry-run` of a run that args keep whole says how to split it. (#371)
+- `incomplete: true` in `details.summary` when the test counts can be too low. (#367)
+
+### Changed
+
+- The `exec` `failed` event of a subtask has its failed tests with file, line and message, or the end of its output. They used to come only with the result, after the last subtask. (#361)
+- rr logs in to a host once per connection. It used to try all of the host's `ssh:` entries at the same time, so a host with a LAN and a VPN address got two logins for each run. The next entry gets its turn when one fails or shows nothing for half a second.
+- rr limits how often it logs in to a host, over all rr commands on a machine. After 20 logins in a minute, the next ones are 3 seconds apart. A host that didn't answer two logins in a row is left alone for 30 seconds.
+- A group of parallel dependencies runs at most 7 at once on an SSH host. It was 8. The CPU and memory samples need an SSH session too.
+- Messages about a held lock show at most 60 characters of the holder's command. `details.holders` has the whole command. (#365)
+
+### Fixed
+
+- A run hung for good on a host that accepted SSH but didn't answer. rr now gives each of its own commands on a host 20 seconds, names the host after 5, and goes on with the next host or fails with `SSH_TIMEOUT`. (#370)
+- A parallel run that was done never printed its result when a host stopped answering during the cleanup. A second Ctrl+C now ends a parallel run at once, as it does a single one. (#366)
+- A command that ran several test runners, or one of them twice, reported only one run's counts and failures. All of them are added up now. (#367)
+- A name filter that matches nothing is reported as `no_tests` for `go test -run`, `pytest -k` and `-m`, and `jest -t` too, and the result says in words what matched nothing. (#365)
+- A Jest failure had no file or line, and a Jest run with skipped tests had no counts.
+- An empty shard of a filtered run was reported as `no_tests` although another shard ran the tests.
+
 ## [0.31.4] - 2026-12-29
 
 Update rr on every machine that shares your hosts. The lock fixes below only hold between runs that have them.
