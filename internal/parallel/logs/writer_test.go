@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,6 +110,7 @@ func TestLogWriter_WriteSummary(t *testing.T) {
 	result := &parallel.Result{
 		Passed:    2,
 		Failed:    1,
+		Skipped:   2,
 		Duration:  5 * time.Second,
 		HostsUsed: []string{"host1", "host2"},
 		TaskResults: []parallel.TaskResult{
@@ -131,7 +133,11 @@ func TestLogWriter_WriteSummary(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(content), "summary-test")
 	assert.Contains(t, string(content), "passed")
-	assert.Contains(t, string(content), "\"total\": 3") // Note: pretty-printed JSON has space
+	var summary map[string]any
+	require.NoError(t, json.Unmarshal(content, &summary))
+	assert.Equal(t, 5.0, summary["total"])
+	assert.Equal(t, 2.0, summary["skipped"])
+	assert.Len(t, summary["task_results"], 3)
 }
 
 func TestLogWriter_WriteSummary_NilResult(t *testing.T) {
@@ -164,7 +170,9 @@ func TestLogWriter_WriteSummary_EmptyTaskResults(t *testing.T) {
 
 	// Verify summary.json was created
 	summaryPath := filepath.Join(writer.Dir(), "summary.json")
-	assert.FileExists(t, summaryPath)
+	content, err := os.ReadFile(summaryPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), `"skipped"`)
 }
 
 func TestLogWriter_Dir(t *testing.T) {

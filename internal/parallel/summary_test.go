@@ -43,6 +43,7 @@ func TestRenderSummaryTo_AllPassed(t *testing.T) {
 	RenderSummaryTo(&buf, result, nil, DefaultSummaryConfig())
 	output := buf.String()
 
+	assert.NotContains(t, output, "not run")
 	assert.Contains(t, output, "Parallel Execution Summary")
 	assert.Contains(t, output, "3 passed")
 	assert.Contains(t, output, "0 failed")
@@ -78,6 +79,7 @@ func TestRenderSummaryTo_WithFailures(t *testing.T) {
 	result := &Result{
 		Passed:    1,
 		Failed:    2,
+		Skipped:   4,
 		Duration:  5 * time.Second,
 		HostsUsed: []string{"host1"},
 		TaskResults: []TaskResult{
@@ -92,7 +94,8 @@ func TestRenderSummaryTo_WithFailures(t *testing.T) {
 
 	assert.Contains(t, output, "1 passed")
 	assert.Contains(t, output, "2 failed")
-	assert.Contains(t, output, "3 total")
+	assert.Contains(t, output, "4 not run")
+	assert.Contains(t, output, "7 total")
 	// Should show retry section with failed tasks
 	assert.Contains(t, output, "Retry Failed Tasks")
 	assert.Contains(t, output, "rr task2")

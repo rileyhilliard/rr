@@ -785,7 +785,7 @@ Run with: `rr test`
 5. If a host can't be reached, locked or synced, its subtasks go to the others.
 6. Output is captured and shown in a summary at the end. Logs are saved to `<logs.dir>/<task>-<timestamp>/` (default `~/.rr/logs`).
 
-The result's `details.hosts` counts the subtasks each host ran. If one host ran everything, look there first. `passed` and `failed` count subtasks; `details.summary` adds up the tests of the subtasks whose output rr could [parse](#test-output-parsing).
+The result's `details.hosts` counts the subtasks each host ran. If one host ran everything, look there first. `total` counts all subtasks, including those that `fail_fast` kept from starting. rr reports those as `skipped` only when the count is nonzero (`not run` in `--pretty`). `details.summary` adds up the tests of the subtasks whose output rr could [parse](#test-output-parsing).
 
 Times are kept in `~/.rr/history/<project>.json` on your machine, for subtasks that passed in a run without arguments. They only affect the order. You can delete the file at any time.
 
@@ -1323,7 +1323,7 @@ Output is controlled by CLI flags. The old `output:` config section was never re
 | `--no-phases` | Suppress intermediate phase events (connect, sync, exec). The final result event is still emitted. |
 | `--machine`, `-m` | No-op, kept for compatibility (JSON is already the default). |
 
-The result event's `details` can include `summary` (test counts), `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
+The result event's `details` can include `summary` (test counts), `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
 
 ### Test output parsing
 

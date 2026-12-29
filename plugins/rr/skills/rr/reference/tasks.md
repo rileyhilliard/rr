@@ -336,7 +336,7 @@ tasks:
 
 ### Output Modes
 
-These apply to `--pretty` mode. In the default structured mode, a parallel task prints nothing to stdout unless you pass `--stream` (prefixed live output) or `--verbose`, and reports everything in one result event on stderr (`total`, `passed`, `failed`, `log_dir`, and per-subtask `failures`).
+These apply to `--pretty` mode. In the default structured mode, a parallel task prints nothing to stdout unless you pass `--stream` (prefixed live output) or `--verbose`, and reports everything in one result event on stderr (`total`, `passed`, `failed`, `skipped` (when nonzero), `log_dir`, and per-subtask `failures`).
 
 
 - **progress** (default): Live status indicators with spinners
