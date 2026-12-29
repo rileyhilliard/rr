@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -531,6 +532,58 @@ esac
 			for _, task := range tt.empty {
 				assert.Contains(t, event.Details["message"], task)
 			}
+		})
+	}
+}
+
+// rr tasks tells an agent whether arguments keep a sharded task whole.
+func TestTasksList_ShardWithArgs(t *testing.T) {
+	cfg := &config.Config{Tasks: map[string]config.TaskConfig{
+		"split": {Run: "vitest run", Shards: 4, ShardWithArgs: true},
+		"suite": {Run: "vitest run", Shards: 2},
+	}}
+
+	out := captureStdout(t, func() { require.NoError(t, outputTasksJSON(cfg)) })
+	var list struct{ Data TasksOutput }
+	require.NoError(t, json.Unmarshal([]byte(out), &list))
+	require.Len(t, list.Data.Tasks, 2)
+	assert.True(t, list.Data.Tasks[0].ShardWithArgs)
+	assert.False(t, list.Data.Tasks[1].ShardWithArgs)
+
+	out = captureStdout(t, func() { require.NoError(t, outputTasksText(cfg)) })
+	assert.Contains(t, out, "shards: 4 over the hosts, also with args")
+	assert.Contains(t, out, "shards: 2 over the hosts, or one run with args")
+}
+
+// start_s counts from the start of rr, so what rr does before the first host
+// is asked is in it. Here that's a slow git, which names the project.
+func TestTiming_StartsWithTheInvocation(t *testing.T) {
+	const prepared = 0.4
+	for name, run := range map[string]func() (int, error){
+		"parallel task":    func() (int, error) { return RunParallelTask(ParallelTaskOptions{TaskName: "pair"}) },
+		"repeated command": func() (int, error) { return runRepeated("true", 2, "", "", false, "") },
+		"repeated task":    func() (int, error) { return runTaskRepeated("one", nil, 2, "", "", false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			shardedProject(t, "[dev]", `  one:
+    run: "true"
+  pair:
+    parallel: [one]
+`)
+			global := filepath.Join(os.Getenv("HOME"), ".rr", "config.yaml")
+			require.NoError(t, os.WriteFile(global, []byte("version: 1\nhosts:\n  dev:\n    local: true\n    env: {NAME: \"${PROJECT}\"}\n  far:\n    ssh: [far.invalid]\n    dir: ~/rr/${PROJECT}\n"), 0o600))
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), fmt.Appendf(nil, "#!/bin/sh\nsleep %v\nexit 1\n", prepared), 0o700))
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			var code int
+			var err error
+			_, stderr := runCaptured(t, func() { code, err = run() })
+			require.NoError(t, err, stderr)
+			require.Zero(t, code, stderr)
+			timing := resultEvent(t, parseEvents(t, stderr)).Details["timing"].(map[string]any)
+			first := timing["tasks"].([]any)[0].(map[string]any)
+			assert.GreaterOrEqual(t, first["start_s"], prepared)
 		})
 	}
 }

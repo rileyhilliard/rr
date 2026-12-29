@@ -42,6 +42,8 @@ type TaskInfo struct {
 	Subtasks    []string `json:"subtasks,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
 	Shards      int      `json:"shards,omitempty"` // runs with no args split this many ways
+	// ShardWithArgs says that runs with args split too.
+	ShardWithArgs bool `json:"shard_with_args,omitempty"`
 }
 
 // TaskOptions holds options for task execution.
@@ -720,6 +722,8 @@ func outputTasksJSON(cfg *config.Config) error {
 			Description: task.Description,
 			Hosts:       task.Hosts,
 			Shards:      task.Shards,
+
+			ShardWithArgs: task.ShardWithArgs,
 		}
 
 		if config.IsParallelTask(&task) {
@@ -798,7 +802,11 @@ func outputTasksText(cfg *config.Config) error {
 		}
 
 		if config.IsShardedTask(&task) {
-			fmt.Printf("    %s\n", mutedStyle.Render(fmt.Sprintf("shards: %d over the hosts, or one run with args", task.Shards)))
+			shards := fmt.Sprintf("shards: %d over the hosts, or one run with args", task.Shards)
+			if task.ShardWithArgs {
+				shards = fmt.Sprintf("shards: %d over the hosts, also with args", task.Shards)
+			}
+			fmt.Printf("    %s\n", mutedStyle.Render(shards))
 		}
 
 		// Host restrictions if any
