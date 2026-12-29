@@ -189,8 +189,8 @@ func TestPIDReporter_GuardStopsCommand(t *testing.T) {
 	}{
 		{name: "command running", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`},
 		{name: "ignores SIGTERM", command: `trap "" TERM; sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`},
-		{name: "background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo $$ \$!; wait"; :`},
-		{name: "stubborn background process in a group of its own, and a sibling", command: `bash -c "set -m; sh -c \"trap '' TERM; exec sleep 60\" >/dev/null 2>&1 & sleep 0.6; echo $$ \$!; wait" & sleep 0.3; sh -c "sleep 60; :"; :`},
+		{name: "background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo $$ \$!; wait" 2>/dev/null; :`},
+		{name: "stubborn background process in a group of its own, and a sibling", command: `bash -c "set -m; sh -c \"trap '' TERM; exec sleep 60\" >/dev/null 2>&1 & sleep 0.6; echo $$ \$!; wait" 2>/dev/null & sleep 0.3; sh -c "sleep 60; :"; :`},
 		{name: "command finished", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!`, otherRuns: true},
 		{name: "no ps", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`, noPS: true, shellRuns: true, otherRuns: true},
 	}
@@ -205,10 +205,11 @@ func TestPIDReporter_GuardStopsCommand(t *testing.T) {
 				}
 
 				// The login shell leads a group, and its parent stands in for sshd.
+				// Bash can complain about set -m, so its own stderr is dropped.
 				stdout, stderr := &sharedBuffer{}, &sharedBuffer{}
 				reported := make(chan [2]int, 1)
 				reporter := newPIDReporter(stderr, func(shell, guard int) { reported <- [2]int{shell, guard} })
-				sshd := exec.Command("bash", "-c", `set -m; /bin/sh -c "$1" & set +m; wait`, "sshd", reporter.wrap(tt.command))
+				sshd := exec.Command("bash", "-c", `exec 3>&2 2>/dev/null; set -m; /bin/sh -c "$1" 2>&3 3>&- & exec 3>&-; set +m; wait`, "sshd", reporter.wrap(tt.command))
 				sshd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 				sshd.Stdout, sshd.Stderr = stdout, reporter
 				sshd.WaitDelay = time.Millisecond // its children keep the pipes open
@@ -252,6 +253,16 @@ func TestPIDReporter_ConnectionGoneBeforeCommand(t *testing.T) {
 
 	assert.Error(t, shell.Run())
 	assert.NoFileExists(t, started)
+}
+
+// A shell that's gone finished its command, and its pid can be another process's
+// by the time it would be signaled.
+func TestWatchedTargets_SkipsFinishedShell(t *testing.T) {
+	awk := exec.Command("awk", "-v", "running=30 20", "-v", "silent=0", watchedTargets)
+	awk.Stdin = strings.NewReader("1 20 20 00:05\n20 21 20 00:04\n")
+	targets, err := awk.Output()
+	require.NoError(t, err)
+	assert.Equal(t, "-20", strings.TrimSpace(string(targets)))
 }
 
 // A guard that outlived its use would cut short what a command does after

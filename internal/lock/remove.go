@@ -31,7 +31,8 @@ const removalGuardTTL = time.Minute
 //
 // A guard that was left behind stays where it is, and the next run creates one
 // with the next number. Deleting it would be a race: of two runs that found it,
-// the slower one could delete the guard the other just created.
+// the slower one could delete the guard the other just created. Where stat
+// doesn't work, no guard counts as left behind, and one that is needs rr unlock.
 //
 // It returns an ErrSSH error when the command can't run, and an ErrLockFailed
 // error when the host can't remove the lock or another run is at it. The lock
@@ -54,7 +55,7 @@ while :; do
   [ -d "$d" ] || exit %[6]d
   tries=$((tries + 1))
   if [ "$tries" -gt 3 ]; then
-    if [ -e "$guard" ]; then echo "another run is removing it" >&2; else echo "cannot create $guard" >&2; fi
+    if [ -e "$guard" ]; then echo "another run is removing it (if none is, use rr unlock)" >&2; else echo "cannot create $guard" >&2; fi
     exit %[7]d
   fi
   sleep 1

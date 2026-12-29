@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/rileyhilliard/rr/internal/logger"
 	"golang.org/x/crypto/ssh"
@@ -55,8 +54,7 @@ stop "$running" $(( $(date +%s) - since ))`
 // last heard of $2 seconds ago. When ps or awk doesn't work (some builds of
 // busybox have no etime), it's left with each shell and the group it leads, if
 // the SSH server made it a leader: OpenSSH does, Dropbear doesn't.
-const stopFunction = `
-pick=$1;
+const stopFunction = guardMark + `$1;
 stop() {
 	targets=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$1" -v silent="$2" "$pick") ||
 		targets=$(for shell in $1; do kill -0 "$shell" && echo "-$shell $shell"; done);
@@ -87,8 +85,9 @@ END {
 		pid = queue[i];
 		if (i <= shells) {
 			if (age[pid] + 60 < silent) continue;
+			if ((pid in group) == 0) continue;
 			if (group[pid] == pid) own[pid] = 1;
-			else if (pid in group) shared[group[pid]] = 1;
+			else shared[group[pid]] = 1;
 		}
 		if (group[pid] in shared) targets = targets " " pid;
 		else if (group[pid] > 1 && (group[pid] in own) == 0) targets = targets " -" group[pid];
@@ -129,6 +128,10 @@ sshd=$(parent);
 
 // guardChecks is how often a guard looks, once a second, before it ends.
 const guardChecks = 60
+
+// guardMark is what a guard's script starts with, for leave to know it by. A ps
+// that cuts long arguments short still shows it.
+const guardMark = "pick="
 
 func oneLine(script string) string {
 	return strings.Join(strings.Fields(script), " ")
@@ -342,7 +345,6 @@ type watchedCommand struct {
 	mu      sync.Mutex
 	shell   int
 	guard   int
-	since   time.Time
 	watcher *watcher // nil until the command's shell has said its pid
 	over    bool
 }
@@ -355,21 +357,23 @@ func (w *watchedCommand) started(shell, guard int) {
 	if w.over || shell <= 1 {
 		return
 	}
-	w.shell, w.guard, w.since = shell, guard, time.Now()
+	w.shell, w.guard = shell, guard
 	w.watcher = w.client.watchShell(shell, guard)
 }
 
 // leave ends the watching of a command that was canceled and is still cleaning
 // up, so that it can finish after rr has exited. The watcher may never have been
-// up to end the command's guard, so this does. After the time a guard can last,
-// its pid may be another process's.
+// up to end the command's guard, so this does. By now the pid can be another
+// process's, so it's only killed while it runs the guard's script.
 func (w *watchedCommand) leave() {
 	w.end()
 	w.mu.Lock()
-	guard, since := w.guard, w.since
+	guard := w.guard
 	w.mu.Unlock()
-	if guard > 1 && time.Since(since) < 2*guardChecks*time.Second {
-		w.client.execWithin(interruptGrace, fmt.Sprintf("kill -KILL %d 2>/dev/null", guard))
+	if guard > 1 {
+		w.client.execWithin(interruptGrace, fmt.Sprintf(
+			`sh -c 'ps -A -o pid= -o args= | while read -r pid args; do case "$pid $args" in "%[1]d "*%[2]s*) kill -KILL %[1]d;; esac; done' 2>/dev/null`,
+			guard, guardMark))
 	}
 }
 
