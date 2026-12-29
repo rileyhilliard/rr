@@ -91,15 +91,6 @@ func (a *asker) watchSlow() func() {
 	}
 }
 
-// acquireError gives an interrupted command the same message as an
-// interrupted wait between attempts.
-func (a *asker) acquireError(err error) error {
-	if errors.IsCode(err, errors.ErrInterrupted) && a.ctx.Err() != nil {
-		return InterruptedError(a.conn.Name, a.ctx.Err())
-	}
-	return err
-}
-
 // commandError keeps the host's name and advice when it didn't answer.
 func commandError(cause error, message string) error {
 	if stderrors.Is(cause, sshutil.ErrNoAnswer) {
