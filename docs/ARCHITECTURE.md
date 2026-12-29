@@ -1132,6 +1132,14 @@ flowchart TB
 
 **Hosts that don't answer** (`internal/host/answer.go`): a host can accept SSH and then answer nothing. `Connection.Ask` and `host.Within` give each of rr's own commands `AnswerLimit` (20s) and close the connection of a host that takes longer, so later commands on it fail at once with the same error. That error wraps `sshutil.ErrNoAnswer`, and callers treat the host like one they can't reach. The user's command has no limit. The heartbeat runs beside it, so a heartbeat that times out never closes the connection.
 
+**Login limits** (`internal/logins`): a loop around rr commands once hung a shared host, because every login runs the host's banner and login scripts. So each dial asks `logins.Default` first, by `ssh` entry. There are three rules, and no setting that turns them off:
+
+- 20 logins within a minute are free, and further ones wait, one every 3 seconds.
+- A login after which no command came back within 5 seconds is unanswered. After two in a row nobody logs in for 30 seconds, and then one rr may try. An answer clears it.
+- `rr ps`, `rr status` and `rr monitor --once` are refused with `RATE_LIMITED` after 20 looks at a host within a minute (`internal/cli/looks.go`). They only read, so an error that names a better command costs nothing. Commands that do work wait instead, since another agent may have used up the logins.
+
+The state is one empty file per login in `~/.rr/logins` (or a private directory under the temp directory), with the record in its name, so a killed rr still counts. If neither can be written, rr warns once and goes on without limits.
+
 **Selection logic:**
 1. Reuse the cached connection if it is for the requested host and answers a `keepalive@openssh.com` request
 2. Resolve the host: `--host`, else the project's `hosts:` list (or `host:`), else all global hosts in alphabetical order

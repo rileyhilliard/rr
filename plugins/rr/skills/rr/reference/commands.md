@@ -185,7 +185,7 @@ rr monitor --once                           # One look, as a table
 rr monitor                                  # Dashboard, needs a terminal
 ```
 
-To follow hosts over time, use `--json` and not a loop around `--once`: it logs in to each host once for the whole watch. You don't need it to find out how a run went, since the result has `timing` and `load`.
+To follow hosts over time, use `--json` and not a loop around `--once`: it logs in to each host once for the whole watch, and a loop is refused with `RATE_LIMITED` after 20 looks in a minute. You don't need it to find out how a run went, since the result has `timing` and `load`.
 
 A watch writes one line to stdout per interval (default `5s`, at least `2s`) and stops after `--for` (default `30m`):
 

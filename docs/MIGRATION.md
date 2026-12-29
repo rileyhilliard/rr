@@ -43,6 +43,8 @@ rr is pre-1.0, so breaking changes ship in minor releases. [CHANGELOG.md](../CHA
 
 **`selected` in `rr status` is a host you can use.** It's the first free host, or the first busy one. A host that accepts SSH but doesn't answer a command is no longer `healthy`, and each host has a `status`.
 
+**Loops around `rr ps`, `rr status` and `rr monitor --once` are refused.** After 20 looks at a host within a minute they fail with `RATE_LIMITED`. Use `rr monitor --json`, which follows the hosts over one login, or poll less often than every 3 seconds.
+
 **`rr monitor --json` doesn't need `--once`.** Without it, the command keeps writing readings for 30 minutes, or for as long as `--for` says. `--once` can't be combined with `--interval`.
 
 **A subtask's log has stdout and stderr in the order they arrived.** Scripts that expected all of stdout first need a change.

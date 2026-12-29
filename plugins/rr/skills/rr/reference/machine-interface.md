@@ -103,6 +103,20 @@ These are informational: the run carries on, and a subtask fails only when no ho
 
 A single run with several hosts passes over a host whose lock it can't take in the same way: a `connect` `warn` with the `host`, `details.message` and `details.error`, and no `details.reason`. A `connect` `warn` with only `details.message` says rr removed a lock whose holder is gone.
 
+### Login limits
+
+rr limits how often it logs in to a host from this machine, over all rr processes, so that a loop can't overload it:
+
+- After 20 logins to a host within a minute, the next ones wait their turn, one every 3 seconds. The command then runs as usual. rr says so once per host, with a `connect` `waiting` event:
+
+  ```json
+  {"type":"phase","phase":"connect","status":"waiting","host":"mini-lan","details":{"message":"Waiting 3s before logging in to mini-lan: rr has logged in 20 times in the last minute. To run several commands on a host, join them in one 'rr run', which logs in once."}}
+  ```
+
+  `host` is the `ssh` entry here, not the host's name.
+- When no command came back after two logins in a row, rr leaves the host alone for 30 seconds. Commands that need it fail at once with `SSH_TIMEOUT`, and the message says when rr tries again. Runs with other hosts go to those.
+- `rr ps`, `rr status` and `rr monitor --once` are refused with `RATE_LIMITED` after 20 looks at a host within a minute.
+
 ### Config warnings
 
 Config problems that don't stop a run are reported once per invocation as a `config` phase event, before any other event:
@@ -197,6 +211,7 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
 | `CONFIG_INVALID` | Config or flag error (bad value, reserved task name, extra flags on a parallel task without `forward_args`) | Fix config, or follow `suggestion` |
 | `HOST_NOT_FOUND` | A host name (`--host`, `rr unlock`, `rr provision`, `rr host remove`, `rr monitor`, or the project's `hosts:`) doesn't match a configured host | Check `rr host list` |
 | `SSH_TIMEOUT` | The connection timed out, or the host accepted it and then stopped answering (the message says which) | Connection: check network/VPN. Stopped answering: the host is overloaded or hangs. Use another host, and don't log in to it over and over |
+| `RATE_LIMITED` | `rr ps`, `rr status` and `rr monitor --once` on this machine have looked at a host 20 times within a minute, all agents together. Nothing was contacted. `details.retry_after_seconds` says when the next look is allowed | Don't loop. Follow hosts with `rr monitor --json --interval 5s --for 10m`, read `timing` and `load` in a run's result, or start the run and let it wait for a host |
 | `SSH_AUTH_FAILED` | The host or its jump host rejected the key, or authentication didn't finish (an unanswered agent prompt) | Follow `suggestion`. If the host rejected the key: `rr setup <host>` |
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
 | `SSH_CONNECTION_FAILED` | Any other SSH connection error, or addresses that failed for different reasons (`cause` has each one) | Check host reachability |
@@ -217,6 +232,8 @@ When the command runs, rr's exit code is the command's exit code (a parallel tas
 `rr doctor` and `rr provision` are the exceptions: their envelope says `success: true` when the command itself ran, and the exit code has the verdict. `rr provision` exits 1 when a host can't be checked or an install fails (see each `error`). `rr doctor` exits 1 when any check fails and 0 when there are only warnings. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
 
 When no host answers, `rr ps` and `rr monitor --once --json` write one envelope to stdout, with `success: false`, the per-host `data` and the `error` (`SSH_TIMEOUT` when every host timed out, otherwise `SSH_CONNECTION_FAILED`), and exit 1.
+
+`RATE_LIMITED` is written twice, as an envelope on stdout and as one line on stderr, so that you see it behind a pipe such as `| jq '.data.hosts[]'` too.
 
 `rr prune` and `rr unlock` can print two: per-host data on stdout with `success: true`, then an error envelope on stderr, with exit 1. `rr prune` does it when a host was busy (`LOCK_HELD`) or failed (`RSYNC_FAILED`), and `rr unlock` when a lock couldn't be released.
 
