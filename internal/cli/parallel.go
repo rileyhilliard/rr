@@ -321,6 +321,10 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 
 	outcomes := parseTaskOutcomes(result, projectRoot)
 	noTests := tasksWithoutTests(result, outcomes)
+	exitCode := 0
+	if !result.Success() {
+		exitCode = 1
+	}
 
 	if PrettyMode() {
 		parallel.RenderSummary(result, outcomes, logDir, repeated)
@@ -331,15 +335,14 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 			})
 		}
 	} else {
-		exitCode := 0
-		if result.Failed > 0 {
-			exitCode = 1
-		}
 		details := map[string]interface{}{
-			"total":  result.Passed + result.Failed,
+			"total":  result.Passed + result.Failed + result.Skipped,
 			"passed": result.Passed,
 			"failed": result.Failed,
 			"hosts":  subtasksPerHost(result),
+		}
+		if result.Skipped > 0 {
+			details["skipped"] = result.Skipped
 		}
 		if summary, ok := formatters.TotalSummary(outcomes); ok {
 			details["summary"] = summary
@@ -362,16 +365,13 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 		}
 		WritePhaseEvent(PhaseEvent{
 			Type:     "result",
-			Status:   map[bool]string{true: "success", false: "failed"}[result.Failed == 0],
+			Status:   map[bool]string{true: "success", false: "failed"}[result.Success()],
 			ExitCode: &exitCode,
 			Details:  details,
 		})
 	}
 
-	if result.Failed > 0 {
-		return 1
-	}
-	return 0
+	return exitCode
 }
 
 // subtasksPerHost counts the subtasks that ran on each host, so a caller can

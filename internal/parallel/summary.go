@@ -120,19 +120,24 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 	fmt.Fprintln(w)
 
 	// Aggregate stats
-	total := len(result.TaskResults)
+	total := result.Passed + result.Failed + result.Skipped
+	var skipped string
+	if result.Skipped > 0 {
+		skipped = fmt.Sprintf("  %d not run", result.Skipped)
+	}
 	passedStyle := successStyle
 	failedStyle := mutedStyle
 	if result.Failed > 0 {
 		failedStyle = errorStyle
 	}
 
-	fmt.Fprintf(w, "  %s %s %d passed  %s %d failed  %s %d total  %s\n",
+	fmt.Fprintf(w, "  %s %s %d passed  %s %d failed%s  %s %d total  %s\n",
 		mutedStyle.Render("Subtasks:"),
 		passedStyle.Render(ui.SymbolSuccess),
 		result.Passed,
 		failedStyle.Render(ui.SymbolFail),
 		result.Failed,
+		skipped,
 		mutedStyle.Render(ui.SymbolComplete),
 		total,
 		mutedStyle.Render(fmt.Sprintf("(%s)", formatDuration(result.Duration))),

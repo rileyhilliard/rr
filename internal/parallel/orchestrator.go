@@ -73,10 +73,9 @@ func NewOrchestrator(tasks []TaskInfo, hosts map[string]config.Host, hostOrder [
 	}
 }
 
-// Run executes all tasks across the hosts and returns once each has a result.
-// The exception is fail-fast, which leaves out the tasks it kept from
-// starting, unless one was reported as moving to another host. With no hosts,
-// tasks run on this machine one after another.
+// Run distributes tasks across hosts. With no hosts, tasks run on this
+// machine one after another. Fail-fast counts unstarted tasks as skipped,
+// except those reported as moving to another host, which get a result.
 //
 // One worker per host takes tasks from a shared schedule, so faster hosts do
 // more of them. A host that can't be reached, locked or synced drops out and
@@ -239,6 +238,7 @@ func (o *Orchestrator) buildResult(duration time.Duration) *Result {
 
 	result := &Result{
 		TaskResults: o.results,
+		Skipped:     len(o.tasks) - len(o.results),
 		Duration:    duration,
 		HostsUsed:   []string{},
 		HostReached: o.hostReached,

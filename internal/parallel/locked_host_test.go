@@ -386,8 +386,23 @@ func TestLockedHost_FailFastEndsTheWait(t *testing.T) {
 	result := f.run(context.Background(), Config{FailFast: true}, []string{"a", "b"},
 		TaskInfo{Name: "one", Command: "sleep 0.3; exit 3"}, TaskInfo{Name: "two", Command: "true"}, TaskInfo{Name: "three", Command: "true"})
 
-	assert.Equal(t, []string{"one@b!"}, ranOn(result), "subtasks that never started aren't reported")
+	assert.Equal(t, []string{"one@b!"}, ranOn(result))
+	assert.Equal(t, 2, result.Skipped)
 	assert.Equal(t, 3, result.TaskResults[0].ExitCode)
+}
+
+func TestLockedHost_FailFastCountsOnlyPendingTasks(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a", "b")
+	started := filepath.Join(t.TempDir(), "started")
+	result := f.run(context.Background(), Config{FailFast: true}, []string{"a", "b"},
+		TaskInfo{Name: "fail", AllowedHosts: []string{"a"}, Command: "until [ -e '" + started + "' ]; do sleep 0.1; done; exit 3"},
+		TaskInfo{Name: "busy", AllowedHosts: []string{"b"}, Command: "touch '" + started + "'; sleep 30"},
+		TaskInfo{Name: "pending", Command: "true"})
+
+	assert.Equal(t, 3, resultFor(t, result, "fail").ExitCode)
+	assert.True(t, resultFor(t, result, "busy").Ran)
+	assert.Equal(t, 2, result.Failed)
+	assert.Equal(t, 1, result.Skipped)
 }
 
 func TestLockedHost_CancelReportsUnstartedSubtasks(t *testing.T) {
@@ -430,6 +445,7 @@ func TestLockedHost_CancelReportsUnstartedSubtasks(t *testing.T) {
 		f.when(func() bool { _, err := os.Stat(started); return err == nil }, cancel)
 		result := f.run(ctx, Config{FailFast: true}, []string{"a"},
 			TaskInfo{Name: "one", Command: "touch '" + started + "'; sleep 30"}, TaskInfo{Name: "two", Command: "true"})
+		assert.Zero(t, result.Skipped)
 		assert.Equal(t, []string{"one@a!", "two@none!"}, ranOn(result))
 		assert.True(t, errors.IsCode(resultFor(t, result, "two").Error, errors.ErrInterrupted))
 	})

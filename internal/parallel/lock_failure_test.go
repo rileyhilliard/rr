@@ -263,9 +263,11 @@ func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
 			if tt.requeued {
 				assert.Equal(t, []string{other}, requeued)
 				assertInterrupted(t, result, 2, other)
+				assert.Zero(t, result.Skipped)
 				return
 			}
 			assert.Empty(t, requeued)
+			assert.Equal(t, 1, result.Skipped)
 			require.Len(t, result.TaskResults, 1)
 			assert.Equal(t, failed, result.TaskResults[0].TaskName)
 		})

@@ -439,14 +439,30 @@ func TestExtractTaskFailures_OutputTailCapped(t *testing.T) {
 	assert.NotContains(t, tail, "line 0:")
 }
 
+func TestRenderParallelResult_SkippedCannotSucceed(t *testing.T) {
+	oldPretty := prettyMode
+	defer func() { prettyMode = oldPretty }()
+	prettyMode = false
+	output := captureStderr(t, func() {
+		assert.Equal(t, 1, renderParallelResult(&parallel.Result{Skipped: 1}, "", nil, "test", "", false))
+	})
+	var event PhaseEvent
+	require.NoError(t, json.Unmarshal([]byte(output), &event))
+	assert.Equal(t, "failed", event.Status)
+	require.NotNil(t, event.ExitCode)
+	assert.Equal(t, 1, *event.ExitCode)
+	assert.NotContains(t, event.Details, "failures")
+}
+
 func TestRenderParallelResult_MachineMode_IncludesFailures(t *testing.T) {
 	oldPretty := prettyMode
 	defer func() { prettyMode = oldPretty }()
 	prettyMode = false
 
 	result := &parallel.Result{
-		Passed: 1,
-		Failed: 1,
+		Passed:  1,
+		Failed:  1,
+		Skipped: 2,
 		TaskResults: []parallel.TaskResult{
 			{TaskName: "test-pass", ExitCode: 0, Command: "pytest"},
 			{
@@ -470,6 +486,8 @@ func TestRenderParallelResult_MachineMode_IncludesFailures(t *testing.T) {
 	assert.Equal(t, "result", event.Type)
 	assert.Equal(t, "failed", event.Status)
 
+	assert.Equal(t, 4.0, event.Details["total"])
+	assert.Equal(t, 2.0, event.Details["skipped"])
 	failuresRaw, ok := event.Details["failures"]
 	require.True(t, ok, "failed result must include 'failures' key in details")
 
@@ -508,6 +526,8 @@ func TestRenderParallelResult_MachineMode_SuccessHasNoFailures(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "success", event.Status)
+	assert.NotContains(t, event.Details, "skipped")
+	assert.Equal(t, 2.0, event.Details["total"])
 	_, hasFailures := event.Details["failures"]
 	assert.False(t, hasFailures, "successful result should not include failures key")
 }
