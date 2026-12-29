@@ -69,7 +69,7 @@ exit 0`
 func listRemoteDirs(conn *host.Connection, parent string) ([]syncedDir, []trashEntry, error) {
 	listing, err := runScript(conn, listScript, parent)
 	if err != nil {
-		return nil, nil, errors.WrapWithCode(err, errors.ErrSync,
+		return nil, nil, scriptError(err,
 			fmt.Sprintf("Couldn't list the synced directories in %s", parent),
 			"Check the SSH connection and that the directory is readable.")
 	}

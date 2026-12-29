@@ -140,20 +140,25 @@ func TestTakeover_CommandSucceedsAnyway(t *testing.T) {
 }
 
 // Losing the host while files are on their way breaks the transfer. The error
-// says what happened, not what rsync made of it.
+// says what happened, not what rsync made of it. It's an error as well when all
+// the files got there: the other run may have changed them since.
 func TestTakeover_DuringSync(t *testing.T) {
-	for _, command := range []string{"plain", "sync"} {
-		t.Run(command, func(t *testing.T) {
-			h := startPullTestHost(t, `echo $$ > "$PID_FILE"; while [ ! -e "$SIGNAL_FILE" ]; do sleep 0.05; done; echo "connection unexpectedly closed" >&2; exit 12`)
+	for name, tt := range map[string]struct{ command, rsyncEnds, message string }{
+		"run":                  {"plain", `echo "connection unexpectedly closed" >&2; exit 12`, "Another run took over box while this one was using it"},
+		"sync":                 {"sync", `echo "connection unexpectedly closed" >&2; exit 12`, "Another run took over box while this one was using it"},
+		"sync, files complete": {"sync", "exit 0", "This run doesn't hold the lock on box any more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startPullTestHost(t, `echo $$ > "$PID_FILE"; while [ ! -e "$SIGNAL_FILE" ]; do sleep 0.05; done; `+tt.rsyncEnds)
 			project, err := os.Getwd()
 			require.NoError(t, err)
-			p := startRR(t, project, command)
+			p := startRR(t, project, tt.command)
 			require.Eventually(t, func() bool { return writtenPid(h.pidFile) > 0 }, 20*time.Second, 10*time.Millisecond, "rsync runs")
 			require.NoError(t, os.RemoveAll(h.lockDir))
 			require.NoError(t, os.WriteFile(h.signalFile, nil, 0o644))
 
 			require.Error(t, p.wait(t, 20*time.Second))
-			assert.Regexp(t, `"code": "LOCK_HELD",\s+"message": "Another run took over box while this one was using it"`, p.stderr.String())
+			assert.Regexp(t, `"code": "LOCK_HELD",\s+"message": "`+tt.message+`"`, p.stderr.String())
 		})
 	}
 }

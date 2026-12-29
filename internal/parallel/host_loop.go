@@ -252,11 +252,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 			w.leaveWithTask(ctx, task, LockLost, result.Error)
 			return false
 		}
-		// After an error the connection may be dead without having closed, and
-		// asking the host about the lock would hold the result up for minutes.
-		if result.Error == nil || w.conn.Alive() {
-			result.LockLost = w.hostLock.Lost()
-		}
+		result.LockLost = w.hostLock.Lost()
 		if result.LockLost && result.ExitCode != 0 && result.Error == nil {
 			result.Error = lock.LostError(w.hostName)
 		}
@@ -264,6 +260,9 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	w.orchestrator.record(result) // before finish, so fail-fast stops the run before another task gets the slot
 	w.orchestrator.schedule.finish(task)
 	w.orchestrator.afterTask(task.TaskInfo, result) // after finish, so a slow pull holds no slot
+	if len(task.Pull) > 0 && result.Ran && !result.LockLost && w.hostLock.Lost() {
+		w.orchestrator.markLockLost(task.Index) // the files may be another run's
+	}
 	return true
 }
 

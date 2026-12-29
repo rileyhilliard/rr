@@ -314,7 +314,9 @@ func TestLostConnection_JobRunsUntilItIsStopped(t *testing.T) {
 
 	require.Eventually(t, func() bool { return len(dir.files(t, "stopped")) == 1 }, 10*time.Second, 5*time.Millisecond)
 	check := CheckJobs(fmt.Sprintf("%q", dir.Path))
+	deadline := time.Now().Add(20 * time.Second)
 	for running(stubborn) {
+		require.True(t, time.Now().Before(deadline), "pid %d was told to stop and never killed", stubborn)
 		if runJobsCommand(t, []string{"/bin/sh"}, check) != JobsRunning {
 			assert.False(t, running(stubborn), "said to be over while pid %d runs", stubborn)
 			break

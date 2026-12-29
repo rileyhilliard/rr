@@ -800,14 +800,15 @@ func (l *Lock) Release() error {
 // Lost reports whether this run lost the lock while it was using the host:
 // another run took it over because this one was silent for too long, or someone
 // removed it. A command that ran then was stopped by the other run, or shared
-// the host with it. Until the lock is released it asks the host.
+// the host with it. Until the lock is released it asks the host, unless the
+// connection is dead: that has no answer, and waiting for one takes minutes.
 func (l *Lock) Lost() bool {
 	if l == nil || l.conn == nil || l.conn.Client == nil {
 		return false
 	}
 	l.infoMu.Lock()
 	defer l.infoMu.Unlock()
-	if !l.lost && !l.released {
+	if !l.lost && !l.released && l.conn.Alive() {
 		if _, held, err := l.stillOurs(); err == nil && !held {
 			l.setLost(nil)
 		}

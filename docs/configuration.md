@@ -641,7 +641,7 @@ A laptop that sleeps for longer than `stale` stops sending heartbeats, so anothe
 
 - It emits a `lock` `warn` event, and the result has `lock_lost: true`. A parallel run lists the subtasks this happened to in `lock_lost_tasks`, including ones that passed.
 - If the command failed, `details.error` is `LOCK_HELD`, because the other run most likely stopped it. Run it again.
-- In a parallel run, the host takes no more subtasks. A subtask that was running there fails with `LOCK_HELD`, and the others move to the remaining hosts.
+- In a parallel run, the host takes no more subtasks, and the ones it hasn't started move to the remaining hosts. The subtask that was running there keeps its result: it can still pass, and if it fails, its error is `LOCK_HELD`.
 
 `rr unlock` on a host that's in use has the same effect, except that it doesn't stop the command that's running there.
 

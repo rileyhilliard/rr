@@ -238,17 +238,17 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 // writeSourceMarker records this sync's provenance on the remote. autoPrune is
 // the project's sync.prune_worktrees setting, and shared is what
 // checkSourceMarker found.
-// Best-effort: failures never fail the sync.
-func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared bool) {
+// Best-effort: the only error is ErrLock, when this run lost the host.
+func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared bool) error {
 	if conn == nil || conn.Client == nil {
-		return
+		return nil
 	}
 
 	marker := buildSourceMarker(localDir, localMachine(localDir))
 	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
 	marker.AutoPrune = &autoPrune
 	marker.Shared = shared
-	storeMarker(conn, marker)
+	return storeMarker(conn, marker)
 }
 
 // markUsedInterval is how old a marker's last use has to be before MarkUsed
@@ -272,19 +272,24 @@ func MarkUsed(conn *host.Connection) {
 		return
 	}
 	marker.UsedAt = time.Now()
-	storeMarker(conn, marker)
+	_ = storeMarker(conn, marker) // the command that comes next says so if the host is lost
 }
 
-// storeMarker writes marker to the host's project directory.
-func storeMarker(conn *host.Connection, marker SourceMarker) {
+// storeMarker writes marker to the host's project directory. The only error it
+// returns is ErrLock, when this run lost the host.
+func storeMarker(conn *host.Connection, marker SourceMarker) error {
 	data, err := json.Marshal(marker)
 	if err != nil {
-		return
+		return nil //nolint:nilerr // best-effort, see writeSourceMarker
 	}
 
 	writeCmd := fmt.Sprintf("cat > %s << 'RRSOURCE'\n%s\nRRSOURCE",
 		util.ShellQuotePreserveTilde(markerRemotePath(conn)), string(data))
-	_, _, _, _ = execRecorded(conn, "sh -c "+util.ShellQuote(writeCmd))
+	_, _, _, err = execRecorded(conn, "sh -c "+util.ShellQuote(writeCmd))
+	if errors.IsCode(err, errors.ErrLock) {
+		return err
+	}
+	return nil
 }
 
 // buildSourceMarker gathers local provenance (path, machine, git state).

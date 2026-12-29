@@ -108,8 +108,9 @@ func TestTakeover_RefusedSyncChangesNothing(t *testing.T) {
 	CreateRemoteFile(t, owner, installed, "yes")
 	later := time.Now().Add(time.Hour)
 	require.NoError(t, os.Chtimes(filepath.Join(localDir, "bun.lock"), later, later))
-	marker, err := sync.MarkerStamp(other)
+	marker, err := sync.MarkerStamp(owner)
 	require.NoError(t, err)
+	require.NotEmpty(t, marker)
 
 	takeOver(t, other, cfg)
 	err = sync.Sync(owner, localDir, syncCfg, nil)
@@ -117,7 +118,7 @@ func TestTakeover_RefusedSyncChangesNothing(t *testing.T) {
 	assert.True(t, RemoteFileExists(t, other, installed))
 	err = sync.Sync(owner, localDir, config.SyncConfig{Preserve: syncCfg.Preserve}, nil)
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
-	after, err := sync.MarkerStamp(other)
+	after, err := sync.MarkerStamp(owner)
 	require.NoError(t, err)
 	assert.Equal(t, marker, after)
 }

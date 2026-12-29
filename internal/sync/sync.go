@@ -195,7 +195,9 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	// directory (see Prune), so it has to be fresh before rsync starts. That
 	// project may not share our lock.
 	if !opts.DryRun {
-		writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared)
+		if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared); err != nil {
+			return err
+		}
 	}
 
 	cmd := exec.Command(rsyncPath, args...)
@@ -253,7 +255,9 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 	}
 
 	// Again, in case the synced files had a marker of their own.
-	writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared)
+	if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared); err != nil {
+		return err
+	}
 
 	if cfg.PruneWorktreesEnabled() {
 		pruneAfterSync(conn, localDir, opts)

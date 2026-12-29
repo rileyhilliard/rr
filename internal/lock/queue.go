@@ -258,8 +258,10 @@ func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]t
 		}
 	}
 	if len(ended) > 0 {
-		if _, _, _, err := conn.Client.Exec(fmt.Sprintf("q=%q; rm -f %s", queueDir(cfg), strings.Join(ended, " "))); err != nil {
-			debugf("couldn't remove the tickets of dead runs on %s: %v", conn.Name, err)
+		_, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("q=%q; rm -f %s", queueDir(cfg), strings.Join(ended, " ")))
+		if err != nil || exitCode != 0 {
+			debugf("couldn't remove the tickets of dead runs on %s: exitCode=%d, stderr=%q, err=%v",
+				conn.Name, exitCode, string(stderr), err)
 		}
 	}
 	sort.Slice(live, func(i, j int) bool { return live[i].name < live[j].name })

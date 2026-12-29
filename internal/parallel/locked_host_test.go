@@ -384,6 +384,54 @@ func TestLockedHost_ReportsATimeoutOnADeadConnection(t *testing.T) {
 	assert.Equal(t, config.TimeoutExitCode, result.TaskResults[0].ExitCode)
 }
 
+// The same goes for a sync that fails because the connection died: another host
+// gets the subtask right away.
+func TestLockedHost_HandsOnATaskWhoseSyncDiedWithTheConnection(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a", "b")
+	f.noSync["a"] = true
+	var died atomic.Bool
+	f.dead["a"] = died.Load
+	f.refuse["a"] = func(cmd string) bool {
+		if strings.Contains(cmd, "RRSOURCE") { // the last command before rsync
+			died.Store(true)
+			return false
+		}
+		if !died.Load() || !strings.HasPrefix(cmd, "cat ") {
+			return false
+		}
+		assert.True(t, f.requeued("a")(), "the subtask waits for the dead host")
+		return true
+	}
+	result := f.run(context.Background(), Config{MaxParallel: 1}, []string{"a", "b"}, TaskInfo{Name: "one", Command: "true"})
+	assert.True(t, died.Load())
+	assert.Equal(t, []string{"one@b"}, ranOn(result))
+}
+
+// A host that goes to another run while a subtask's files are pulled may have
+// sent that run's files. The subtask passed all the same.
+func TestLockedHost_LostDuringThePull(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	result := f.run(context.Background(), Config{AfterTask: func(context.Context, TaskInfo, TaskResult) {
+		require.NoError(t, os.RemoveAll(filepath.Join(f.roots["a"], "locks", "rr.lock")))
+	}}, []string{"a"}, TaskInfo{Name: "one", Command: "true", Pull: []config.PullItem{{Src: "report.txt"}}})
+	require.Len(t, result.TaskResults, 1)
+	assert.True(t, result.TaskResults[0].Success())
+	assert.True(t, result.TaskResults[0].LockLost)
+}
+
+// A Ctrl+C that comes after the last subtask, during its pull for example, cut
+// nothing off: what failed failed by itself.
+func TestLockedHost_StoppedAfterTheLastTask(t *testing.T) {
+	for _, hosts := range [][]string{{"a"}, nil} {
+		f := newLockFleet(t, time.Hour, "a")
+		ctx, stop := context.WithCancel(context.Background())
+		result := f.run(ctx, Config{OnTaskDone: func(TaskResult) { stop() }}, hosts, TaskInfo{Name: "one", Command: "exit 7"})
+		require.Len(t, result.TaskResults, 1)
+		assert.Equal(t, 7, result.TaskResults[0].ExitCode)
+		assert.False(t, result.Stopped, "hosts %v", hosts)
+	}
+}
+
 func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {
 	t.Run("every host locked", func(t *testing.T) {
 		f := newLockFleet(t, 100*time.Millisecond, "a", "b")

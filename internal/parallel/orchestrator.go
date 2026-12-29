@@ -102,9 +102,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 	} else {
 		o.runOnHosts(ctx)
 	}
-	result := o.buildResult(time.Since(startTime))
-	result.Stopped = o.callerCtx.Err() != nil && !result.Success()
-	return result, nil
+	return o.buildResult(time.Since(startTime)), nil
 }
 
 // runOnHosts runs the tasks on the run's hosts, one worker per host.
@@ -185,6 +183,17 @@ func (o *Orchestrator) record(result TaskResult) {
 		// Does nothing once the caller stopped the run, so a task that stop
 		// cut off doesn't count as a fail-fast failure.
 		o.stop(errFailFast)
+	}
+}
+
+// markLockLost notes on a task's result that its host went to another run.
+func (o *Orchestrator) markLockLost(taskIndex int) {
+	o.resultsMu.Lock()
+	defer o.resultsMu.Unlock()
+	for i := range o.results {
+		if o.results[i].TaskIndex == taskIndex {
+			o.results[i].LockLost = true
+		}
 	}
 }
 
@@ -285,6 +294,10 @@ func (o *Orchestrator) buildResult(duration time.Duration) *Result {
 			result.Passed++
 		} else {
 			result.Failed++
+		}
+		// Tasks that the caller's stop cut off or kept from starting have this.
+		if errors.IsCode(o.results[i].Error, errors.ErrInterrupted) {
+			result.Stopped = true
 		}
 	}
 	return result
