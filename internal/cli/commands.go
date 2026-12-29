@@ -52,6 +52,7 @@ var (
 	initSkipProbe            bool
 	monitorHostsFlag         string
 	monitorIntervalFlag      string
+	monitorForFlag           string
 	monitorOnceFlag          bool
 	monitorJSONFlag          bool
 	hostAddSkipProbe         bool
@@ -254,20 +255,21 @@ Examples:
 	},
 }
 
-// monitorCmd starts the TUI monitoring dashboard
+// monitorCmd shows a dashboard, a snapshot or a stream of readings.
 var monitorCmd = &cobra.Command{
 	Use:   "monitor",
-	Short: "Real-time system metrics dashboard for hosts",
-	Long: `Start an interactive TUI dashboard showing real-time system metrics
-for the project's hosts, or every configured host outside a project.
+	Short: "Watch host metrics or print a snapshot",
+	Long: `Monitor the project's hosts, or every configured host outside a project.
 
-Displays CPU, RAM, GPU (if available), and network metrics with
-color-coded status indicators and responsive layout.
+For scripts and agents, use --json to record CPU, RAM and who holds each host
+while something runs. Use it instead of a loop around --once so each host
+needs only one login. A finished run already includes CPU and RAM in its result.
 
-With --once, skip the TUI and print a single fleet snapshot instead, then
-exit. This is the mode for scripts and agents: it collects two samples a
-second apart so CPU, disk and network rates are real, not zero. Add --json
-for machine-readable output.
+The watch writes one JSON reading per interval and an end line. A late host's
+sample goes in the next reading. Use --once for a single snapshot in text
+or --once --json for a single JSON document.
+
+With no flags, rr monitor opens the interactive dashboard.
 
 Keyboard shortcuts:
   q / Ctrl+C  Quit
@@ -281,12 +283,13 @@ Keyboard shortcuts:
   ?           Show help
 
 Examples:
-  rr monitor
-  rr monitor --hosts mini,workstation
-  rr monitor --interval 5s
-  rr monitor --once
+  rr monitor --json --interval 5s --for 10m
+  rr monitor --json --hosts mini,workstation
   rr monitor --once --json
-  rr monitor --once --json --hosts gpu-box`,
+  rr monitor --once --json --hosts gpu-box
+  rr monitor --once
+  rr monitor
+  rr monitor --interval 5s`,
 	PreRun: func(cmd *cobra.Command, args []string) {
 		// The TUI always wants colors even though the default output mode is
 		// machine-readable. --json must stay clean, so leave colors off there.
@@ -295,18 +298,21 @@ Examples:
 		}
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateMonitorFlags(); err != nil {
+		intervalSet := cmd.Flags().Changed("interval")
+		if err := validateMonitorFlags(intervalSet, cmd.Flags().Changed("for")); err != nil {
 			return err
 		}
 
 		if monitorOnceFlag {
 			return monitorOnceCommand(monitorHostsFlag, monitorJSONFlag)
 		}
+		if monitorJSONFlag {
+			return monitorWatchCommand(cmd.Context(), monitorHostsFlag, intervalSet)
+		}
 
 		// Parse the interval only when the flag was explicitly set; otherwise
 		// monitorCommand resolves it from project config (falling back to 1s).
 		var interval time.Duration
-		intervalSet := cmd.Flags().Changed("interval")
 		if intervalSet {
 			parsed, err := time.ParseDuration(monitorIntervalFlag)
 			if err != nil {
@@ -635,9 +641,10 @@ func init() {
 
 	// monitor command flags
 	monitorCmd.Flags().StringVar(&monitorHostsFlag, "hosts", "", "filter to specific hosts (comma-separated)")
-	monitorCmd.Flags().StringVar(&monitorIntervalFlag, "interval", "1s", "refresh interval (e.g., 1s, 2s, 5s)")
+	monitorCmd.Flags().StringVar(&monitorIntervalFlag, "interval", "", "refresh interval (watch 5s, minimum 2s, dashboard monitor.interval or 1s)")
+	monitorCmd.Flags().StringVar(&monitorForFlag, "for", "30m", "how long to watch with --json")
 	monitorCmd.Flags().BoolVar(&monitorOnceFlag, "once", false, "print a single fleet snapshot and exit (no TUI)")
-	monitorCmd.Flags().BoolVar(&monitorJSONFlag, "json", false, "output the snapshot as JSON (requires --once)")
+	monitorCmd.Flags().BoolVar(&monitorJSONFlag, "json", false, "stream JSON readings or print one JSON snapshot with --once")
 
 	// host command flags
 	hostAddCmd.Flags().BoolVar(&hostAddSkipProbe, "skip-probe", false, "skip SSH connection testing")
