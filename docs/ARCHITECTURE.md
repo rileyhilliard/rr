@@ -583,7 +583,7 @@ hosts:
   - mini
   - gpu-box
 
-# Or use a single host (mutually exclusive with hosts:)
+# A single host applies when the hosts list is empty or omitted.
 # host: mini
 
 # Overrides defaults.local_fallback from the global config.

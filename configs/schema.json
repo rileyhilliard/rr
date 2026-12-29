@@ -2,268 +2,275 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/rileyhilliard/rr/raw/main/configs/schema.json",
   "title": "rr Configuration",
-  "description": "Configuration schema for .rr.yaml - the Road Runner CLI tool",
+  "description": "Project settings for .rr.yaml.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
-    "version": {
-      "type": "integer",
-      "description": "Config schema version. Currently must be 1.",
-      "const": 1,
-      "default": 1
-    },
+    "version": { "type": "integer", "maximum": 1, "default": 1 },
+    "host": { "$ref": "#/definitions/host" },
     "hosts": {
-      "type": "object",
-      "description": "Remote host definitions. At least one host is required.",
-      "additionalProperties": {
-        "$ref": "#/definitions/host"
-      },
-      "minProperties": 1
-    },
-    "default": {
-      "type": "string",
-      "description": "Default host when --host is not specified. If not set, uses the first host."
+      "description": "Global host names in order of preference.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/host" },
+      "uniqueItems": true
     },
     "local_fallback": {
-      "type": "boolean",
-      "description": "Run locally if no hosts are reachable.",
-      "default": false
+      "description": "When to run locally (never, on-unreachable, always). True means always and false means never.",
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "string", "pattern": "^\\s*([Nn][Ee][Vv][Ee][Rr]|[Oo][Nn]-[Uu][Nn][Rr][Ee][Aa][Cc][Hh][Aa][Bb][Ll][Ee]|[Aa][Ll][Ww][Aa][Yy][Ss]|[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]|[Yy][Ee][Ss]|[Nn][Oo]|[Oo][Nn]|[Oo][Ff][Ff])\\s*$" }
+      ]
     },
-    "probe_timeout": {
-      "type": "string",
-      "description": "How long to wait when testing SSH connectivity. Uses Go duration format (e.g., 2s, 500ms, 1m).",
-      "default": "2s",
-      "pattern": "^[0-9]+(ns|us|ms|s|m|h)+$",
-      "examples": ["500ms", "2s", "5s", "1m"]
+    "rewrite_paths": { "type": "boolean", "description": "Rewrite remote paths in output to local paths." },
+    "defaults": {
+      "description": "Settings shared by tasks.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "setup": { "$ref": "#/definitions/strings" },
+        "env": { "$ref": "#/definitions/env" },
+        "hosts": { "$ref": "#/definitions/strings" }
+      }
     },
     "sync": {
-      "$ref": "#/definitions/sync"
+      "description": "Files and directories to sync before a run.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "respect_gitignore": { "type": "boolean", "default": true },
+        "exclude": { "$ref": "#/definitions/strings" },
+        "preserve": { "$ref": "#/definitions/strings" },
+        "flags": { "$ref": "#/definitions/strings" },
+        "invalidations": {
+          "description": "Remove preserved directories when a lockfile changes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "lockfile": { "type": "string" },
+              "dirs": { "$ref": "#/definitions/strings" }
+            }
+          }
+        },
+        "worktree_isolation": { "type": "boolean", "default": true },
+        "prune_worktrees": { "type": "boolean", "default": true }
+      }
     },
     "lock": {
-      "$ref": "#/definitions/lock"
+      "description": "Control how runs share a host.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "timeout": {
+          "allOf": [{ "$ref": "#/definitions/lockDuration" }],
+          "minimum": 0,
+          "not": { "$ref": "#/definitions/negativeDuration" },
+          "default": "5m"
+        },
+        "wait_timeout": { "allOf": [{ "$ref": "#/definitions/lockDuration" }], "default": "5m" },
+        "stale": {
+          "allOf": [{ "$ref": "#/definitions/lockDuration" }],
+          "minimum": 0,
+          "not": { "$ref": "#/definitions/negativeDuration" },
+          "default": "90s"
+        },
+        "dir": { "type": "string", "default": "/tmp/rr-locks" }
+      }
     },
     "tasks": {
+      "description": "Named commands and groups of tasks.",
       "type": "object",
-      "description": "Named command sequences.",
-      "additionalProperties": {
-        "$ref": "#/definitions/task"
-      },
-      "default": {}
+      "additionalProperties": { "$ref": "#/definitions/task" }
     },
-    "output": {
-      "$ref": "#/definitions/output"
-    }
-  },
-  "required": ["version", "hosts"],
-  "additionalProperties": false,
-  "definitions": {
-    "host": {
+    "monitor": {
+      "description": "Settings for rr monitor.",
       "type": "object",
-      "description": "Remote machine configuration.",
+      "additionalProperties": false,
       "properties": {
-        "ssh": {
-          "type": "array",
-          "description": "SSH connection strings, tried in order until one succeeds. Can be: hostname, user@hostname, or SSH config alias.",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "examples": [
-            ["mac-mini.local"],
-            ["user@server.example.com", "server-vpn"]
-          ]
-        },
-        "dir": {
-          "type": "string",
-          "description": "Working directory on remote (where files sync to). Supports variable expansion: ${PROJECT}, ${USER}, ${HOME}.",
-          "examples": ["~/projects/${PROJECT}", "/var/www/${PROJECT}"]
-        },
-        "tags": {
-          "type": "array",
-          "description": "Tags for filtering hosts with --tag flag.",
-          "items": {
-            "type": "string"
-          },
-          "examples": [["fast", "local"], ["linux", "production"]]
-        },
-        "env": {
+        "interval": { "allOf": [{ "$ref": "#/definitions/monitorDuration" }], "default": "1s" },
+        "timeout": { "allOf": [{ "$ref": "#/definitions/monitorDuration" }], "default": "8s" },
+        "thresholds": {
           "type": "object",
-          "description": "Environment variables specific to this host.",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "examples": [{"GOPATH": "/home/user/go", "DEBUG": "1"}]
+          "additionalProperties": false,
+          "properties": {
+            "cpu": { "$ref": "#/definitions/threshold" },
+            "ram": { "$ref": "#/definitions/threshold" },
+            "gpu": { "$ref": "#/definitions/threshold" }
+          }
+        },
+        "exclude": { "$ref": "#/definitions/nonblankStrings" },
+        "alerts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "bell": { "type": "boolean", "default": true },
+            "flash": { "type": "boolean", "default": true },
+            "cooldown": {
+              "allOf": [{ "$ref": "#/definitions/monitorDuration" }],
+              "not": { "$ref": "#/definitions/negativeDuration" },
+              "default": "60s"
+            },
+            "on_alert": { "type": "string" }
+          }
         }
-      },
-      "required": ["ssh", "dir"],
-      "additionalProperties": false
+      }
     },
-    "sync": {
+    "require": { "$ref": "#/definitions/nonblankStrings" }
+  },
+  "definitions": {
+    "host": { "type": "string", "pattern": "^[^@/]*$", "description": "Host name from ~/.rr/config.yaml." },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "nonblankStrings": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
+    "env": {
       "type": "object",
-      "description": "File synchronization settings using rsync.",
-      "properties": {
-        "exclude": {
-          "type": "array",
-          "description": "Patterns for files/directories not sent to remote (rsync syntax).",
-          "items": {
-            "type": "string"
-          },
-          "default": [".git/", ".venv/", "__pycache__/", "*.pyc", "node_modules/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/", ".DS_Store", "*.log"],
-          "examples": [[".git/", "node_modules/", "*.pyc"]]
-        },
-        "preserve": {
-          "type": "array",
-          "description": "Patterns for files/directories not deleted on remote even if missing locally.",
-          "items": {
-            "type": "string"
-          },
-          "default": [".venv/", "node_modules/", "data/", ".cache/"],
-          "examples": [[".venv/", "node_modules/"]]
-        },
-        "flags": {
-          "type": "array",
-          "description": "Extra rsync flags to pass.",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "examples": [["--compress", "--verbose"]]
-        }
-      },
-      "additionalProperties": false
+      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+      "additionalProperties": {
+        "oneOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }]
+      }
     },
-    "lock": {
+    "duration": {
+      "type": "string",
+      "description": "Go duration, such as 1m30s or 1.5h.",
+      "pattern": "^[+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+    },
+    "negativeDuration": {
+      "type": "string",
+      "description": "Negative durations of at least one nanosecond. Go truncates smaller fractions.",
+      "pattern": "^-(.*[a-z])?0*([1-9]|\\.(0{0,2}[1-9][0-9]*[uµμ]s|0{0,5}[1-9][0-9]*ms|0{0,8}[1-9][0-9]*[smh]))"
+    },
+    "lockDuration": {
+      "oneOf": [
+        { "$ref": "#/definitions/duration" },
+        { "type": "number", "description": "Nanoseconds." }
+      ]
+    },
+    "monitorDuration": {
+      "oneOf": [
+        { "$ref": "#/definitions/duration" },
+        { "type": "string", "const": "" },
+        { "type": "integer", "const": 0 }
+      ]
+    },
+    "threshold": {
       "type": "object",
-      "description": "Distributed lock settings to prevent concurrent executions.",
+      "additionalProperties": false,
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "description": "Whether to use distributed locking.",
-          "default": true
-        },
-        "timeout": {
-          "type": "string",
-          "description": "How long to wait for a lock before giving up. Uses Go duration format.",
-          "default": "5m",
-          "pattern": "^[0-9]+(ns|us|ms|s|m|h)+$",
-          "examples": ["30s", "5m", "10m"]
-        },
-        "stale": {
-          "type": "string",
-          "description": "When to consider a lock abandoned (holder probably crashed). Uses Go duration format.",
-          "default": "10m",
-          "pattern": "^[0-9]+(ns|us|ms|s|m|h)+$",
-          "examples": ["5m", "10m", "1h"]
-        },
-        "dir": {
-          "type": "string",
-          "description": "Directory where lock files are stored on the remote.",
-          "default": "/tmp/rr-locks"
-        }
-      },
-      "additionalProperties": false
+        "warning": { "type": "integer", "minimum": 0, "maximum": 100, "default": 70 },
+        "critical": { "type": "integer", "minimum": 0, "maximum": 100, "default": 90 }
+      }
     },
     "task": {
       "type": "object",
-      "description": "Named task (command sequence).",
+      "additionalProperties": false,
       "properties": {
-        "description": {
-          "type": "string",
-          "description": "Description shown in rr --help."
-        },
-        "run": {
-          "type": "string",
-          "description": "Command to execute (for simple single-command tasks). Mutually exclusive with steps."
-        },
+        "description": { "type": "string" },
+        "run": { "type": "string", "description": "Shell command to run." },
         "steps": {
           "type": "array",
-          "description": "Steps for multi-step tasks. Mutually exclusive with run.",
           "items": {
-            "$ref": "#/definitions/taskStep"
-          },
-          "minItems": 1
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["run"],
+            "properties": {
+              "name": { "type": "string" },
+              "run": { "type": "string", "minLength": 1 },
+              "on_fail": { "type": "string", "enum": ["", "stop", "continue"], "default": "stop" }
+            }
+          }
         },
-        "hosts": {
+        "depends": {
+          "description": "Run prerequisites in order. A parallel group runs together.",
           "type": "array",
-          "description": "Restrict this task to specific hosts.",
           "items": {
-            "type": "string"
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["parallel"],
+                "properties": {
+                  "parallel": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                }
+              }
+            ]
           }
         },
-        "env": {
-          "type": "object",
-          "description": "Environment variables for this task.",
-          "additionalProperties": {
-            "type": "string"
+        "hosts": { "$ref": "#/definitions/strings" },
+        "env": { "$ref": "#/definitions/env" },
+        "parallel": { "$ref": "#/definitions/strings" },
+        "setup": { "type": "string", "description": "Run once per host before its first subtask." },
+        "fail_fast": { "type": "boolean" },
+        "max_parallel": { "type": "integer" },
+        "timeout": {
+          "description": "Time limit, such as 10m. rr ignores invalid durations.",
+          "oneOf": [{ "type": "string" }, { "type": "number" }]
+        },
+        "output": { "type": "string", "enum": ["", "progress", "stream", "verbose", "quiet"] },
+        "require": { "$ref": "#/definitions/strings" },
+        "pull": {
+          "description": "Copy files from the host after the task runs.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "pattern": "\\S" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["src"],
+                "properties": {
+                  "src": { "type": "string", "minLength": 1 },
+                  "dest": { "type": "string" }
+                }
+              }
+            ]
           }
-        }
+        },
+        "shards": { "type": "integer", "minimum": 0 },
+        "replaces": {
+          "description": "Commands that rr hook should suggest this task for.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "pattern": "\\S" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["command"],
+                "properties": {
+                  "command": { "type": "string", "pattern": "\\S" },
+                  "in": { "type": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "forward_args": { "type": "boolean" }
       },
-      "additionalProperties": false,
-      "oneOf": [
-        {
-          "required": ["run"],
-          "not": {
-            "required": ["steps"]
+      "if": { "required": ["depends"], "properties": { "depends": { "minItems": 1 } } },
+      "then": {
+        "properties": { "parallel": { "maxItems": 0 }, "shards": { "maximum": 0 } },
+        "not": { "allOf": [{ "$ref": "#/definitions/hasRun" }, { "$ref": "#/definitions/hasSteps" }] }
+      },
+      "else": {
+        "oneOf": [
+          { "$ref": "#/definitions/hasRun" },
+          { "$ref": "#/definitions/hasSteps" },
+          { "required": ["parallel"], "properties": { "parallel": { "minItems": 1 } } }
+        ],
+        "if": { "required": ["shards"], "properties": { "shards": { "minimum": 1 } } },
+        "then": { "$ref": "#/definitions/hasRun" },
+        "allOf": [
+          {
+            "if": { "properties": { "parallel": { "maxItems": 0 } } },
+            "then": { "properties": { "require": { "$ref": "#/definitions/nonblankStrings" } } }
           }
-        },
-        {
-          "required": ["steps"],
-          "not": {
-            "required": ["run"]
-          }
-        }
-      ]
+        ]
+      }
     },
-    "taskStep": {
-      "type": "object",
-      "description": "A single step in a multi-step task.",
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "Identifier shown in output."
-        },
-        "run": {
-          "type": "string",
-          "description": "Command to execute."
-        },
-        "on_fail": {
-          "type": "string",
-          "description": "Behavior when step fails.",
-          "enum": ["stop", "continue"],
-          "default": "stop"
-        }
-      },
-      "required": ["run"],
-      "additionalProperties": false
-    },
-    "output": {
-      "type": "object",
-      "description": "Terminal output formatting settings.",
-      "properties": {
-        "color": {
-          "type": "string",
-          "description": "Color mode. 'auto' disables color when output is piped.",
-          "enum": ["auto", "always", "never"],
-          "default": "auto"
-        },
-        "format": {
-          "type": "string",
-          "description": "Output formatter. 'auto' detects test framework from command.",
-          "enum": ["auto", "generic", "pytest", "jest", "go", "cargo"],
-          "default": "auto"
-        },
-        "timing": {
-          "type": "boolean",
-          "description": "Show timing for each phase.",
-          "default": true
-        },
-        "verbosity": {
-          "type": "string",
-          "description": "Output verbosity level.",
-          "enum": ["quiet", "normal", "verbose"],
-          "default": "normal"
-        }
-      },
-      "additionalProperties": false
-    }
+    "hasRun": { "required": ["run"], "properties": { "run": { "minLength": 1 } } },
+    "hasSteps": { "required": ["steps"], "properties": { "steps": { "minItems": 1 } } }
   }
 }
