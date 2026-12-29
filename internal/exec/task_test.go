@@ -732,6 +732,7 @@ func TestExecuteTask_Setup(t *testing.T) {
 			assert.Equal(t, tt.want, stdout.String())
 			assert.Equal(t, tt.code, result.ExitCode)
 			assert.Equal(t, tt.code != 0, result.SetupFailed)
+			assert.Positive(t, result.SetupDuration)
 		})
 	}
 }

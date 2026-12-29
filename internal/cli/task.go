@@ -179,7 +179,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	setupCommands := config.GetMergedSetupCommands(wf.Resolved.Project, hostCfg)
 
 	// Create exec options with setup commands and step handler for multi-step tasks
-	execOpts := exec.TaskExecOptions{
+	execOpts := &exec.TaskExecOptions{
 		SetupCommands: setupCommands,
 		StepHandler:   stepHandlerFor(task, wf.PhaseDisplay, opts.Quiet),
 		TTY:           opts.TTY,
@@ -193,7 +193,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	}
 	execCtx, stopTimer := withTaskTimeout(wf.Context(), task)
 	defer stopTimer()
-	result, err := wf.executeTask(execCtx, *task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
+	result, err := exec.ExecuteTask(execCtx, wf.Conn, task, taskArgs, mergedEnv, remoteDir, stdout, stderr, execOpts)
 	execDuration := time.Since(execStart)
 	streamHandler.Flush()
 
@@ -210,6 +210,8 @@ func RunTask(opts TaskOptions) (int, error) {
 	if err := wf.reportUnfinishedTask(opts.TaskName, task, result, err); err != nil {
 		return 1, err
 	}
+	wf.durations.Setup = result.SetupDuration
+	wf.durations.Exec = execDuration - result.SetupDuration
 
 	// Pull files if task has pull config, and release the lock early
 	if wf.pullThenRelease(task.Pull, "", result.ExitCode) {
@@ -406,7 +408,8 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	execDuration := time.Since(execStart)
 	for _, stage := range result.StageResults {
 		for _, command := range stage.TaskResults {
-			wf.durations.Exec += command.Duration
+			wf.durations.Setup += command.SetupDuration
+			wf.durations.Exec += command.Duration - command.SetupDuration
 		}
 	}
 	streamHandler.Flush()

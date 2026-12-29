@@ -54,6 +54,7 @@ func TestTimingWithoutPhases(t *testing.T) {
 	dir := inProject(t, `version: 1
 tasks:
   prepare:
+    setup: sleep 0.01
     run: sleep 0.01
   suite:
     depends: [prepare]
@@ -75,7 +76,7 @@ tasks:
 		{"failed command", []string{"run", "sleep 0.005 && exit 3"}, 3, false, 0.005},
 		{"failed task", []string{"broken"}, 7, true, 0.005},
 		{"failed setup", []string{"blocked"}, 8, true, 0},
-		{"dependencies", []string{"suite"}, 0, false, 0.02},
+		{"dependencies", []string{"suite"}, 0, true, 0.02},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := runRR(t, dir, "", append([]string{tc.args[0], "--no-phases", "--local"}, tc.args[1:]...)...)
