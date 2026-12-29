@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `details.timing` in every result: seconds spent connecting, waiting for other runs, syncing, in `setup` and in the command. A parallel run has them per host, plus when each subtask started. It's in `summary.json` too. (#360)
+- `details.rerun`: the command that runs only the failed test files again, such as `rr test src/cart.test.ts`. It's left out when rr isn't sure that it works. (#365)
+- `shard_with_args: true` on a task with `shards:` splits runs with arguments too. `--dry-run` of a run that args keep whole says how to split it. (#371)
+- `incomplete: true` in `details.summary` when the test counts can be too low. (#367)
+
+### Changed
+
+- The `exec` `failed` event of a subtask has its failed tests with file, line and message, or the end of its output. They used to come only with the result, after the last subtask. (#361)
+- rr logs in to a host once per connection. It used to try all of the host's `ssh:` entries at the same time, so a host with a LAN and a VPN address got two logins for each run. The next entry gets its turn when one fails or shows nothing for half a second.
+- `rr status` calls a host healthy only when it answers a command, and says whether it's `free`, `busy`, `not_answering` or `unreachable`. `selected` is the first free host, or the first busy one. It used to be the first that accepted a connection. (#359)
+- When no host answers, `rr ps` and `rr monitor --once --json` write one JSON document to stdout, with the hosts and the error. They wrote `success: true` there, or nothing, and the error to stderr. (#359)
+- Messages about a held lock show at most 60 characters of the holder's command. `details.holders` has the whole command. (#365)
+- A subtask's log has stdout and stderr in the order they arrived, also after the subtask has ended.
+
+### Fixed
+
+- A run hung for good on a host that accepted SSH but didn't answer. rr now gives each of its own commands on a host 20 seconds, names the host after 5, and goes on with the next host or fails with `SSH_TIMEOUT`. (#370)
+- A parallel run that was done never printed its result when a host stopped answering during the cleanup. A second Ctrl+C now ends a parallel run at once, as it does a single one. (#366)
+- A command that ran several test runners, or one of them twice, reported only one run's counts and failures. All of them are added up now. (#367)
+- `go test -run` with a name that matches nothing is reported as `no_tests`, and the result says in words which filter matched nothing. (#365)
+- An empty shard of a filtered run was reported as `no_tests` although another shard ran the tests.
+
 ## [0.31.4] - 2026-12-29
 
 Update rr on every machine that shares your hosts. The lock fixes below only hold between runs that have them.

@@ -208,7 +208,9 @@ rr status --json
 
 Shows each host's alias probe results, which host would be selected, and which remote directory the current tree syncs to. Output is a JSON envelope by default.
 
-Hosts are listed in the order a run tries them. With a `hosts:` (or `host:`) in `.rr.yaml`, that's the project's hosts in the listed order, and `scope` is `project`. In local mode (`local_fallback` on and no hosts), it's this machine only (the local host, or `local`), and `scope` is `local`. Otherwise it's every global host alphabetically, and `scope` is `global`. `selected` is the first reachable host in that order. Status doesn't check locks, so a run goes to the next host when the selected one is locked.
+Hosts are listed in the order a run tries them. With a `hosts:` (or `host:`) in `.rr.yaml`, that's the project's hosts in the listed order, and `scope` is `project`. In local mode (`local_fallback` on and no hosts), it's this machine only (the local host, or `local`), and `scope` is `local`. Otherwise it's every global host alphabetically, and `scope` is `global`. `selected` is the first free host in that order, or the first busy one when none is free.
+
+Each host has `healthy` and a `status`: `free`, `busy`, `not_answering` (it accepts SSH but doesn't answer a command) or `unreachable`. Only the first two are healthy, and `error` says why the others aren't.
 
 ## Setup & Utilities
 
@@ -286,7 +288,7 @@ rr ps                   # The project's hosts (all global hosts outside a projec
 rr ps --host m4-mini    # One host
 ```
 
-`data.hosts[]` has `name`, `status` (`free`, `busy`, `unreachable`), `holder` (`user`, `hostname`, `command`, `dir`, `pid`, `age_s`, `same_machine`) and `waiting[]` with the same fields plus `resuming`. `error` says why a host, or only its queue, couldn't be read. Exits 1 only when no host answered.
+`data.hosts[]` has `name`, `status` (`free`, `busy`, `not_answering`, `unreachable`), `holder` (`user`, `hostname`, `command`, `dir`, `pid`, `age_s`, `same_machine`) and `waiting[]` with the same fields plus `resuming`. `error` says why a host, or only its queue, couldn't be read. Exits 1 only when no host answered.
 
 ### `rr prune`
 

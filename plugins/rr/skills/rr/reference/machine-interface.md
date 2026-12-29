@@ -43,6 +43,18 @@ A parallel task's worker emits the same `lock` `waiting` event, with `host`, onc
 
 A holder whose lock info can't be read has only `host`, with no `same_machine`: rr doesn't know where it runs.
 
+The `message` shows at most the first 60 characters of a holder's command. `details.holders[].command` has all of it.
+
+### A host that doesn't answer
+
+A host can accept an SSH connection and then answer nothing: it's overloaded, or its disk hangs. rr gives each of its own short commands on a host 20 seconds. After 5 seconds it says which host it's waiting for, once per host and run:
+
+```json
+{"type":"phase","phase":"lock","status":"waiting","host":"mini","details":{"message":"'mini' hasn't answered for 5s. rr gives up on it after 20s."}}
+```
+
+After 20 seconds rr gives the host up and treats it like one that can't be reached. With several hosts the run goes on with the next one, after a `connect` `warn` event with the host and `details.error`. With one host it fails with `SSH_TIMEOUT` and a message that says the host stopped answering. Your own command has no such limit: it can run for hours without printing anything.
+
 The `exec` event's `details.command` is the command that actually ran, after `{args}` substitution, appended task args, and path rewriting.
 
 ### Subtasks of a parallel run
@@ -51,11 +63,11 @@ A parallel, sharded or `--repeat` run emits one `exec` `started` event when its 
 
 ```json
 {"type":"phase","phase":"exec","status":"started","details":{"log_dir":"/home/me/.rr/logs/check-20260115-103000","total":3},"ts":"..."}
-{"type":"phase","phase":"exec","status":"failed","host":"dev","duration_s":2.3,"exit_code":1,"details":{"log_file":"/home/me/.rr/logs/check-20260115-103000/lint_0.log","task":"lint"},"ts":"..."}
-{"type":"phase","phase":"exec","status":"complete","host":"mini","duration_s":75.1,"exit_code":0,"details":{"task":"test"},"ts":"..."}
+{"type":"phase","phase":"exec","status":"failed","host":"dev","duration_s":2.3,"exit_code":1,"details":{"task":"unit","log_file":"/home/me/.rr/logs/check-20260115-103000/unit_0.log","tests":[{"name":"cart > pays","file":"src/cart.test.ts:4","message":"AssertionError: expected 1 to be 2"}],"rerun":"rr unit src/cart.test.ts"},"ts":"..."}
+{"type":"phase","phase":"exec","status":"complete","host":"mini","duration_s":75.1,"exit_code":0,"details":{"task":"e2e"},"ts":"..."}
 ```
 
-A `failed` event also has `error` when rr stopped the subtask or it never started, and `details.piped_exit_code` when tests failed behind a pipe and `exit_code` is 0. Subtasks that never started are reported at the end of the run, except the ones `fail_fast` skipped: those are only in the result's `skipped`. With `--no-logs` there's no `log_dir` or `log_file`. The parsed test failures come with the result. Each subtask's log, `<subtask>_<index>.log` in `log_dir` (with `-` for characters like `:` and `/`), fills while the subtask runs, with stdout and stderr mixed. Once it ends, the log has all of stdout, then all of stderr.
+A `failed` event says what failed, so you can start on a fix while the other subtasks run. It has the same fields as the subtask's entry in the result's `failures`: `tests`, or `output_tail` when rr couldn't parse the output, and `rerun` when there is one (see [Result Details](#result-details)). It lists at most 5 tests, with the number of others in `more_failures`. It also has `error` when rr stopped the subtask or it never started, and `details.piped_exit_code` when tests failed behind a pipe and `exit_code` is 0. Subtasks that never started are reported at the end of the run, except the ones `fail_fast` skipped: those are only in the result's `skipped`. With `--no-logs` there's no `log_dir` or `log_file`. Each subtask's log, `<subtask>_<index>.log` in `log_dir` (with `-` for characters like `:` and `/`), fills while the subtask runs, with the lines of stdout and stderr in the order they arrived.
 
 ### Where the command runs
 
@@ -82,6 +94,7 @@ In a parallel run, a host that can't be used is dropped for the rest of the run,
 | `connect_failed` | The host was never reached |
 | `connection_lost` | Its connection died during the run |
 | `lock_failed` | The host can't create or write the lock |
+| `not_answering` | It accepts SSH, but a command of rr's didn't come back within 20 seconds |
 | `lock_lost` | Another run took over its lock |
 | `sync_failed` | The project couldn't be synced to it |
 | `missing_requirements` | It lacks a tool this subtask `require`s. Only this subtask moves; the host stays in the run |
@@ -121,12 +134,14 @@ The `details` object on the result event can include:
 | Key | Meaning |
 |-----|---------|
 | `exec_duration_s` | Time spent running the command |
+| `timing` | Where the time went, in seconds: `{connect_s, queue_s, sync_s, setup_s, exec_s}`. `queue_s` is time spent waiting for other runs. For a parallel run, see below |
 | `log_file` | Raw output log for this run |
-| `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output |
+| `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output. A command that runs several of them, or one several times, has the tests of all runs added up. `incomplete: true` means a run ended without its totals, or the log has another runner's report that the command doesn't name, so the counts can be too low |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |
+| `rerun` | The command that runs only the failed files again, such as `rr test src/cart.test.ts`. It's there when rr is sure that it works: a task that takes arguments, runs one Vitest, Jest, Bun, pytest or Playwright command, and has at most 10 failed files. Without it, build the command yourself from `failures` |
 | `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection, or another run that took the host over (`LOCK_HELD`) |
 | `lock_lost` | `true` when another run took the host over while this one was using it, or someone ran `rr unlock`. Don't trust the outcome; run it again. A parallel run names the subtasks in `lock_lost_tasks`, ones that passed included |
-| `no_tests` | `true` when the runner reported collecting zero tests |
+| `no_tests` | `true` when the runner reported collecting zero tests, or `go test -run` matched none. `message` says what matched nothing: "No tests ran: nothing matched -t 'typo'. Check the filter." |
 | `piped_exit_code` | `true` when the command pipes the runner's output and either no tests ran, or tests failed and `exit_code` is 0. The exit code comes from a later stage. Not set when the command has `pipefail` or handles the failure itself (`\|\| true`), or for a task with `depends:` |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |
 | `local_reason` | `local_flag` or `local_mode` on a `--local` or local-mode run |
@@ -135,7 +150,13 @@ The `details` object on the result event can include:
 | `remote_cwd` | Subdirectory (relative to the project root) the command ran in |
 | `broken_pipe` | `true` when the stdout consumer closed early (e.g. `\| head`) |
 
-Parallel tasks emit a single result event with no `host` or `duration_s`. Its details hold `total`, `passed`, `failed`, `skipped` (subtasks that `fail_fast` kept from starting, included in `total` and omitted when zero), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and either `tests`, the parsed failures as `[{name, file, message}]`, or `output_tail`), `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing, and `piped_exit_code: true` plus `piped_exit_code_tasks` when a pipe hid failed tests in some. Those subtasks still count as `passed`, but `failures` has them and the run's `status` is `failed`.
+Parallel tasks emit a single result event with no `host` or `duration_s`. Its details hold `total`, `passed`, `failed`, `skipped` (subtasks that `fail_fast` kept from starting, included in `total` and omitted when zero), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, `rerun`, and either `tests`, the parsed failures as `[{name, file, message}]`, or `output_tail`), `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing, and `piped_exit_code: true` plus `piped_exit_code_tasks` when a pipe hid failed tests in some. Those subtasks still count as `passed`, but `failures` has them and the run's `status` is `failed`. Shards that a filter left empty don't count as `no_tests` when another shard of the same task ran a test.
+
+A parallel run's `timing` has the five numbers per host, and when each subtask started, counted from when rr started. The same object is in `summary.json` in the run's log directory:
+
+```json
+{"exec_s":61.2,"hosts":{"mini":{"connect_s":0.4,"queue_s":12.1,"sync_s":1.9,"setup_s":0,"exec_s":61.2}},"tasks":[{"task":"test-1-of-2","host":"mini","start_s":14.6,"exec_s":30.9},{"task":"test-2-of-2","host":"mini","start_s":45.6,"exec_s":30.3}]}
+```
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between or the run let the host go and came back to it. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
@@ -174,7 +195,7 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
 | `CONFIG_NOT_FOUND` | No `.rr.yaml`, or the `--config` file doesn't exist. Also a checkout nested in another one (a worktree under the main checkout) with no `.rr.yaml` of its own: the message names the outer `.rr.yaml` rr skipped | Run `rr init`, or for a nested checkout commit or copy `.rr.yaml` into it (see `suggestion`) |
 | `CONFIG_INVALID` | Config or flag error (bad value, reserved task name, extra flags on a parallel task without `forward_args`) | Fix config, or follow `suggestion` |
 | `HOST_NOT_FOUND` | A host name (`--host`, `rr unlock`, `rr provision`, `rr host remove`, `rr monitor`, or the project's `hosts:`) doesn't match a configured host | Check `rr host list` |
-| `SSH_TIMEOUT` | Connection timed out | Check network/VPN |
+| `SSH_TIMEOUT` | The connection timed out, or the host accepted it and then stopped answering (the message says which) | Connection: check network/VPN. Stopped answering: the host is overloaded or hangs. Use another host, and don't log in to it over and over |
 | `SSH_AUTH_FAILED` | The host or its jump host rejected the key, or authentication didn't finish (an unanswered agent prompt) | Follow `suggestion`. If the host rejected the key: `rr setup <host>` |
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
 | `SSH_CONNECTION_FAILED` | Any other SSH connection error, or addresses that failed for different reasons (`cause` has each one) | Check host reachability |
@@ -194,7 +215,9 @@ When the command runs, rr's exit code is the command's exit code (a parallel tas
 
 `rr doctor` and `rr provision` are the exceptions: their envelope says `success: true` when the command itself ran, and the exit code has the verdict. `rr provision` exits 1 when a host can't be checked or an install fails (see each `error`). `rr doctor` exits 1 when any check fails and 0 when there are only warnings. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
 
-`rr ps`, `rr prune` and `rr unlock` can print both: per-host data on stdout with `success: true`, then an error envelope on stderr, with exit 1. `rr ps` does it when no host answered (`SSH_CONNECTION_FAILED`), `rr prune` when a host was busy (`LOCK_HELD`) or failed (`RSYNC_FAILED`), and `rr unlock` when a lock couldn't be released.
+When no host answers, `rr ps` and `rr monitor --once --json` write one envelope to stdout, with `success: false`, the per-host `data` and the `error` (`SSH_TIMEOUT` when every host timed out, otherwise `SSH_CONNECTION_FAILED`), and exit 1.
+
+`rr prune` and `rr unlock` can print two: per-host data on stdout with `success: true`, then an error envelope on stderr, with exit 1. `rr prune` does it when a host was busy (`LOCK_HELD`) or failed (`RSYNC_FAILED`), and `rr unlock` when a lock couldn't be released.
 
 ## Non-Interactive Commands
 
@@ -238,8 +261,8 @@ rr init --non-interactive --host dev-box
      -> Or: rr init --non-interactive --host <host>
 
    SSH_TIMEOUT:
-     -> Check network: ping <hostname>
-     -> Try alternate SSH alias
+     -> Message says the host stopped answering: use another host, tell the user
+     -> Otherwise check the network: ping <hostname>
 
    SSH_AUTH_FAILED:
      -> Follow suggestion first

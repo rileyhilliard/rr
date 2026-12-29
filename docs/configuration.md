@@ -758,6 +758,7 @@ tasks:
 | `fail_fast` | bool | no | Stop all tasks on first failure (parallel/depends tasks). |
 | `max_parallel` | int | no | Limit concurrent tasks (parallel and sharded tasks only). |
 | `shards` | int | no | Split a run of the whole task into this many commands over the hosts. See [Sharded task](#sharded-task). |
+| `shard_with_args` | bool | no | Split runs with arguments too. Without it, arguments keep the run whole. Needs `shards`. |
 | `timeout` | duration | no | How long the task may run, counted from when its command starts (waiting for a lock and syncing don't count). A `run`, `steps` or `depends` task that hits it is stopped along with everything running under it, background processes included, frees the host and exits 124, with the reason in `details.error`. Per subtask on parallel tasks and `--repeat`, total on `depends` tasks; a subtask's or dependency's own `timeout` applies too, so the shorter one wins. On a local host or under `--tty`, a process that moved to a session of its own can outlive it. With `--local` on a machine that has no local host configured, only the command's shell is killed. |
 | `output` | string | no | Default output mode for parallel tasks: `progress` (default), `stream`, `verbose`, or `quiet`. CLI flags override it. Validated on every task; on a non-parallel task it has no effect and warns. |
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
@@ -816,7 +817,7 @@ tasks:
 ```
 
 - `rr test` runs the whole suite as 6 commands, `npx vitest run --shard=1/6` to `--shard=6/6`, on whichever hosts are free.
-- `rr test src/cart.test.ts` runs that one command on one host. A filtered run is usually too small to be worth splitting.
+- `rr test src/cart.test.ts` runs that one command on one host. A filtered run is usually too small to be worth splitting. If the arguments you pass don't filter, such as `--browser=firefox`, set `shard_with_args: true` and the task splits with them too. For a few files, use `--shards 1` then.
 
 Vitest, Jest, Playwright and Bun understand `--shard=i/N`, and rr adds it where `{args}` is, or at the end. For any other runner, put the numbers in yourself with `{shard}` (from 1) and `{shards}`:
 
@@ -833,7 +834,7 @@ tasks:
 
 Keep `-p no:randomly` in the pytest command. pytest-split picks tests by their position in the collected list, and pytest-randomly shuffles that list differently in each shard. With both on, some tests run twice, others don't run at all, and every shard still passes. The option does nothing if pytest-randomly isn't installed. To keep the shuffling, give every shard the same seed instead: `--randomly-seed=1`.
 
-Vitest, Jest, Bun and Node split by test file, and so does Playwright unless `fullyParallel` is on, so a suite with fewer files than shards leaves some shards empty. They're listed in `details.no_tests_tasks`.
+Vitest, Jest, Bun and Node split by test file, and so does Playwright unless `fullyParallel` is on, so a suite with fewer files than shards leaves some shards empty. That's normal while another shard ran tests. When none did, the result has `details.no_tests` and lists them in `details.no_tests_tasks`.
 
 npm passes options to a script only after a `--`, so write `npm test -- {args}`. rr refuses a sharded `npm test` without it, because every shard would run the whole suite.
 
