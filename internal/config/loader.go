@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -194,6 +195,20 @@ func parseGlobalConfig(raw map[string]interface{}, path string) (*GlobalConfig, 
 	return cfg, nil
 }
 
+// absConfigPath makes an existing config path absolute. filepath.Abs drops
+// "link/.." without looking at the disk, but outside Windows the OS goes to the
+// parent of link's target, so a directory with ".." in it is resolved first.
+func absConfigPath(path string) (string, error) {
+	if dir, file := filepath.Split(path); runtime.GOOS != "windows" && strings.Contains(dir, "..") {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(resolved, file)
+	}
+	return filepath.Abs(path)
+}
+
 // Find locates the project config file using the search order:
 // 1. Explicit path (from --config flag)
 // 2. .rr.yaml in current directory
@@ -219,7 +234,7 @@ func Find(explicit string) (string, error) {
 		}
 		// The project root is derived from this path and used as the working
 		// directory of commands, which do not start where rr was invoked.
-		abs, err := filepath.Abs(explicit)
+		abs, err := absConfigPath(explicit)
 		if err != nil {
 			return "", errors.WrapWithCode(err, errors.ErrConfig,
 				"Can't figure out what directory you're in",

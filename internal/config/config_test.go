@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -2029,4 +2030,27 @@ tasks:
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tasks.Build.runn"}, warningKeys(cfg.Warnings))
+}
+
+// The OS follows a symlink before it goes up, so link/.. is the parent of the
+// link's target.
+func TestFind_ExplicitPathThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops link/.. without following the link")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	work := filepath.Join(base, "work")
+	project := filepath.Join(base, "project")
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "sub"), 0o755))
+	require.NoError(t, os.Mkdir(work, 0o755))
+	for _, dir := range []string{work, project} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ConfigFileName), []byte("version: 1\n"), 0o644))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(project, "sub"), filepath.Join(work, "link")))
+
+	t.Chdir(work)
+	got, err := Find("link/../" + ConfigFileName)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(project, ConfigFileName), got)
 }
