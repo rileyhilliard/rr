@@ -2,63 +2,63 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/rileyhilliard/rr/raw/main/configs/schema.json",
   "title": "rr Configuration",
-  "description": "Project settings for .rr.yaml.",
+  "description": "Project settings for .rr.yaml. Hosts are defined in ~/.rr/config.yaml, which has another format.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "version": { "type": "integer", "maximum": 1, "default": 1 },
+    "version": { "type": "integer", "maximum": 1, "default": 1, "description": "Config format version." },
     "host": { "$ref": "#/definitions/host" },
     "hosts": {
-      "description": "Global host names in order of preference.",
+      "description": "Hosts this project can use, by their name in ~/.rr/config.yaml. rr takes the first free one in this order.",
       "type": "array",
       "items": { "$ref": "#/definitions/host" },
       "uniqueItems": true
     },
     "local_fallback": {
-      "description": "When to run locally (never, on-unreachable, always). True means always and false means never.",
+      "description": "When to run on this machine instead: never, on-unreachable (no host answers), or always (also when every host is busy). true means always, false means never.",
       "oneOf": [
-        { "type": "boolean" },
-        { "type": "string", "pattern": "^\\s*([Nn][Ee][Vv][Ee][Rr]|[Oo][Nn]-[Uu][Nn][Rr][Ee][Aa][Cc][Hh][Aa][Bb][Ll][Ee]|[Aa][Ll][Ww][Aa][Yy][Ss]|[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]|[Yy][Ee][Ss]|[Nn][Oo]|[Oo][Nn]|[Oo][Ff][Ff])\\s*$" }
+        { "type": "string", "enum": ["never", "on-unreachable", "always"] },
+        { "type": "boolean" }
       ]
     },
-    "rewrite_paths": { "type": "boolean", "description": "Rewrite remote paths in output to local paths." },
+    "rewrite_paths": { "type": "boolean", "default": true, "description": "Turn absolute paths into this project, in commands and task arguments, into the matching remote paths." },
     "defaults": {
-      "description": "Settings shared by tasks.",
+      "description": "Settings for every task.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "setup": { "$ref": "#/definitions/strings" },
-        "env": { "$ref": "#/definitions/env" },
-        "hosts": { "$ref": "#/definitions/strings" }
+        "setup": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Commands to run before each task's command, such as sourcing an environment." },
+        "env": { "allOf": [{ "$ref": "#/definitions/env" }], "description": "Environment variables. A task's own env wins." },
+        "hosts": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "The hosts list for tasks that have none of their own." }
       }
     },
     "sync": {
-      "description": "Files and directories to sync before a run.",
+      "description": "What rr copies to the host before a run, with rsync.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "respect_gitignore": { "type": "boolean", "default": true },
-        "exclude": { "$ref": "#/definitions/strings" },
-        "preserve": { "$ref": "#/definitions/strings" },
-        "flags": { "$ref": "#/definitions/strings" },
+        "respect_gitignore": { "type": "boolean", "default": true, "description": "Also exclude what the .gitignore in the project root matches." },
+        "exclude": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Files not to send, as rsync patterns. Replaces the default list." },
+        "preserve": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Files to keep on the host even when they are missing here, as rsync patterns. Replaces the default list." },
+        "flags": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Extra rsync flags." },
         "invalidations": {
-          "description": "Remove preserved directories when a lockfile changes.",
+          "description": "Directories to delete on the host when a lockfile is newer than they are, so they get installed again. Replaces the default list.",
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "lockfile": { "type": "string" },
-              "dirs": { "$ref": "#/definitions/strings" }
+              "lockfile": { "type": "string", "description": "Path in the project, such as package-lock.json." },
+              "dirs": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Directories inside the project, such as node_modules/." }
             }
           }
         },
-        "worktree_isolation": { "type": "boolean", "default": true },
-        "prune_worktrees": { "type": "boolean", "default": true }
+        "worktree_isolation": { "type": "boolean", "default": true, "description": "Give each linked git worktree its own directory on the host." },
+        "prune_worktrees": { "type": "boolean", "default": true, "description": "After a sync, remove synced directories nothing needs any more." }
       }
     },
     "lock": {
-      "description": "Control how runs share a host.",
+      "description": "The lock that lets one run at a time use a host.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -66,17 +66,23 @@
         "timeout": {
           "allOf": [{ "$ref": "#/definitions/lockDuration" }],
           "minimum": 0,
-          "not": { "$ref": "#/definitions/negativeDuration" },
-          "default": "5m"
+          "pattern": "^[^-]",
+          "default": "5m",
+          "description": "How long to wait for one host's lock."
         },
-        "wait_timeout": { "allOf": [{ "$ref": "#/definitions/lockDuration" }], "default": "5m" },
+        "wait_timeout": {
+          "allOf": [{ "$ref": "#/definitions/lockDuration" }],
+          "default": "5m",
+          "description": "How long to wait for any host when all of them are busy."
+        },
         "stale": {
           "allOf": [{ "$ref": "#/definitions/lockDuration" }],
           "minimum": 0,
-          "not": { "$ref": "#/definitions/negativeDuration" },
-          "default": "90s"
+          "pattern": "^[^-]",
+          "default": "90s",
+          "description": "How long after its holder's last sign of life a lock counts as abandoned."
         },
-        "dir": { "type": "string", "default": "/tmp/rr-locks" }
+        "dir": { "type": "string", "default": "/tmp/rr-locks", "description": "Directory on the host that holds the lock." }
       }
     },
     "tasks": {
@@ -89,9 +95,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "interval": { "allOf": [{ "$ref": "#/definitions/monitorDuration" }], "default": "1s" },
-        "timeout": { "allOf": [{ "$ref": "#/definitions/monitorDuration" }], "default": "8s" },
+        "interval": { "allOf": [{ "$ref": "#/definitions/monitorDuration" }], "default": "1s", "description": "Time between updates." },
+        "timeout": { "allOf": [{ "$ref": "#/definitions/monitorDuration" }], "default": "8s", "description": "How long to wait for one host." },
         "thresholds": {
+          "description": "Percentages at which a metric changes color.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -100,8 +107,9 @@
             "gpu": { "$ref": "#/definitions/threshold" }
           }
         },
-        "exclude": { "$ref": "#/definitions/nonblankStrings" },
+        "exclude": { "allOf": [{ "$ref": "#/definitions/nonblankStrings" }], "description": "Hosts to leave out." },
         "alerts": {
+          "description": "What to do when a metric goes over its critical threshold.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -110,15 +118,16 @@
             "flash": { "type": "boolean", "default": true },
             "cooldown": {
               "allOf": [{ "$ref": "#/definitions/monitorDuration" }],
-              "not": { "$ref": "#/definitions/negativeDuration" },
-              "default": "60s"
+              "pattern": "^([^-]|$)",
+              "default": "60s",
+              "description": "Shortest time between two alerts for the same host and metric."
             },
-            "on_alert": { "type": "string" }
+            "on_alert": { "type": "string", "description": "Local command to run on an alert. It gets RR_HOST, RR_METRIC and RR_VALUE." }
           }
         }
       }
     },
-    "require": { "$ref": "#/definitions/nonblankStrings" }
+    "require": { "allOf": [{ "$ref": "#/definitions/nonblankStrings" }], "description": "Tools every host needs for this project." }
   },
   "definitions": {
     "host": { "type": "string", "pattern": "^[^@/]*$", "description": "Host name from ~/.rr/config.yaml." },
@@ -135,11 +144,6 @@
       "type": "string",
       "description": "Go duration, such as 1m30s or 1.5h.",
       "pattern": "^[+-]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
-    },
-    "negativeDuration": {
-      "type": "string",
-      "description": "Negative durations of at least one nanosecond. Go truncates smaller fractions.",
-      "pattern": "^-(.*[a-z])?0*([1-9]|\\.(0{0,2}[1-9][0-9]*[uµμ]s|0{0,5}[1-9][0-9]*ms|0{0,8}[1-9][0-9]*[smh]))"
     },
     "lockDuration": {
       "oneOf": [
@@ -166,9 +170,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "description": { "type": "string" },
+        "description": { "type": "string", "description": "Shown by rr tasks and rr --help." },
         "run": { "type": "string", "description": "Shell command to run." },
         "steps": {
+          "description": "Commands to run one after another, instead of run.",
           "type": "array",
           "items": {
             "type": "object",
@@ -177,12 +182,12 @@
             "properties": {
               "name": { "type": "string" },
               "run": { "type": "string", "minLength": 1 },
-              "on_fail": { "type": "string", "enum": ["", "stop", "continue"], "default": "stop" }
+              "on_fail": { "type": "string", "enum": ["", "stop", "continue"], "default": "stop", "description": "Whether the steps after a failed one still run." }
             }
           }
         },
         "depends": {
-          "description": "Run prerequisites in order. A parallel group runs together.",
+          "description": "Tasks to run first, in order. Those in a parallel group run at the same time.",
           "type": "array",
           "items": {
             "oneOf": [
@@ -198,18 +203,18 @@
             ]
           }
         },
-        "hosts": { "$ref": "#/definitions/strings" },
-        "env": { "$ref": "#/definitions/env" },
-        "parallel": { "$ref": "#/definitions/strings" },
-        "setup": { "type": "string", "description": "Run once per host before its first subtask." },
-        "fail_fast": { "type": "boolean" },
-        "max_parallel": { "type": "integer" },
+        "hosts": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "The only hosts this task may run on." },
+        "env": { "allOf": [{ "$ref": "#/definitions/env" }], "description": "Environment variables for this task." },
+        "parallel": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Tasks to run at the same time, spread over the hosts." },
+        "setup": { "type": "string", "description": "Command to run before the task's own, once per host." },
+        "fail_fast": { "type": "boolean", "default": false, "description": "Stop the other tasks when one fails." },
+        "max_parallel": { "type": "integer", "default": 0, "description": "How many subtasks or shards may run at once. 0 means no limit." },
         "timeout": {
-          "description": "Time limit, such as 10m. rr ignores invalid durations.",
+          "description": "Time limit for the task's command, such as 10m.",
           "oneOf": [{ "type": "string" }, { "type": "number" }]
         },
-        "output": { "type": "string", "enum": ["", "progress", "stream", "verbose", "quiet"] },
-        "require": { "$ref": "#/definitions/strings" },
+        "output": { "type": "string", "enum": ["", "progress", "stream", "verbose", "quiet"], "default": "progress", "description": "How a parallel task shows its subtasks' output." },
+        "require": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Tools this task needs on the host." },
         "pull": {
           "description": "Copy files from the host after the task runs.",
           "type": "array",
@@ -228,9 +233,9 @@
             ]
           }
         },
-        "shards": { "type": "integer", "minimum": 0 },
+        "shards": { "type": "integer", "minimum": 0, "description": "Split run into this many commands and spread them over the hosts." },
         "replaces": {
-          "description": "Commands that rr hook should suggest this task for.",
+          "description": "Local commands this task stands in for. rr hook points coding agents from them to this task.",
           "type": "array",
           "items": {
             "oneOf": [
@@ -247,7 +252,7 @@
             ]
           }
         },
-        "forward_args": { "type": "boolean" }
+        "forward_args": { "type": "boolean", "default": false, "description": "Pass extra command line arguments on to every subtask." }
       },
       "if": { "required": ["depends"], "properties": { "depends": { "minItems": 1 } } },
       "then": {
