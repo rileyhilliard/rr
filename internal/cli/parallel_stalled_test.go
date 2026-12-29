@@ -34,7 +34,7 @@ func TestParallelStalledRelease(t *testing.T) {
 	t.Run("result last", func(t *testing.T) {
 		exit := stalledReleaseProcess(t, "finish")
 		require.Equal(t, 0, exit.code, exit.stderr)
-		assert.Equal(t, "PASS\n", exit.stdout, "only the test runner writes to stdout")
+		assert.Regexp(t, `^PASS\n(coverage: .*\n)?$`, exit.stdout, "only the test runner writes to stdout")
 		events := parsePhaseEvents(t, exit.stderr)
 		require.NotEmpty(t, events)
 		result := events[len(events)-1]
