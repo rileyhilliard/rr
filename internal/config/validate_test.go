@@ -842,6 +842,42 @@ func TestValidateHost_ExpandableVariablesAllowed(t *testing.T) {
 	assert.Contains(t, err.Error(), "unexpanded variable")
 }
 
+// A sync runs rm -rf on these dirs on the host.
+func TestValidate_InvalidationDirs(t *testing.T) {
+	tests := []struct {
+		dir   string
+		valid bool
+	}{
+		{"node_modules/", true},
+		{"/node_modules", true},
+		{"apps/web/node_modules", true},
+		{"apps/../node_modules", true},
+		{"..cache", true},
+		{"", false},
+		{"/", false},
+		{".", false},
+		{"./", false},
+		{"node_modules/..", false},
+		{"..", false},
+		{"../other", false},
+		{"/../other", false},
+		{"node_modules/../../other", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dir, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Sync.Invalidations = []LockfileInvalidation{{Lockfile: "bun.lock", Dirs: []string{"node_modules", tt.dir}}}
+			err := Validate(cfg)
+			if tt.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+			assert.Contains(t, err.Error(), fmt.Sprintf("'bun.lock' lists '%s'", tt.dir))
+		})
+	}
+}
+
 func TestValidate_Env(t *testing.T) {
 	validHost := Host{SSH: []string{"box"}, Dir: "/tmp/rr"}
 
