@@ -21,8 +21,8 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// signalingClient sends this process one SIGTERM, as the first command that
-// touches the lock runs.
+// signalingClient sends this process a SIGTERM twice, as GNU timeout does, when
+// the first command that touches the lock runs.
 type signalingClient struct {
 	sshutil.SSHClient
 	once sync.Once
@@ -32,7 +32,9 @@ func (c *signalingClient) Exec(cmd string) (stdout, stderr []byte, exitCode int,
 	if strings.Contains(cmd, "rr.lock") {
 		c.once.Do(func() {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
-			time.Sleep(100 * time.Millisecond) // the signal is delivered while the command runs
+			time.Sleep(5 * time.Millisecond)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // would end the test binary
+			time.Sleep(100 * time.Millisecond)             // the signal is delivered while the command runs
 		})
 	}
 	return c.SSHClient.Exec(cmd)

@@ -168,8 +168,9 @@ func sameReport(prev, run logRun, lines []string, more bool) bool {
 		return prev.closed == 0 || !pytestStartLine.MatchString(first)
 	case nodeRunner:
 		if run.closed == 0 && nodeResultPattern.MatchString(first) {
-			// In the spec reporter, results can follow the totals.
-			return !more
+			// In the spec reporter, results can follow the totals. A build
+			// prints "✔ Built client (300ms)", so one line isn't another run.
+			return !more || len(run.marks) == 1
 		}
 		// One node invocation can print both the spec and TAP reports.
 		return prev.closed > 0 && run.closed > 0 && lines[prev.closed-1][0] != lines[run.closed-1][0]

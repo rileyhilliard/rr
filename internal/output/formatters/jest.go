@@ -110,7 +110,7 @@ var (
 	jestTestFailPattern = regexp.MustCompile(`^\s*[✕✗×]\s+(.+?)(?:\s+\((\d+\s*m?s)\))?$`)
 
 	// Vitest's default reporter has a line per file: " ✓ src/a.test.ts (12 tests) 5ms"
-	vitestFilePattern = regexp.MustCompile(`^\s*[✓✔❯×]\s+.*\S\s+\(\d+ tests?(?: \|[^)]*)?\)(?:\s|$)`)
+	vitestFilePattern = regexp.MustCompile(`^\s*[✓✔❯×]\s+[^>]*\.\w+\s+\(\d+ tests?(?: \|[^)]*)?\)(?:\s|$)`)
 
 	// Failure header: "  ● should multiply numbers"
 	jestFailureHeaderPattern = regexp.MustCompile(`^\s*●\s+(.+)$`)

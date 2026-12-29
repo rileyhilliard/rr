@@ -75,6 +75,7 @@ func TestParseRunOutcome_SeveralRuns(t *testing.T) {
 		{"per-test fallback", "vitest run a && vitest run b", vitestPass + vitestStart + "  ✓ adds (2ms)\n", TestSummary{Passed: 20}},
 		{"node cut short", "vitest run && node --test", vitestPass + "TAP version 13\n# Subtest: adds\n", TestSummary{Passed: 19, Incomplete: true}},
 		{"node spec cut short", "vitest run && node --test", vitestPass + "✔ adds (0.3ms)\n", TestSummary{Passed: 19, Incomplete: true}},
+		{"build line after a node run", "node --test a && make build && node --test b", node + "✔ Built client (300ms)\nbuild failed\n", TestSummary{Passed: 6}},
 		{"second node run cut short", "node --test a; node --test b", node + "✔ adds (0.3ms)\n✔ subs (0.3ms)\n", TestSummary{Passed: 6, Incomplete: true}},
 		{"node results after the totals", "node --test a", node + "✔ adds (0.3ms)\n", TestSummary{Passed: 6}},
 		{"pytest per-test fallback", "vitest run && pytest -v", vitestPass + "a.py::test_x PASSED [100%]\n", TestSummary{Passed: 20}},
@@ -95,6 +96,14 @@ func TestParseRunOutcome_SeveralRuns(t *testing.T) {
 func TestParseRunOutcome_VitestCutShort(t *testing.T) {
 	log := " RUN  v3.2.4 /repo\n\n ✓ src/a.test.ts (12 tests) 5ms\n ✓ |unit| src/b.test.ts  (30 tests | 2 skipped) 9ms\n ✓ src/c.test.ts (1 test) 1ms\n"
 	assert.Nil(t, ParseRunOutcome("vitest run", "", []byte(log)).Summary)
+}
+
+// A test's own name can end like a line for a file.
+func TestParseRunOutcome_TestNamedLikeAFile(t *testing.T) {
+	jest := "  ✓ handles a batch (3 tests) (5 ms)\n  ✓ adds (2 ms)\n"
+	assert.Equal(t, &TestSummary{Passed: 2}, ParseRunOutcome("jest", "", []byte(jest)).Summary)
+	verbose := " RUN  v3.2.4 /repo\n\n ✓ src/a.test.ts > handles a batch (3 tests) 5ms\n ✓ src/a.test.ts > adds 1ms\n"
+	assert.Equal(t, &TestSummary{Passed: 2}, ParseRunOutcome("vitest run", "", []byte(verbose)).Summary)
 }
 
 func TestParseRunOutcome_FailuresAcrossRuns(t *testing.T) {
