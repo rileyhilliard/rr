@@ -147,45 +147,6 @@ func TestTryAcquire_DeadLocalHolderStolen(t *testing.T) {
 	require.NotNil(t, l)
 }
 
-func TestStealDeadHolderLock_HolderChangedNotStolen(t *testing.T) {
-	_, mock := newMockConnection("testhost")
-
-	pid := deadPid(t)
-
-	// Snapshot taken during the liveness check: dead local holder.
-	prev, err := NewLockInfo("rr old-run")
-	require.NoError(t, err)
-	prev.PID = pid
-
-	// By removal time the lock has been released and re-acquired by a
-	// live process - the steal must abort.
-	current, err := NewLockInfo("rr new-run")
-	require.NoError(t, err)
-	current.PID = 1
-	curJSON, _ := current.Marshal()
-	mock.GetFS().Mkdir("/tmp/rr.lock")
-	mock.GetFS().WriteFile("/tmp/rr.lock/info.json", curJSON)
-
-	assert.False(t, stealDeadHolderLock(mock, "/tmp/rr.lock", "/tmp/rr.lock/info.json", prev))
-	assert.True(t, mock.GetFS().Exists("/tmp/rr.lock"))
-}
-
-func TestStealDeadHolderLock_SameDeadHolderStolen(t *testing.T) {
-	_, mock := newMockConnection("testhost")
-
-	pid := deadPid(t)
-
-	info, err := NewLockInfo("rr old-run")
-	require.NoError(t, err)
-	info.PID = pid
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().Mkdir("/tmp/rr.lock")
-	mock.GetFS().WriteFile("/tmp/rr.lock/info.json", infoJSON)
-
-	assert.True(t, stealDeadHolderLock(mock, "/tmp/rr.lock", "/tmp/rr.lock/info.json", info))
-	assert.False(t, mock.GetFS().Exists("/tmp/rr.lock"))
-}
-
 // The steal notice goes to the caller's warn func once and nowhere else: the
 // lock package doesn't print, so structured output stays machine-readable.
 func TestDeadLocalHolderSteal_OnlyReportsThroughWarnFunc(t *testing.T) {

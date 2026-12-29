@@ -2,7 +2,7 @@ package lock
 
 import (
 	"encoding/json"
-	"strconv"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1111,7 +1111,7 @@ func TestIsLockStale_MtimeBased(t *testing.T) {
 	// Set up stat to return a recent mtime (not stale)
 	recentMtime := time.Now().Unix()
 	mock.SetCommandResponse(`.*stat.*`, sshtesting.CommandResponse{
-		Stdout:   []byte(strconv.Itoa(int(recentMtime)) + "\n"),
+		Stdout:   []byte(fmt.Sprintf("%d %d\n", recentMtime, time.Now().Unix())),
 		ExitCode: 0,
 	})
 
@@ -1125,7 +1125,7 @@ func TestIsLockStale_MtimeBased_Stale(t *testing.T) {
 	// Set up stat to return an old mtime (stale)
 	oldMtime := time.Now().Add(-10 * time.Minute).Unix()
 	mock.SetCommandResponse(`.*stat.*`, sshtesting.CommandResponse{
-		Stdout:   []byte(strconv.Itoa(int(oldMtime)) + "\n"),
+		Stdout:   []byte(fmt.Sprintf("%d %d\n", oldMtime, time.Now().Unix())),
 		ExitCode: 0,
 	})
 
@@ -1138,7 +1138,7 @@ func TestIsLockStale_FallbackToStarted(t *testing.T) {
 
 	// Stat returns 0 (can't determine mtime), fallback to Started
 	mock.SetCommandResponse(`.*stat.*`, sshtesting.CommandResponse{
-		Stdout:   []byte("0\n"),
+		Stdout:   []byte(fmt.Sprintf("0 %d\n", time.Now().Unix())),
 		ExitCode: 0,
 	})
 

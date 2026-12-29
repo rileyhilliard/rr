@@ -120,11 +120,12 @@ func DefaultConfig() Config {
 
 // Result holds the aggregate result of parallel execution.
 type Result struct {
-	TaskResults []TaskResult  // Results for each task
+	TaskResults []TaskResult  // Results for passed and failed tasks
 	Duration    time.Duration // Total wall-clock time
 	HostsUsed   []string      // Hosts that executed tasks
 	Passed      int           // Count of passed tasks
 	Failed      int           // Count of failed tasks
+	Skipped     int           // Tasks omitted from TaskResults because of fail-fast
 
 	// HostReached is whether rr connected to any host, even if nothing ran
 	// there. It's false for a run with no hosts.
@@ -133,7 +134,7 @@ type Result struct {
 
 // Success returns true if all tasks passed.
 func (r *Result) Success() bool {
-	return r.Failed == 0
+	return r.Failed == 0 && r.Skipped == 0
 }
 
 // TaskResult holds the result of a single task execution.

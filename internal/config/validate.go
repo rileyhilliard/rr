@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"path"
 	"regexp"
 	"runtime"
 	"slices"
@@ -118,6 +119,10 @@ func Validate(cfg *Config, opts ...ValidationOption) error {
 
 	if err := validateReplaces(cfg.Tasks); err != nil {
 		return errors.WrapWithCode(err, errors.ErrConfig, err.Error(), "Check 'replaces' in your .rr.yaml.")
+	}
+
+	if err := validateInvalidations(cfg.Sync.Invalidations); err != nil {
+		return errors.WrapWithCode(err, errors.ErrConfig, err.Error(), "List directories inside the project, like 'node_modules/', under 'sync.invalidations' in your .rr.yaml.")
 	}
 
 	// Validate lock config
@@ -543,6 +548,28 @@ func unclosedExpansion(v string) string {
 		}
 	}
 	return ""
+}
+
+// InvalidationPath is where dir, one of an invalidation's dirs, is in the
+// project. A leading slash means the project root. Sync has to delete this path
+// and not dir itself: "a/../b" is somewhere else when a is a symlink.
+func InvalidationPath(dir string) string {
+	return path.Clean(strings.TrimLeft(dir, "/"))
+}
+
+// validateInvalidations rejects a dir that isn't inside the project. A sync
+// runs rm -rf on these on the host, so "" would delete the whole project and
+// "../other" the directory next to it.
+func validateInvalidations(invalidations []LockfileInvalidation) error {
+	for _, inv := range invalidations {
+		for _, dir := range inv.Dirs {
+			clean := InvalidationPath(dir)
+			if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+				return fmt.Errorf("the invalidation for '%s' lists '%s', which isn't a directory inside the project", inv.Lockfile, dir)
+			}
+		}
+	}
+	return nil
 }
 
 // validateLock checks lock configuration.

@@ -175,6 +175,9 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 		return m.handleLockClaim(match[1], match[2], match[3])
 	}
 
+	if match := lockRemovePattern.FindStringSubmatch(cmd); match != nil {
+		return m.handleLockRemove(match[1], match[2], match[3])
+	}
 	if match := lockUpdatePattern.FindStringSubmatch(cmd); match != nil {
 		return nil, nil, 0, m.fs.WriteFile(match[1], []byte(match[2]))
 	}
@@ -234,6 +237,21 @@ var lockClaimPattern = regexp.MustCompile(`(?s)^f="([^"]+)"; set -C; .*? && exit
 // lockUpdatePattern matches the command that rewrites the lock's info file:
 // f="file"; printf '%s\n' '<json>' > "$f.new" && mv ...
 var lockUpdatePattern = regexp.MustCompile(`(?s)^f="([^"]+)"; printf '%s\\n' '(.*)' > "\$f\.new" && mv `)
+
+// lockRemovePattern matches the command that removes the lock if its info file
+// still has the given content: d="dir"; holder='<json>'; ... exit <held>; ...
+var lockRemovePattern = regexp.MustCompile(`(?s)^d="([^"]+)"; holder='(.*?)'; f="\$d/info\.json"; .*?\[ -d "\$d" \] \|\| exit (\d+)`)
+
+// handleLockRemove removes dir, or exits with held when its info file is
+// missing or names another holder. It doesn't look at the file's age.
+func (m *MockClient) handleLockRemove(dir, holder, held string) (stdout, stderr []byte, exitCode int, err error) {
+	content, readErr := m.fs.ReadFile(filepath.Join(dir, "info.json"))
+	if readErr != nil || strings.TrimRight(string(content), "\n") != holder {
+		exitCode, err = strconv.Atoi(held)
+		return nil, nil, exitCode, err
+	}
+	return nil, nil, 0, m.fs.Remove(dir)
+}
 
 // handleLockMkdir runs mkdir, and on failure exits with held when the
 // directory is there and failed when it isn't.

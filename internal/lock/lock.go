@@ -5,7 +5,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -271,15 +270,26 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 		}
 	}
 
+	// Whatever is decided below is about this holder. removeLockHeldBy leaves
+	// the lock alone if someone else has it by then. A file that can't be read
+	// has an age all the same, and a lock someone just took is never stale.
+	holder, err := readRawLockInfo(conn.Client, infoFile)
+	if err != nil && !errors.IsCode(err, errors.ErrLockFailed) {
+		log.Debug("couldn't look at the lock's holder: %v", err)
+		return false
+	}
+
 	// Fast path: lock held by a process on this machine that is no
 	// longer running (killed rr run) - steal immediately instead of
 	// waiting out the stale threshold.
-	if holderInfo, infoErr := readLockInfo(conn.Client, infoFile); infoErr == nil && holderInfo.IsDeadLocalHolder() {
-		log.Debug("detected dead local holder (pid %d), attempting removal", holderInfo.PID)
-		if stealDeadHolderLock(conn.Client, lockDir, infoFile, holderInfo) {
-			log.Debug("lock on %s stolen from dead local process (holder: %s)", conn.Name, holderInfo.Describe())
-			warn(fmt.Sprintf("Warning: removing lock on %s held by dead local process (%s)", conn.Name, holderInfo.Describe()))
+	if info, parseErr := ParseLockInfo(holder); parseErr == nil && info.IsDeadLocalHolder() {
+		log.Debug("detected dead local holder (pid %d), attempting removal", info.PID)
+		if removed, err := removeLockHeldBy(conn, lockDir, holder, 0); removed {
+			log.Debug("lock on %s stolen from dead local process (holder: %s)", conn.Name, info.Describe())
+			warn(fmt.Sprintf("Warning: removing lock on %s held by dead local process (%s)", conn.Name, info.Describe()))
 			return true
+		} else if err != nil {
+			log.Debug("failed to remove the dead holder's lock: %v", err)
 		}
 	}
 
@@ -287,13 +297,15 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 		return false
 	}
 	log.Debug("detected stale lock, attempting removal")
-	holder := readLockHolder(conn.Client, infoFile)
-	if err := forceRemove(conn.Client, lockDir); err != nil {
+	removed, err := removeLockHeldBy(conn, lockDir, holder, cfg.Stale)
+	if err != nil {
 		log.Debug("failed to remove stale lock: %v", err)
+	}
+	if !removed {
 		return false
 	}
-	log.Debug("stale lock on %s stolen (holder: %s)", conn.Name, holder)
-	warn(fmt.Sprintf("Warning: stealing stale lock on %s (holder: %s)", conn.Name, holder))
+	log.Debug("stale lock on %s stolen (holder: %s)", conn.Name, holderName(holder))
+	warn(fmt.Sprintf("Warning: stealing stale lock on %s (holder: %s)", conn.Name, holderName(holder)))
 	return true
 }
 
@@ -503,7 +515,7 @@ func IsLocked(conn *host.Connection, cfg config.LockConfig) bool {
 
 // IsHeld is IsLocked, except that a lock held by a process on this machine
 // that is no longer running counts as free: Acquire would steal it at once
-// (see stealDeadHolderLock), so it isn't holding anything up. It only reads.
+// (see stealAbandonedLock), so it isn't holding anything up. It only reads.
 func IsHeld(conn *host.Connection, cfg config.LockConfig) bool {
 	if !IsLocked(conn, cfg) {
 		return false
@@ -553,6 +565,15 @@ func GetLockInfo(conn *host.Connection, cfg config.LockConfig) *LockInfo {
 // tests can shorten it.
 var heartbeatInterval = 30 * time.Second
 
+// SetHeartbeatIntervalForTesting sets how often a holder touches its
+// info.json and returns a func that restores the old value. Don't call it
+// outside tests, or while a heartbeat is starting.
+func SetHeartbeatIntervalForTesting(d time.Duration) func() {
+	old := heartbeatInterval
+	heartbeatInterval = d
+	return func() { heartbeatInterval = old }
+}
+
 // StartHeartbeat spawns a goroutine that touches the info.json file every 30
 // seconds to prove the lock holder is still alive. Stale detection uses the
 // file's mtime, so regular touches keep the lock from being stolen.
@@ -574,7 +595,6 @@ func (l *Lock) StartHeartbeat() {
 	stopCh := l.heartbeatStop
 	doneCh := l.heartbeatDone
 	interval := heartbeatInterval
-	infoFile := filepath.Join(l.Dir, "info.json")
 
 	go func() {
 		defer close(doneCh)
@@ -587,12 +607,7 @@ func (l *Lock) StartHeartbeat() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				// -c: never create the file. It's only missing when the lock
-				// isn't ours any more, and an empty one would keep the next
-				// holder from claiming its new lock dir.
-				touchCmd := fmt.Sprintf("touch -c %q", infoFile)
-				_, _, _, err := l.conn.Client.Exec(touchCmd)
-				if err != nil {
+				if err := l.touchInfo(); err != nil {
 					consecutiveFailures++
 					debugf("heartbeat touch failed (%d consecutive): %v", consecutiveFailures, err)
 					if consecutiveFailures >= 3 {
@@ -605,6 +620,21 @@ func (l *Lock) StartHeartbeat() {
 			}
 		}
 	}()
+}
+
+// touchInfo is one heartbeat. It leaves another run's lock alone, or that would
+// stay fresh after its holder died. That's not a reason to stop: a read that
+// failed once looks the same.
+func (l *Lock) touchInfo() error {
+	l.infoMu.Lock()
+	defer l.infoMu.Unlock()
+	if _, held, err := l.stillOurs(); err != nil || !held {
+		return err
+	}
+	// -c: never create the file. If it went missing just now, an empty one would
+	// keep the next holder from claiming its new lock dir.
+	_, _, _, err := l.conn.Client.Exec(fmt.Sprintf("touch -c %q", filepath.Join(l.Dir, "info.json")))
+	return err
 }
 
 // StopHeartbeat stops the heartbeat goroutine. Idempotent and safe for
@@ -655,66 +685,57 @@ func (l *Lock) Release() error {
 	if l.released {
 		return nil
 	}
-	held, err := l.stillOurs()
+	current, held, err := l.stillOurs()
 	if err != nil {
 		return err
 	}
 	if held {
-		infoJSON, err := l.Info.Marshal()
+		// It can still change hands before the removal gets there.
+		held, err = removeLockHeldBy(l.conn, l.Dir, current, 0)
 		if err != nil {
-			return errors.WrapWithCode(err, errors.ErrLockFailed,
-				"Couldn't serialize lock info",
-				"This is unexpected - please report this bug!")
-		}
-		if err := removeOwnLock(l.conn, l.Dir, filepath.Join(l.Dir, "info.json"), infoJSON); err != nil {
 			return err
 		}
-	} else {
+	}
+	if !held {
 		debugf("the lock on %s isn't this run's any more, leaving it alone", l.conn.Name)
 	}
 	l.released = true
 	return nil
 }
 
-// stillOurs reads the lock's info.json and reports whether it names this run.
+// stillOurs reads the lock's info.json, returns it as it is on the host, and
+// reports whether it names this run.
 // What a run changes in its own info (Command, the job) doesn't matter to
 // sameHolder. A missing or unparseable file is a no. The caller holds infoMu,
 // so this run isn't halfway through writing the file itself.
 //
 // It returns an ErrSSH error when the command can't run, which says nothing
 // about the lock.
-func (l *Lock) stillOurs() (bool, error) {
+func (l *Lock) stillOurs() ([]byte, bool, error) {
 	infoFile := filepath.Join(l.Dir, "info.json")
 	stdout, stderr, exitCode, err := l.conn.Client.Exec(fmt.Sprintf("cat %q", infoFile))
 	if err != nil {
-		return false, errors.WrapWithCode(err, errors.ErrSSH,
+		return nil, false, errors.WrapWithCode(err, errors.ErrSSH,
 			fmt.Sprintf("Couldn't check who holds the lock on %s", l.conn.Name),
 			"Check your SSH connection.")
 	}
 	if exitCode != 0 {
 		debugf("no lock info on %s: %s", l.conn.Name, strings.TrimSpace(string(stderr)))
-		return false, nil
+		return nil, false, nil
 	}
 	current, err := ParseLockInfo(stdout)
 	if err != nil {
 		debugf("unreadable lock info on %s: %v", l.conn.Name, err)
-		return false, nil
+		return nil, false, nil
 	}
-	return l.Info != nil && sameHolder(l.Info, current), nil
+	return stdout, l.Info != nil && sameHolder(l.Info, current), nil
 }
 
-// removeOwnLock removes a lock dir this run holds. A removal that fails can
-// still have deleted info.json, and a lock that doesn't say whose it is never
-// goes stale. So it puts infoJSON back, unless there's an info.json already.
-func removeOwnLock(conn *host.Connection, lockDir, infoFile string, infoJSON []byte) error {
-	removeErr := forceRemove(conn.Client, lockDir)
-	if removeErr == nil {
-		return nil
-	}
-	if _, err := claimLock(conn, infoFile, infoJSON, ""); err != nil {
-		debugf("couldn't restore %s after a failed removal: %v", infoFile, err)
-	}
-	return removeErr
+// mtimeOf is shell that prints when file was last written, in Unix seconds, or
+// 0 when it's missing or neither GNU nor BSD stat works. file goes in double
+// quotes, so it can be a variable.
+func mtimeOf(file string) string {
+	return fmt.Sprintf(`stat -c %%Y "%[1]s" 2>/dev/null || stat -f %%m "%[1]s" 2>/dev/null || echo 0`, file)
 }
 
 // UpdateCommand updates the command field in the lock info file.
@@ -764,7 +785,7 @@ func (l *Lock) SetJobPGID(pgid int) error {
 // lock. When the host can't write the file (ErrLockFailed), the old one stays:
 // without a readable file Release wouldn't know the lock as ours.
 func (l *Lock) writeInfo() error {
-	held, err := l.stillOurs()
+	_, held, err := l.stillOurs()
 	if err != nil {
 		return err
 	}
@@ -829,8 +850,10 @@ func LockDir(cfg config.LockConfig) string {
 //
 // Primary check: file mtime via stat. With heartbeat enabled, the holder
 // touches info.json every 30s, so mtime reflects when the holder was last
-// alive. Falls back to the Started timestamp in info.json for backwards
-// compatibility with locks created before heartbeat support.
+// alive. The host works out both times, since this machine's clock can differ
+// from its by more than the threshold. Falls back to the Started timestamp in
+// info.json for backwards compatibility with locks created before heartbeat
+// support.
 //
 // We err on the side of "not stale" when we can't read the file - better to
 // wait for a lock that might be legitimate than to break into an active one.
@@ -843,17 +866,14 @@ func isLockStale(client sshutil.SSHClient, infoFile string, staleThreshold time.
 	}
 
 	// Try mtime-based check first (works with heartbeat)
-	statCmd := fmt.Sprintf(
-		`f=%q; if [ -f "$f" ]; then stat -c "%%Y" "$f" 2>/dev/null || stat -f "%%m" "$f" 2>/dev/null || echo 0; else echo 0; fi`,
-		infoFile,
-	)
+	statCmd := fmt.Sprintf("f=%q; m=$(%s); echo \"$m $(date +%%s)\"", infoFile, mtimeOf("$f"))
 	stdout, _, exitCode, err := client.Exec(statCmd)
 	debugf("isLockStale: stat cmd exitCode=%d, err=%v, stdout=%q", exitCode, err, string(stdout))
 
 	if err == nil && exitCode == 0 {
-		mtimeStr := strings.TrimSpace(string(stdout))
-		if mtime, parseErr := strconv.ParseInt(mtimeStr, 10, 64); parseErr == nil && mtime > 0 {
-			age := time.Since(time.Unix(mtime, 0))
+		var mtime, now int64
+		if _, scanErr := fmt.Sscan(string(stdout), &mtime, &now); scanErr == nil && mtime > 0 {
+			age := time.Duration(now-mtime) * time.Second
 			isStale := age > staleThreshold
 			debugf("isLockStale: mtime-based age=%s, threshold=%s, isStale=%v", age, staleThreshold, isStale)
 			return isStale && !holderHasLiveLocalJob(client, infoFile)
@@ -1021,8 +1041,8 @@ func claimLock(conn *host.Connection, infoFile string, infoJSON []byte, guard st
 	return false, lockFailedError(conn.Name, "write the lock info file", infoFile, exitCode, stderr)
 }
 
-// readLockInfo reads and parses the lock info file.
-func readLockInfo(client sshutil.SSHClient, infoFile string) (*LockInfo, error) {
+// readRawLockInfo reads the lock info file as it is.
+func readRawLockInfo(client sshutil.SSHClient, infoFile string) ([]byte, error) {
 	stdout, _, exitCode, err := client.Exec(fmt.Sprintf("cat %q 2>/dev/null", infoFile))
 	if err != nil {
 		return nil, err
@@ -1030,7 +1050,16 @@ func readLockInfo(client sshutil.SSHClient, infoFile string) (*LockInfo, error) 
 	if exitCode != 0 {
 		return nil, errors.New(errors.ErrLockFailed, "lock info file not readable", "")
 	}
-	return ParseLockInfo(stdout)
+	return stdout, nil
+}
+
+// readLockInfo reads and parses the lock info file.
+func readLockInfo(client sshutil.SSHClient, infoFile string) (*LockInfo, error) {
+	content, err := readRawLockInfo(client, infoFile)
+	if err != nil {
+		return nil, err
+	}
+	return ParseLockInfo(content)
 }
 
 // describeLockHolder returns a rich holder description (command, age,
@@ -1045,32 +1074,24 @@ func describeLockHolder(client sshutil.SSHClient, infoFile string) string {
 
 // readLockHolder reads the lock info file and returns a description of the holder.
 func readLockHolder(client sshutil.SSHClient, infoFile string) string {
-	stdout, _, exitCode, err := client.Exec(fmt.Sprintf("cat %q 2>/dev/null", infoFile))
-	if err != nil || exitCode != 0 {
+	content, err := readRawLockInfo(client, infoFile)
+	if err != nil {
 		return "unknown"
 	}
-
-	info, err := ParseLockInfo(stdout)
-	if err != nil {
-		// Fall back to raw content
-		return strings.TrimSpace(string(stdout))
-	}
-
-	return info.String()
+	return holderName(content)
 }
 
-// stealDeadHolderLock removes a lock previously observed to be held by a
-// dead local process, re-reading the info file immediately before removal
-// and aborting if the holder changed in the meantime. This narrows the
-// window where the dead holder's lock is released and re-acquired by a live
-// process between the liveness check and the rm -rf, which would steal a
-// live lock. Returns true when the lock was removed.
-func stealDeadHolderLock(client sshutil.SSHClient, lockDir, infoFile string, prev *LockInfo) bool {
-	current, err := readLockInfo(client, infoFile)
-	if err != nil || !sameHolder(prev, current) || !current.IsDeadLocalHolder() {
-		return false
+// holderName describes the holder that an info file with this content names,
+// or gives the content itself when it doesn't parse.
+func holderName(content []byte) string {
+	if len(content) == 0 {
+		return "unknown"
 	}
-	return forceRemove(client, lockDir) == nil
+	info, err := ParseLockInfo(content)
+	if err != nil {
+		return strings.TrimSpace(string(content))
+	}
+	return info.String()
 }
 
 // sameHolder reports whether two lock info snapshots describe the same
@@ -1079,23 +1100,4 @@ func sameHolder(a, b *LockInfo) bool {
 	return a.PID == b.PID && a.Started.Equal(b.Started) &&
 		a.MachineToken == b.MachineToken &&
 		a.Hostname == b.Hostname && a.User == b.User
-}
-
-// forceRemove removes a directory and all its contents.
-func forceRemove(client sshutil.SSHClient, dir string) error {
-	rmCmd := fmt.Sprintf("rm -rf %q", dir)
-	debugf("forceRemove: executing %s", rmCmd)
-	_, stderr, exitCode, err := client.Exec(rmCmd)
-	debugf("forceRemove: exitCode=%d, stderr=%q, err=%v", exitCode, string(stderr), err)
-	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrSSH,
-			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
-			"Check your SSH connection.")
-	}
-	if exitCode != 0 {
-		return errors.New(errors.ErrLockFailed,
-			fmt.Sprintf("Couldn't remove lock directory at %s", dir),
-			fmt.Sprintf("Remote error: %s", string(stderr)))
-	}
-	return nil
 }

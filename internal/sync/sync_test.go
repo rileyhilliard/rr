@@ -1484,6 +1484,16 @@ func TestInvalidateStaleDirectories_Idempotent(t *testing.T) {
 	assert.Equal(t, 1, client.rmCount("node_modules"), "second call must not rm again")
 }
 
+// "apps/.." is outside the project when apps is a symlink on the host.
+func TestInvalidateStaleDirectories_DeletesTheCleanedPath(t *testing.T) {
+	localDir, conn, client := invalidationFixture(t)
+	invalidations := []config.LockfileInvalidation{{Lockfile: "bun.lock", Dirs: []string{"/apps/../node_modules/"}}}
+
+	require.NoError(t, invalidateStaleDirectories(conn, localDir, invalidations, nil, false))
+	assert.Equal(t, 1, client.rmCount("/root/rr/myapp/node_modules"))
+	assert.Zero(t, client.rmCount(".."))
+}
+
 func TestInvalidateStaleDirectories_MissingRemoteDirIsSilent(t *testing.T) {
 	localDir, conn, client := invalidationFixture(t)
 	require.NoError(t, client.GetFS().Remove("/root/rr/myapp/node_modules"))

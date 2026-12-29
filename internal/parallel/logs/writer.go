@@ -28,6 +28,7 @@ type SummaryJSON struct {
 	Duration    string           `json:"duration"`
 	Passed      int              `json:"passed"`
 	Failed      int              `json:"failed"`
+	Skipped     int              `json:"skipped,omitempty"`
 	Total       int              `json:"total"`
 	HostsUsed   []string         `json:"hosts_used"`
 	TaskResults []TaskResultJSON `json:"task_results"`
@@ -171,7 +172,8 @@ func (w *LogWriter) WriteSummary(result *parallel.Result, taskName string) error
 		Duration:    result.Duration.String(),
 		Passed:      result.Passed,
 		Failed:      result.Failed,
-		Total:       len(result.TaskResults),
+		Skipped:     result.Skipped,
+		Total:       result.Passed + result.Failed + result.Skipped,
 		HostsUsed:   result.HostsUsed,
 		TaskResults: make([]TaskResultJSON, len(result.TaskResults)),
 	}

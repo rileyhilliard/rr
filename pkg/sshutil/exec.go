@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -94,9 +93,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	session.Stderr = stderr
 
 	var reporter *pidReporter
+	watched := &watchedCommand{client: c}
 	remoteCmd := cmd
 	if ctx.Done() != nil {
-		watched := &watchedCommand{client: c}
 		defer watched.end()
 		reporter = newPIDReporter(stderr, watched.started)
 		session.Stderr = reporter
@@ -139,7 +138,8 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 			}
 			// A background process can hold the output open after the command
 			// has exited, so check for the command itself.
-			if timedOut || c.exited(reporter.shell()) {
+			over := timedOut || c.exited(reporter.shell())
+			if over {
 				// Before the wait, for the same reason.
 				c.killGroups(groups)
 				select {
@@ -148,6 +148,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 				}
 			}
 			session.Close()
+			if !over {
+				watched.leave()
+			}
 			return 130, ctx.Err()
 		}
 	case runErr := <-done:
@@ -156,11 +159,11 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 }
 
 // pidReporter passes a command's stderr through, except for the line in which
-// the command's own shell says its process ID.
+// the command's own shell says its process ID and that of its guard.
 type pidReporter struct {
 	marker   string
-	reported func(pid int) // called once, when the shell has said its pid
-	pid      atomic.Int64  // outside mu, which a Write that blocks holds
+	reported func(shell, guard int) // called once, when the shell has said its pid
+	pid      atomic.Int64           // the shell's; outside mu, which a Write that blocks holds
 
 	mu      sync.Mutex
 	out     io.Writer
@@ -168,17 +171,22 @@ type pidReporter struct {
 	seen    bool
 }
 
-func newPIDReporter(out io.Writer, reported func(pid int)) *pidReporter {
+func newPIDReporter(out io.Writer, reported func(shell, guard int)) *pidReporter {
 	if out == nil {
 		out = io.Discard
 	}
 	return &pidReporter{out: out, reported: reported, marker: "rr-shell-" + rand.Text() + ":"}
 }
 
-// wrap makes cmd report the process ID of the login shell sshd runs it in. The
-// inner sh is that shell's child, and works from shells without $$, like fish.
+// wrap makes cmd start with a guard (see guardScript), and report the process
+// IDs of the login shell sshd runs it in and of the guard. The inner sh is that
+// shell's child, and works from shells without $$, like fish.
+//
+// When nobody reads stderr this early, the connection dropped while the login
+// shell was starting. Then cmd doesn't run at all.
 func (r *pidReporter) wrap(cmd string) string {
-	return fmt.Sprintf(`sh -c 'echo "%s$PPID" >&2'; %s`, r.marker, cmd)
+	return fmt.Sprintf(`sh -c '%s echo "%s$PPID $!" >&2' rr-guard '%s' || exit 1; %s`,
+		oneLine(guardScript), r.marker, oneLine(watchedTargets), cmd)
 }
 
 func (r *pidReporter) Write(p []byte) (int, error) {
@@ -192,14 +200,15 @@ func (r *pidReporter) Write(p []byte) (int, error) {
 	if !ok {
 		return len(p), nil
 	}
-	pid, rest, ok := bytes.Cut(rest, []byte("\n"))
+	pids, rest, ok := bytes.Cut(rest, []byte("\n"))
 	if !ok {
 		return len(p), nil
 	}
 	r.seen = true
-	n, _ := strconv.Atoi(string(pid)) // 0 means unknown
-	r.pid.Store(int64(n))
-	r.reported(n)
+	var shell, guard int // 0 means unknown
+	_, _ = fmt.Sscan(string(pids), &shell, &guard)
+	r.pid.Store(int64(shell))
+	r.reported(shell, guard)
 	r.pending = slices.Concat(before, rest)
 	return len(p), r.release()
 }

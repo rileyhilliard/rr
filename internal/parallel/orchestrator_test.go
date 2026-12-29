@@ -150,7 +150,7 @@ func TestOrchestrator_LocalExecution_FailFast(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotNil(t, result)
-	// Only one task should have run due to fail-fast
+	assert.Equal(t, 1, result.Skipped)
 	assert.Equal(t, 1, len(result.TaskResults))
 	assert.Equal(t, 0, result.Passed)
 	assert.Equal(t, 1, result.Failed)
@@ -305,6 +305,11 @@ func TestResult_Success(t *testing.T) {
 		{
 			name:   "one failure",
 			result: Result{Passed: 4, Failed: 1},
+			want:   false,
+		},
+		{
+			name:   "skipped task",
+			result: Result{Passed: 1, Skipped: 1},
 			want:   false,
 		},
 		{

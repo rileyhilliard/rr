@@ -70,6 +70,37 @@ func TestKilledRR_StopsRemoteCommand(t *testing.T) {
 	}
 }
 
+// rr can die before the watcher is up (#351). Here it never is, because the
+// connection has no session left for it.
+func TestClosedConnection_StopsCommandWithoutWatcher(t *testing.T) {
+	observer := GetSSHConnection(t)
+	waitForWatchers(t, observer, false)
+	client := dialSecond(t)
+	for range maxSessions - 1 {
+		_, err := client.NewSession()
+		require.NoError(t, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stdout := &lockedBuffer{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.ExecStreamContext(ctx, printShellAndJob, stdout, io.Discard)
+		done <- err
+	}()
+	pids := strings.Fields(waitForLine(t, stdout))
+	require.Len(t, pids, 2)
+	killRemoteAtEnd(t, observer, pids...)
+
+	client.Close()
+	assert.True(t, sshutil.IsConnectionLost(<-done))
+	for i, what := range []string{"the command", "its background process"} {
+		assert.Eventually(t, func() bool { return !remoteRunning(t, observer, pids[i]) },
+			15*time.Second, 200*time.Millisecond, "%s (pid %s) outlived the connection", what, pids[i])
+	}
+}
+
 // What a finished command left running was left on purpose.
 func TestClosedConnection_SparesBackgroundProcessOfFinishedCommand(t *testing.T) {
 	observer := GetSSHConnection(t)
