@@ -12,7 +12,7 @@ This document covers breaking changes and upgrade instructions between versions.
 ## Contents
 
 - [Version compatibility](#version-compatibility)
-- [Upgrading from v0.31.4](#upgrading-from-v0314-hosts-that-dont-answer-json-of-rr-ps-and-rr-monitor)
+- [Upgrading to v0.32.0](#upgrading-to-v0320-hosts-that-dont-answer-json-of-rr-ps-and-rr-monitor)
 - [Upgrading to v0.31.0](#upgrading-to-v0310-host-cleanup-lock_failed-reserved-names)
 - [Upgrading from v0.28.0](#upgrading-from-v0280-local-host-routing-task-pins-config-search-lock-interrupts)
 - [Upgrading to v0.27.0](#upgrading-to-v0270-doctor-exit-codes-error-codes-case-sensitive-names)
@@ -37,7 +37,7 @@ When the schema changes in incompatible ways, the version number bumps. rr refus
 
 rr is pre-1.0, so breaking changes ship in minor releases. [CHANGELOG.md](../CHANGELOG.md) has the full detail for each version.
 
-## Upgrading from v0.31.4 (hosts that don't answer, JSON of rr ps and rr monitor)
+## Upgrading to v0.32.0 (hosts that don't answer, JSON of rr ps and rr monitor)
 
 **`rr ps` and `rr monitor --once --json` report a total failure on stdout.** When no host answers, stdout has one document with `success: false`, the hosts in `data` and the `error`, and stderr has nothing. A script that read the error from stderr needs to read stdout.
 
@@ -45,7 +45,7 @@ rr is pre-1.0, so breaking changes ship in minor releases. [CHANGELOG.md](../CHA
 
 **Loops around `rr ps`, `rr status` and `rr monitor --once` are refused.** After 20 looks at a host within a minute they fail with `RATE_LIMITED`. Use `rr monitor --json`, which follows the hosts over one login, or poll less often than every 3 seconds.
 
-**`rr monitor --json` doesn't need `--once`.** Without it, the command keeps writing readings for 30 minutes, or for as long as `--for` says. `--once` can't be combined with `--interval`.
+**`rr monitor --json` doesn't need `--once`.** Without it, the command keeps writing readings for 30 minutes, or for as long as `--for` says. `--once` can't be combined with `--interval`. `rr monitor` alone, without a terminal, is an error.
 
 **A subtask's log has stdout and stderr in the order they arrived.** Scripts that expected all of stdout first need a change.
 
