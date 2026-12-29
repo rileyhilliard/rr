@@ -58,7 +58,7 @@ func TestLoadHungSample(t *testing.T) {
 		go func() { result <- stop() }()
 		select {
 		case got := <-result:
-			assert.Equal(t, &Summary{Cores: 2, CPUAvg: 50, CPUPeak: 50, MemPeak: 50, Samples: 2, Gaps: 2}, got)
+			assert.Equal(t, &Summary{Cores: 2, CPUAvg: 50, CPUPeak: 50, MemPeak: 50, Samples: 2, Gaps: 1}, got)
 		case <-time.After(time.Second):
 			t.Fatal("result waited for the hung sample")
 		}

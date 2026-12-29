@@ -49,34 +49,54 @@ func (s *Sampler) collect(ctx context.Context, client sshutil.SSHClient, every t
 	defer ticker.Stop()
 	answers := make(chan sample, 1)
 	var samples []sample
-	attempts := 0
+	gaps := 0
+	waiting := false // for the answer to the last tick's request
+	take := func(p sample) {
+		waiting = false
+		if p.cores == 0 {
+			gaps++
+			return
+		}
+		samples = append(samples, p)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			done <- s.finish(client, samples, attempts-len(samples), start, time.Now())
+			select {
+			case p := <-answers:
+				take(p)
+			default: // a request that the command's end cut off isn't a gap
+			}
+			done <- s.finish(client, samples, gaps, start, time.Now())
 			return
 		case at := <-ticker.C:
-			attempts++
-			if ctx.Err() == nil && s.busy.CompareAndSwap(false, true) {
-				go s.ask(ctx, client, at, every, answers)
+			if waiting || !s.busy.CompareAndSwap(false, true) {
+				gaps++
+				continue
 			}
+			waiting = true
+			go s.ask(ctx, client, at, every, answers)
 		case p := <-answers:
-			samples = append(samples, p)
+			take(p)
 		}
 	}
 }
 
-// Leave failed and late samples out. Each tick without a reading counts
-// as a gap. Only the request itself knows when the session is free again.
+// ask always answers while the command runs, with an empty sample when the
+// reading failed or was late. Only the request itself knows when the session
+// is free again.
 func (s *Sampler) ask(ctx context.Context, client sshutil.SSHClient, at time.Time, limit time.Duration, answers chan<- sample) {
-	ctx, cancel := context.WithDeadline(ctx, at.Add(limit))
+	limited, cancel := context.WithDeadline(ctx, at.Add(limit))
 	defer cancel()
-	p, err := host.Await(ctx, limit, func() (sample, error) {
+	p, err := host.Await(limited, limit, func() (sample, error) {
 		defer s.busy.Store(false)
-		return read(ctx, client)
+		return read(limited, client)
 	})
-	if err != nil || ctx.Err() != nil || p.cores == 0 {
-		return
+	if ctx.Err() != nil {
+		return // cut off by the command's end
+	}
+	if err != nil || limited.Err() != nil {
+		p = sample{}
 	}
 	p.at = at
 	select {

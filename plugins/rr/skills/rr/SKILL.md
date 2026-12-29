@@ -227,6 +227,7 @@ Useful `details` keys on the result event:
 | `failures` | Failed tests with `name`, `file` (file:line), `message` |
 | `rerun` | The command that runs only the failed files again |
 | `timing` | Seconds spent on `connect_s`, `queue_s` (waiting for other runs), `sync_s`, `setup_s` and `exec_s`. Parallel runs have them per host, plus each subtask's `start_s` and `exec_s` |
+| `load` | How busy the host was during the command: `cpu_avg_pct`, `cpu_peak_pct`, `cpu_last_20s_pct`, `mem_peak_pct` and `cores`. Parallel runs have it per subtask, in `timing.tasks` |
 | `no_tests` | The runner collected zero tests. `message` says what matched nothing. Exit code may still be 0. |
 | `piped_exit_code` | Zero tests, or failed tests with exit code 0, plus a pipe: the exit code is the last pipeline stage's, not the runner's |
 | `log_file` | Full raw output (`~/.rr/logs/...`). Read it instead of rerunning. |

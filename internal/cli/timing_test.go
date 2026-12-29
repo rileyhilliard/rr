@@ -314,5 +314,5 @@ func TestLoadOnOneLogin(t *testing.T) {
 
 func checkLoad(t *testing.T, details map[string]any) {
 	t.Helper()
-	assert.Equal(t, map[string]any{"cores": 1.0, "cpu_avg_pct": 25.0, "cpu_peak_pct": 25.0, "mem_peak_pct": 70.0, "samples": 2.0, "gaps": 1.0}, details["load"])
+	assert.Equal(t, map[string]any{"cores": 1.0, "cpu_avg_pct": 25.0, "cpu_peak_pct": 25.0, "mem_peak_pct": 70.0, "samples": 2.0}, details["load"])
 }

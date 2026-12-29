@@ -135,6 +135,7 @@ The `details` object on the result event can include:
 |-----|---------|
 | `exec_duration_s` | Time spent running the command |
 | `timing` | Where the time went, in seconds: `{connect_s, queue_s, sync_s, setup_s, exec_s}`. `queue_s` is time spent waiting for other runs. For a parallel run, see below |
+| `load` | How busy the host was while the command ran: `{cores, cpu_avg_pct, cpu_peak_pct, cpu_last_20s_pct, mem_peak_pct, samples}`. Percentages are of the whole machine, so one busy core of 10 is 10. A low `cpu_last_20s_pct` next to a high average means the end of the run used few cores, often one long test file. rr samples every 5 seconds over the run's own connection, so a command under about 10 seconds has no `load`, and one under 25 has no `cpu_last_20s_pct`. `gaps` counts samples that failed. Not there for `--local` runs and fallbacks |
 | `log_file` | Raw output log for this run |
 | `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output. A command that runs several of them, or one several times, has the tests of all runs added up. `incomplete: true` means a run ended without its totals, or the log has another runner's report that the command doesn't name, so the counts can be too low |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |

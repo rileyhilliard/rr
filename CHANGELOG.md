@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `rr monitor --json` follows the hosts and writes a JSON line with CPU, RAM and who holds each host every `--interval`, for as long as `--for` says. It logs in to each host once, where a loop around `rr monitor --once` logs in every time.
 - `details.timing` in every result: seconds spent connecting, waiting for other runs, syncing, in `setup` and in the command. A parallel run has them per host, plus when each subtask started. It's in `summary.json` too. (#360)
+- `details.load` in the result: average and peak CPU, CPU during the last 20 seconds, and peak memory of the host while the command ran. Parallel runs have it per subtask, in `timing.tasks`. (#360)
 - `details.rerun`: the command that runs only the failed test files again, such as `rr test src/cart.test.ts`. It's left out when rr isn't sure that it works. (#365)
 - `shard_with_args: true` on a task with `shards:` splits runs with arguments too. `--dry-run` of a run that args keep whole says how to split it. (#371)
 - `incomplete: true` in `details.summary` when the test counts can be too low. (#367)
@@ -22,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rr status` calls a host healthy only when it answers a command, and says whether it's `free`, `busy`, `not_answering` or `unreachable`. `selected` is the first free host, or the first busy one. It used to be the first that accepted a connection. (#359)
 - When no host answers, `rr ps` and `rr monitor --once --json` write one JSON document to stdout, with the hosts and the error. They wrote `success: true` there, or nothing, and the error to stderr. (#359)
 - `rr monitor` without a terminal is an error that names the JSON forms. It used to try to draw the dashboard.
+- A group of parallel dependencies runs at most 7 at once on an SSH host. It was 8. The CPU and memory samples need an SSH session too.
 - Messages about a held lock show at most 60 characters of the holder's command. `details.holders` has the whole command. (#365)
 - A subtask's log has stdout and stderr in the order they arrived, also after the subtask has ended.
 
