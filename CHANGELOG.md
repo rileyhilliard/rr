@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A relative `--config` path ran local parallel tasks in the home directory. The project root is now the config's directory, as with an absolute path.
+
 ## [0.31.4] - 2026-12-29
 
 Update rr on every machine that shares your hosts. The lock fixes below only hold between runs that have them.

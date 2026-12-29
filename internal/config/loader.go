@@ -199,7 +199,7 @@ func parseGlobalConfig(raw map[string]interface{}, path string) (*GlobalConfig, 
 // 2. .rr.yaml in current directory
 // 3. .rr.yaml in parent directories (stops at git root or home)
 //
-// Returns the path to the config file, or empty string if not found. When
+// Returns the absolute path to the config file, or empty string if not found. When
 // the search stops at the git top level and a .rr.yaml above it sits inside
 // an enclosing checkout, that file belongs to another checkout, and Find
 // returns an ErrConfigNotFound error naming it instead of an empty path.
@@ -217,7 +217,15 @@ func Find(explicit string) (string, error) {
 				"Can't access config file at "+explicit,
 				"Looks like a permissions issue. Check you have read access.")
 		}
-		return explicit, nil
+		// The project root is derived from this path and used as the working
+		// directory of commands, which do not start where rr was invoked.
+		abs, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", errors.WrapWithCode(err, errors.ErrConfig,
+				"Can't figure out what directory you're in",
+				"This is unusual - check your directory permissions.")
+		}
+		return abs, nil
 	}
 
 	// 2. Current directory
