@@ -87,24 +87,37 @@ func TestStalled_CanceledBeforeAcquiring(t *testing.T) {
 	}
 }
 
-// A missing exit status can also mean the lock was taken but its reply was
-// lost. This run's own directory shouldn't be left to go stale.
+// The command that takes the lock can fail after it took it: the reply gets
+// lost, or something on the host kills it. This run's own lock shouldn't be
+// left to go stale.
 func TestFailedLockCommandRemovesItsOwnLock(t *testing.T) {
-	cfg, conn := freeLocalLock(t, time.Minute)
-	dropped := errors.New("lost the reply")
-	scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-		out, stderr, code, err := local.Exec(cmd)
-		if makesLockDir(cfg, cmd) && err == nil && code == 0 {
-			return nil, nil, -1, dropped
-		}
-		return out, stderr, code, err
-	})
+	for name, failure := range map[string]struct {
+		code int
+		err  error
+	}{
+		"no exit code": {-1, errors.New("lost the reply")},
+		"killed":       {137, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, conn := freeLocalLock(t, time.Minute)
+			scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+				out, stderr, code, err := local.Exec(cmd)
+				if makesLockDir(cfg, cmd) && err == nil && code == 0 {
+					return nil, nil, failure.code, failure.err
+				}
+				return out, stderr, code, err
+			})
 
-	held, err := TryAcquire(conn, cfg, "test")
+			held, err := TryAcquire(conn, cfg, "test")
 
-	assert.Nil(t, held)
-	require.ErrorIs(t, err, dropped)
-	assert.NoDirExists(t, LockDir(cfg))
+			assert.Nil(t, held)
+			require.Error(t, err)
+			if failure.err != nil {
+				require.ErrorIs(t, err, failure.err)
+			}
+			assert.NoDirExists(t, LockDir(cfg))
+		})
+	}
 }
 
 // A yield can stall before the run even gets to wait for the lock again.

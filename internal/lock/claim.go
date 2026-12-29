@@ -88,10 +88,7 @@ func (a *asker) claimLock(lockDir string, infoJSON []byte, guard string) (bool, 
 			if a.noAnswer != nil {
 				return false, err
 			}
-			// Without an exit code the directory could be another run's.
-			if _, _, cleanupErr := a.removeLockHeldBy(lockDir, infoJSON, 0, ignoreJobs); cleanupErr != nil {
-				debugf("couldn't clean up %s after a failed claim: %v", lockDir, cleanupErr)
-			}
+			a.removeIfOurs(lockDir, infoJSON)
 			return false, lockCommandError(err)
 		}
 		switch answer.ExitCode {
@@ -106,13 +103,21 @@ func (a *asker) claimLock(lockDir string, infoJSON []byte, guard string) (bool, 
 		case cantGiveLockBack:
 			return false, lockFailedError(a.conn.Name, "give the lock back to the run it's reserved for in", lockDir, answer.ExitCode, answer.Stderr)
 		default:
-			if answer.ExitCode == exitClaimFailed {
-				if err := a.removeOwnLock(lockDir, infoFile, infoJSON); err != nil {
-					debugf("couldn't clean up %s after a failed claim: %v", lockDir, err)
-				}
+			if answer.ExitCode != exitClaimFailed { // killed, for one
+				a.removeIfOurs(lockDir, infoJSON)
+			} else if err := a.removeOwnLock(lockDir, infoFile, infoJSON); err != nil {
+				debugf("couldn't clean up %s after a failed claim: %v", lockDir, err)
 			}
 			return false, lockFailedError(a.conn.Name, "write the lock info file", infoFile, answer.ExitCode, answer.Stderr)
 		}
+	}
+}
+
+// removeIfOurs cleans up after a claim that failed without saying how far it
+// got. The directory could be another run's, so info.json has to be this one's.
+func (a *asker) removeIfOurs(lockDir string, infoJSON []byte) {
+	if _, _, err := a.removeLockHeldBy(lockDir, infoJSON, 0, ignoreJobs); err != nil {
+		debugf("couldn't clean up %s after a failed claim: %v", lockDir, err)
 	}
 }
 
