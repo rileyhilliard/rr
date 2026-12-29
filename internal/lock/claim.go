@@ -100,7 +100,10 @@ func (a *asker) claimLock(lockDir string, infoJSON []byte, guard string) (bool, 
 			if err := a.retryMkdir(attempt, lockDir, answer.Stderr); err != nil {
 				return false, err
 			}
-		case cantGiveLockBack:
+		case cantGiveLockBack: // the removal can have got as far as info.json
+			if err := a.removeOwnLock(lockDir, infoFile, infoJSON); err != nil {
+				debugf("couldn't clean up %s after giving it back failed: %v", lockDir, err)
+			}
 			return false, lockFailedError(a.conn.Name, "give the lock back to the run it's reserved for in", lockDir, answer.ExitCode, answer.Stderr)
 		default:
 			if answer.ExitCode != exitClaimFailed { // killed, for one

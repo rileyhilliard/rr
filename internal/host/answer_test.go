@@ -89,17 +89,33 @@ func TestAsk_ContextEnds(t *testing.T) {
 		assert.False(t, client.closed.Load())
 	})
 
-	t.Run("one that doesn't is given up", func(t *testing.T) {
+	t.Run("one that doesn't is given up long before the limit", func(t *testing.T) {
+		defer SetStopGraceForTesting(20 * time.Millisecond)()
 		conn, client := hungConnection(t)
 		defer close(client.answer)
 		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan error, 1)
+		go func() {
+			_, err := conn.Ask(ctx, time.Hour, "true")
+			stopped <- err
+		}()
+		require.Eventually(t, func() bool { return client.asked.Load() == 1 }, 5*time.Second, time.Millisecond)
 		cancel()
 
-		_, err := conn.Ask(ctx, 20*time.Millisecond, "true")
+		select {
+		case err := <-stopped:
+			require.ErrorIs(t, err, context.Canceled)
+			require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("still waiting for the host")
+		}
 
-		require.ErrorIs(t, err, context.Canceled)
-		require.ErrorIs(t, err, sshutil.ErrNoAnswer)
-		assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+		// The next caller wasn't stopped. It has a host that doesn't answer.
+		_, err := conn.Ask(t.Context(), time.Hour, "true")
+		require.NotErrorIs(t, err, context.Canceled)
+		assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+		assert.Contains(t, err.Error(), "'box' didn't answer within 20ms")
 	})
 }
 

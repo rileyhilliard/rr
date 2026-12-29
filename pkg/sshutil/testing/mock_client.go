@@ -192,7 +192,7 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 		return m.handleLockRemove(match[1], match[2], match[3])
 	}
 	if match := lockUpdatePattern.FindStringSubmatch(cmd); match != nil {
-		return nil, nil, 0, m.fs.WriteFile(match[1], []byte(match[2]))
+		return m.handleLockUpdate(match[1], match[2], match[3], match[4])
 	}
 
 	// Handle mkdir
@@ -247,13 +247,25 @@ var lockMkdirPattern = regexp.MustCompile(`^(mkdir "[^"]+") \|\| \{ \[ -d "[^"]+
 // unless there is one: f="file"; set -C; ... exit <held>; ... printf '%s\n' '<json>' > "$f" ...
 var lockClaimPattern = regexp.MustCompile(`(?s)^f="([^"]+)"; set -C; .*? && exit (\d+); .* printf '%s\\n' '(.*)' > "\$f"`)
 
-// lockUpdatePattern matches the command that rewrites the lock's info file:
-// f="file"; printf '%s\n' '<json>' > "$f.new" && mv ...
-var lockUpdatePattern = regexp.MustCompile(`(?s)^f="([^"]+)"; printf '%s\\n' '(.*)' > "\$f\.new" && mv `)
+// lockUpdatePattern matches the command that rewrites the lock's info file if
+// it still has the given content:
+// f="file"; [ "$(cat "$f")" = '<json>' ] || exit <held>; printf '%s\n' '<json>' > "$f.new" && mv ...
+var lockUpdatePattern = regexp.MustCompile(`(?s)^f="([^"]+)"; \[ "\$\(cat "\$f"\)" = '(.*?)' \] \|\| exit (\d+); printf '%s\\n' '(.*)' > "\$f\.new" && mv `)
 
 // lockRemovePattern matches the command that removes the lock if its info file
 // still has the given content: d="dir"; holder='<json>'; ... exit <held>; ...
 var lockRemovePattern = regexp.MustCompile(`(?s)^d="([^"]+)"; holder='(.*?)'; f="\$d/info\.json"; .*?\[ -d "\$d" \] \|\| exit (\d+)`)
+
+// handleLockUpdate writes content to file, or exits with held when the file is
+// missing or doesn't have the current content.
+func (m *MockClient) handleLockUpdate(file, current, held, content string) (stdout, stderr []byte, exitCode int, err error) {
+	was, readErr := m.fs.ReadFile(file)
+	if readErr != nil || strings.TrimRight(string(was), "\n") != current {
+		exitCode, err = strconv.Atoi(held)
+		return nil, nil, exitCode, err
+	}
+	return nil, nil, 0, m.fs.WriteFile(file, []byte(content))
+}
 
 // handleLockRemove removes dir, or exits with held when its info file is
 // missing or names another holder. It doesn't look at the file's age.

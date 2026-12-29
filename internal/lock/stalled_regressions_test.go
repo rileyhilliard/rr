@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
@@ -127,7 +129,8 @@ func TestStalled_YieldStopsOnCancel(t *testing.T) {
 		"releasing the lock": removesLock,
 	} {
 		t.Run(name, func(t *testing.T) {
-			defer SetAnswerLimitForTesting(200 * time.Millisecond)()
+			defer SetAnswerLimitForTesting(time.Hour)()
+			defer host.SetStopGraceForTesting(20 * time.Millisecond)()
 			cfg, conn := freeLocalLock(t, time.Minute)
 			client := stalling(t, conn)
 			held := holdLock(t, conn, cfg)
@@ -151,6 +154,88 @@ func TestStalled_YieldStopsOnCancel(t *testing.T) {
 			require.ErrorIs(t, err, context.Canceled)
 			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted))
 			assert.Contains(t, err.Error(), "Stopped while waiting to get dev back")
+		})
+	}
+}
+
+// A host can run an update after rr gave up on it. By then the lock can be
+// another run's, which must keep its name on it.
+func TestStalled_LateUpdateLeavesTheNextHolderAlone(t *testing.T) {
+	defer SetAnswerLimitForTesting(100 * time.Millisecond)()
+	cfg, conn := freeLocalLock(t, time.Second)
+	client := stalling(t, conn)
+	held, err := TryAcquire(conn, cfg, "one")
+	require.NoError(t, err)
+	client.stallWhen(func(cmd string) bool { return strings.Contains(cmd, ".new") })
+	soon(t, "UpdateCommand", func() { err = held.UpdateCommand("two") })
+	require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+	other := host.NewLocalHostConnection("dev", config.Host{Local: true})
+	require.NoError(t, ForceRelease(other, LockDir(cfg)))
+	next := holdLock(t, other, cfg)
+
+	client.recover()
+	client.late.Wait()
+
+	assert.Equal(t, next.Info.Command, holderCommand(other, cfg))
+}
+
+// Beats can't pile up on a host that doesn't answer them, however long that is.
+func TestStalled_OneHeartbeatAtATime(t *testing.T) {
+	const limit = 20 * time.Millisecond
+	defer SetAnswerLimitForTesting(limit)()
+	defer SetHeartbeatIntervalForTesting(5 * time.Millisecond)()
+	cfg, conn := freeLocalLock(t, time.Second)
+	client := stalling(t, conn)
+	held, err := TryAcquire(conn, cfg, "one")
+	require.NoError(t, err)
+	defer held.StopHeartbeat()
+	before := client.commands()
+	client.stallWhen(everyCommand)
+
+	held.StartHeartbeat()
+
+	require.Eventually(t, func() bool { return client.commands() > before }, 5*time.Second, time.Millisecond)
+	time.Sleep(10 * limit)
+	assert.Equal(t, before+1, client.commands())
+}
+
+// A beat's answer can come after the heartbeat stopped. It then says nothing
+// about this run's lock, and the beat doesn't go on to touch the file.
+func TestStalled_LateHeartbeatChangesNothing(t *testing.T) {
+	for name, stop := range map[string]func(*testing.T, *Lock){
+		"after StopHeartbeat": func(_ *testing.T, l *Lock) { l.StopHeartbeat() },
+		"after Release":       func(t *testing.T, l *Lock) { require.NoError(t, l.Release()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer SetHeartbeatIntervalForTesting(time.Hour)() // the test does the beat
+			cfg, conn := freeLocalLock(t, time.Second)
+			client := stalling(t, conn)
+			var warnings atomic.Int32
+			held, err := TryAcquire(conn, cfg, "one", WithWarnFunc(func(string) { warnings.Add(1) }))
+			require.NoError(t, err)
+			held.StartHeartbeat()
+			beat := held.heartbeatStop
+			asked := make(chan struct{})
+			client.stallWhen(nthCommand(1, func() { close(asked) }))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = held.touchInfo(beat, time.Minute)
+			}()
+			<-asked
+			client.stallWhen(nil)
+
+			stop(t, held)
+			other := host.NewLocalHostConnection("dev", config.Host{Local: true})
+			_ = ForceRelease(other, LockDir(cfg))
+			holdLock(t, other, cfg)
+			before := client.commands()
+			client.recover()
+			soon(t, "the late beat", func() { <-done })
+
+			assert.Zero(t, warnings.Load(), "it doesn't warn about a lost lock")
+			assert.False(t, held.lost)
+			assert.Equal(t, before, client.commands(), "it asks the host nothing more")
 		})
 	}
 }

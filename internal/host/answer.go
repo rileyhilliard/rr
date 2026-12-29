@@ -14,8 +14,18 @@ import (
 
 // stopGrace is how long a command that's under way gets to finish once the
 // caller's context has ended. A host that works needs milliseconds, and cutting
-// a lock command short would leave rr not knowing what it did.
-const stopGrace = 3 * time.Second
+// a lock command short would leave rr not knowing what it did. A var so tests
+// can shorten it.
+var stopGrace = 3 * time.Second
+
+// SetStopGraceForTesting sets how long a command may go on once its caller's
+// context has ended, and returns a func that restores the old value. Don't call
+// it outside tests, or while a command is under way.
+func SetStopGraceForTesting(d time.Duration) func() {
+	old := stopGrace
+	stopGrace = d
+	return func() { stopGrace = old }
+}
 
 // Answer is what a command printed and how it exited.
 type Answer struct {
@@ -65,13 +75,14 @@ func Await[T any](ctx context.Context, limit time.Duration, ask func() (T, error
 // on it fails at once with the same error. So a hung host costs one limit, not
 // one for each command.
 //
-// The error is ErrSSH, or ErrInterrupted when ctx ended first. Both wrap
-// sshutil.ErrNoAnswer. Don't use it beside a command of the user's on the same
+// The error is ErrSSH, or ErrInterrupted when ctx has ended. That's up to each
+// caller's own ctx: a wait that was called off doesn't make the next caller's
+// failure a stop. Both wrap sshutil.ErrNoAnswer. Don't use it beside a command of the user's on the same
 // connection, which closing it would end.
 func Within[T any](ctx context.Context, c *Connection, limit time.Duration, ask func() (T, error)) (T, error) {
 	if err := c.givenUp(); err != nil {
 		var none T
-		return none, err
+		return none, orStopped(ctx, c.Name, err)
 	}
 	value, err := Await(ctx, limit, ask)
 	if !stderrors.Is(err, sshutil.ErrNoAnswer) {
@@ -79,7 +90,10 @@ func Within[T any](ctx context.Context, c *Connection, limit time.Duration, ask 
 	}
 	// ask can say so itself, before limit or after ctx ended. Either way the
 	// caller gets the one error that names the host.
-	return value, c.giveUp(noAnswerError(c.Name, limit, ctx.Err()))
+	if ctx.Err() != nil {
+		limit = min(stopGrace, limit)
+	}
+	return value, orStopped(ctx, c.Name, c.giveUp(noAnswerError(c.Name, limit)))
 }
 
 // Ask runs a short command on c's host, under Within's rules. A non-zero exit
@@ -110,14 +124,18 @@ func (c *Connection) giveUp(err error) error {
 	return c.noAnswer
 }
 
-// noAnswerError says that hostName didn't answer within limit, or before
-// stopped, the caller's context error, ended the wait.
-func noAnswerError(hostName string, limit time.Duration, stopped error) error {
-	if stopped != nil {
-		return errors.WrapWithCode(stderrors.Join(stopped, sshutil.ErrNoAnswer), errors.ErrInterrupted,
-			fmt.Sprintf("Stopped while waiting for '%s' to answer", hostName),
-			"The host accepted the connection but no command came back. Run the command again when you want it to run.")
+// orStopped is noAnswer, or an ErrInterrupted error if the caller's ctx ended.
+func orStopped(ctx context.Context, hostName string, noAnswer error) error {
+	if ctx.Err() == nil {
+		return noAnswer
 	}
+	return errors.WrapWithCode(stderrors.Join(ctx.Err(), sshutil.ErrNoAnswer), errors.ErrInterrupted,
+		fmt.Sprintf("Stopped while waiting for '%s' to answer", hostName),
+		"The host accepted the connection but no command came back. Run the command again when you want it to run.")
+}
+
+// noAnswerError says that hostName didn't answer within limit.
+func noAnswerError(hostName string, limit time.Duration) error {
 	return errors.WrapWithCode(sshutil.ErrNoAnswer, errors.ErrSSH,
 		fmt.Sprintf("'%s' didn't answer within %s", hostName, limit),
 		"It accepts SSH connections, but commands don't come back, so it may be hung or overloaded. Use another host until it recovers.")

@@ -841,7 +841,7 @@ func (l *Lock) SetJobPGID(pgid int) error {
 // lock. When the host can't write the file (ErrLockFailed), the old one stays:
 // without a readable file Release wouldn't know the lock as ours.
 func (l *Lock) writeInfo(a *asker) error {
-	_, held, err := l.stillOurs(a)
+	current, held, err := l.stillOurs(a)
 	if err != nil {
 		return err
 	}
@@ -854,11 +854,16 @@ func (l *Lock) writeInfo(a *asker) error {
 		return err
 	}
 
-	writeCmd := fmt.Sprintf(`f=%q; printf '%%s\n' %s > "$f.new" && mv -f "$f.new" "$f" || { rm -f "$f.new"; exit %d; }`,
-		infoFile, util.ShellQuote(string(infoJSON)), exitLockFailed)
+	// The host can run this after rr gave up on it, when another run may have
+	// the lock. So it looks once more for itself.
+	writeCmd := fmt.Sprintf(`f=%q; [ "$(cat "$f")" = %s ] || exit %d; printf '%%s\n' %s > "$f.new" && mv -f "$f.new" "$f" || { rm -f "$f.new"; exit %d; }`,
+		infoFile, util.ShellQuote(strings.TrimRight(string(current), "\n")), exitLockHeld, util.ShellQuote(string(infoJSON)), exitLockFailed)
 	answer, err := a.ask(writeCmd)
 	if err != nil {
 		return lockCommandError(err)
+	}
+	if answer.ExitCode == exitLockHeld {
+		return notHolderError(l.conn.Name)
 	}
 	if answer.ExitCode != 0 {
 		debugf("couldn't update %s on %s: %s", infoFile, l.conn.Name, strings.TrimSpace(string(answer.Stderr)))

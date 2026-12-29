@@ -406,11 +406,13 @@ func TestTryAcquire_GivesTheLockBackWhenItsDirectoryResumes(t *testing.T) {
 
 // If the lock can't be given back, the run doesn't go on as its holder: it
 // would run in the directory of the run that's coming back.
+// The removal can fail halfway. The lock then still names its holder, so it goes
+// stale: without info.json it would block the host for good.
 func TestTryAcquire_FailsWhenItCannotGiveTheLockBack(t *testing.T) {
 	cfg, _ := freeLocalLock(t, time.Second)
 	conn, client := scriptedConn(repoDir)
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\necho 'rm: disk is on fire' >&2\nexit 1\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\nfor dir; do :; done\n/bin/rm -f \"$dir/info.json\"\necho 'rm: disk is on fire' >&2\nexit 1\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	client.before = func(cmd string) {
 		if strings.HasPrefix(cmd, `mkdir "`) {
@@ -423,6 +425,7 @@ func TestTryAcquire_FailsWhenItCannotGiveTheLockBack(t *testing.T) {
 	require.NotErrorIs(t, err, ErrLocked)
 	assert.Nil(t, held)
 	assert.Contains(t, err.Error(), "rm: disk is on fire")
+	assert.Equal(t, "rr test", holderCommand(conn, cfg))
 }
 
 // The holder says which directory it works in.

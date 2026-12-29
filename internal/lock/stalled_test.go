@@ -158,7 +158,8 @@ func TestStalled_TakingTheLockStopsOnCancel(t *testing.T) {
 	for name, acquire := range bothAcquires {
 		for n := 1; n <= commandsToTakeALock(t, acquire); n++ {
 			t.Run(fmt.Sprintf("%s/command %d", name, n), func(t *testing.T) {
-				defer SetAnswerLimitForTesting(100 * time.Millisecond)()
+				defer SetAnswerLimitForTesting(time.Hour)()
+				defer host.SetStopGraceForTesting(20 * time.Millisecond)()
 				cfg, conn := freeLocalLock(t, time.Minute)
 				client := stalling(t, conn)
 				ctx, cancel := context.WithCancel(t.Context())
@@ -361,10 +362,10 @@ func TestStalled_JoiningTheQueueEnds(t *testing.T) {
 
 	t.Run("when the context ends", func(t *testing.T) {
 		defer SetAnswerLimitForTesting(time.Hour)()
+		defer host.SetStopGraceForTesting(20 * time.Millisecond)()
 		cfg, conn := freeLocalLock(t, time.Second)
-		stalling(t, conn).stallWhen(everyCommand)
 		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
+		stalling(t, conn).stallWhen(nthCommand(1, cancel))
 
 		soon(t, "JoinQueue", func() { JoinQueue(ctx, conn, cfg, "make test") })
 	})
