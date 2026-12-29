@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -224,6 +225,10 @@ func TestShardedTask_LocalMode(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
+	filtered := shardedRun{name: "suite", task: &config.TaskConfig{Run: "vitest run", Shards: 3}, args: []string{"alpha"}}
+	out := captureStdout(t, func() { require.NoError(t, filtered.printWholeRun()) })
+	assert.Contains(t, out, "Runs once, on one host:\n")
+
 	_, err := run("suite", "--dry-run")
 	require.NoError(t, err)
 	assert.Nil(t, ran())
@@ -285,6 +290,10 @@ func TestShardedTask_ListedAndExplained(t *testing.T) {
 	help := createTaskCommand("unit", task).Long
 	assert.Contains(t, help, "vitest run  --shard=1/4")
 	assert.Contains(t, help, "rr unit <path or filter>")
+	task.ShardWithArgs = true
+	cmd := createTaskCommand("unit", task)
+	assert.Contains(t, cmd.Long, "With arguments it still runs as 4 shards")
+	assert.Contains(t, cmd.Flags().Lookup("shards").Usage, "configured split: 4")
 }
 
 // A task's setup that fails is the reason in the result, whether the task ran
@@ -314,13 +323,15 @@ func TestShardedTask_FailedSetupIsReported(t *testing.T) {
 }
 
 func TestShardedTask_DryRunShowsWhatWouldRun(t *testing.T) {
+	shardedProject(t, "[dev]", "")
 	task := config.TaskConfig{Run: "vitest run {args}", Setup: "npm ci", Shards: 2, Hosts: []string{"fast"}}
 	tests := []struct {
 		name string
 		run  shardedRun
 		want string
 	}{
-		{"filtered", shardedRun{args: []string{"a.test"}}, "Runs once, on one host:\n  $ npm ci\n  $ vitest run 'a.test'\n"},
+		{"filtered", shardedRun{args: []string{"a.test"}}, "Runs once, on one host, because arguments usually select a few tests. Add --shards 2 to split it, or set shard_with_args: true on the task.\n  $ npm ci\n  $ vitest run 'a.test'\n"},
+		{"explicitly whole", shardedRun{args: []string{"a.test"}, flags: fanOutFlags{shards: 1}}, "Runs once, on one host:\n  $ npm ci\n  $ vitest run 'a.test'\n"},
 		{"local", shardedRun{local: true}, "Runs whole on this machine:\n  $ npm ci\n  $ vitest run \n"},
 		{"repeated", shardedRun{repeat: 3}, "Runs 3 times, over the available hosts:\n"},
 	}
@@ -401,6 +412,77 @@ func TestUnknownShardsFlag(t *testing.T) {
 			require.Error(t, err)
 			assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
 			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
+
+func TestShardCount(t *testing.T) {
+	args := []string{"alpha"}
+	tests := []struct {
+		name     string
+		enabled  bool
+		args     []string
+		override int
+		local    bool
+		repeat   int
+		want     int
+	}{
+		{"suite", false, nil, 0, false, 0, 4},
+		{"suite with option", true, nil, 0, false, 0, 4},
+		{"filter", false, args, 0, false, 0, 0},
+		{"split with args", true, args, 0, false, 0, 4},
+		{"force split", false, args, 3, false, 0, 3},
+		{"override count", true, args, 3, false, 0, 3},
+		{"force whole", true, args, 1, false, 0, 0},
+		{"local", true, args, 0, true, 0, 0},
+		{"local target overrides split", true, args, 3, true, 0, 0},
+		{"repeat", true, args, 0, false, 2, 0},
+		{"repeat overrides split", true, args, 3, false, 2, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			task := &config.TaskConfig{Shards: 4, ShardWithArgs: tt.enabled}
+			r := shardedRun{task: task, args: tt.args, local: tt.local, repeat: tt.repeat, flags: fanOutFlags{shards: tt.override}}
+			got, err := r.fanOutShards(func(string) bool { return false })
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got, "direct task")
+			policy := shardPolicy{override: tt.override, whole: tt.local || tt.repeat > 1}
+			assert.Equal(t, tt.want, policy.shardsFor(task, tt.args), "subtask")
+		})
+	}
+}
+
+func TestShardWithArgsDryRun(t *testing.T) {
+	dir, _ := writeMachineLockConfigs(t, "[dev]")
+	t.Chdir(dir)
+	withPrettyOutput(t)
+	require.NoError(t, os.WriteFile(".rr.yaml", []byte(`version: 1
+hosts: [dev]
+tasks:
+  suite:
+    run: vitest run {args}
+    shards: 4
+    shard_with_args: true
+  gate:
+    parallel: [suite]
+    forward_args: true
+`), 0o644))
+	cfg, err := config.Load(".rr.yaml")
+	require.NoError(t, err)
+	for _, tt := range []struct{ name, task, arg, quoted string }{
+		{"plain", "suite", "alpha", "'alpha'"},
+		{"quoted", "suite", "alpha's test", `'alpha'\''s test'`},
+		{"forwarded", "gate", "alpha", "'alpha'"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := createTaskCommand(tt.task, cfg.Tasks[tt.task])
+			cmd.SetArgs([]string{"--dry-run", "--", tt.arg})
+			out := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+			require.Equal(t, 4, strings.Count(out, "vitest run"), out)
+			for i := 1; i <= 4; i++ {
+				assert.Contains(t, out, fmt.Sprintf("vitest run %s --shard=%d/4", tt.quoted, i))
+			}
+			assert.Equal(t, 4, strings.Count(out, tt.quoted), out)
 		})
 	}
 }

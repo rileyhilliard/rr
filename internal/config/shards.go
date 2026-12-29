@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/util"
 )
 
@@ -96,6 +97,10 @@ func fillShard(run string, shard, shards int) string {
 // validateShards checks a task's `shards:` and that its command has a place
 // for the shard to go.
 func validateShards(name string, task TaskConfig) error {
+	if task.ShardWithArgs && !IsShardedTask(&task) {
+		return errors.New(errors.ErrConfig, fmt.Sprintf("task '%s' has shard_with_args: true but needs at least two shards", name),
+			"Add shards: N with N greater than 1, or remove shard_with_args.")
+	}
 	if task.Shards == 0 {
 		return nil
 	}
