@@ -39,7 +39,10 @@ type stallingClient struct {
 func stalling(t *testing.T, conn *host.Connection) *stallingClient {
 	t.Helper()
 	c := &stallingClient{LocalClient: host.NewLocalClient(), recovered: make(chan struct{})}
-	c.recover = sync.OnceFunc(func() { close(c.recovered) })
+	c.recover = sync.OnceFunc(func() {
+		c.stallWhen(nil) // no late.Add once cleanup is in late.Wait
+		close(c.recovered)
+	})
 	t.Cleanup(func() {
 		c.recover()
 		c.late.Wait()
