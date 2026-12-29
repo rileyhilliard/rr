@@ -27,7 +27,7 @@ rr provision           # Install missing tools on hosts
 rr doctor              # Diagnose issues
 rr ps                  # Who holds each host, and who is waiting
 rr unlock <host>       # Release a stuck lock
-rr monitor --once --json  # One-shot host metrics snapshot
+rr monitor --json --for 10m  # Follow the hosts: CPU, RAM and who holds each, one JSON line every 5s
 ```
 
 ## Running Tests While You Work

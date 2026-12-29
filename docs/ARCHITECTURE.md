@@ -1670,9 +1670,10 @@ rr monitor [flags]
 
 FLAGS
       --hosts string      Filter to specific hosts (comma-separated)
-      --interval string   Refresh interval (default: 1s)
+      --interval string   Refresh interval (dashboard: monitor.interval or 1s, --json: 5s)
+      --json              Write a JSON line per reading (no TUI)
+      --for string        How long to watch with --json (default: 30m)
       --once              Print a single fleet snapshot and exit (no TUI)
-      --json              Output the snapshot as JSON (requires --once)
 ```
 
 **Examples:**
@@ -1687,13 +1688,16 @@ rr monitor --hosts=mini,gpu-box
 # Faster refresh for real-time watching
 rr monitor --interval=500ms
 
-# One-shot snapshot for scripts and agents
+# Follow the hosts from a script or an agent
+rr monitor --json --interval 5s --for 10m
+
+# One look
 rr monitor --once
 rr monitor --once --json
 rr monitor --once --json --hosts=gpu-box
 ```
 
-`--json` without `--once` is rejected: the live dashboard is a TUI with nothing to serialize. The interval floor is 500ms for both the flag and the config value, so a typo can't turn the dashboard into an SSH hammer.
+Without a terminal, `rr monitor` is an error that names `--json` and `--once --json`. The dashboard's interval floor is 500ms for both the flag and the config value, so a typo can't turn it into an SSH hammer. A watch reads every 2 seconds at most, because a reading samples for one.
 
 ### Collection Architecture
 
@@ -1745,9 +1749,15 @@ When a round times out, the pool closes the connection it used and the next roun
 
 **Platform detection** happens once per connection (`uname -s`) and selects the Linux or macOS variant of the batched command.
 
+### Watch Mode (`--json`)
+
+`rr monitor --json` (`internal/cli/monitor_watch.go`, `Collector.Watch` in `internal/monitor/watch.go`) follows the hosts for scripts and agents. It exists so that nobody loops around `--once`, which logs in to every host again each time: a watch keeps one connection per host.
+
+Every host is sampled with the snapshot command below, independently of the others. A line is written when it's due, whatever the hosts do. A sample that isn't back by then is marked `late` and goes into the next line, and the host gets no new sample until that one has been written. The interval is never a sample's time limit, since a cancelled sample closes the connection. The last line gives the reason the watch ended.
+
 ### Snapshot Mode (`--once`)
 
-`rr monitor --once` is the mode for scripts and agents: no TUI, no alt screen, single exit.
+`rr monitor --once` takes one look: no TUI, no alt screen, single exit.
 
 The design problem is that CPU percent, per-core usage, disk I/O and network throughput are all *rates*, computed from the delta between two counter readings. The dashboard gets its second reading for free on the next tick. A one-shot run has no next tick, so a naive snapshot reports zeros.
 

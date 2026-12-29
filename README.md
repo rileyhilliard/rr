@@ -391,7 +391,7 @@ rr provision            # install tools listed in require:
 
 # Monitoring and diagnosis
 rr monitor              # TUI dashboard: CPU, RAM, GPU, disk, network per host
-rr monitor --once --json # one-shot snapshot for scripts
+rr monitor --json       # the same as JSON lines, for scripts and agents (--once for one look)
 rr status               # connection and sync status
 rr doctor               # check config, SSH, and dependencies
 rr logs                 # recent parallel-run logs

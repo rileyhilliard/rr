@@ -1347,7 +1347,7 @@ The result event's `details` can include `summary` (test counts), `error` (why t
 
 ## Monitor
 
-Controls the resource monitoring dashboard (`rr monitor`). Monitor settings live in the project config (`.rr.yaml`), not in `~/.rr/config.yaml`.
+Controls the resource monitoring dashboard (`rr monitor`). `timeout` and `exclude` also apply to `rr monitor --json` and `--once`, and `interval` doesn't: a watch reads every 5 seconds unless you pass `--interval`. Monitor settings live in the project config (`.rr.yaml`), not in `~/.rr/config.yaml`.
 
 ```yaml
 monitor:

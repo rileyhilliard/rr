@@ -176,19 +176,31 @@ Doctor grades each check by whether a run would fail, and exits 1 if any check f
 
 ### `rr monitor`
 
-TUI dashboard showing CPU/RAM/GPU metrics.
+CPU, RAM, GPU, disk and network of the hosts, and who holds each one.
 
 ```bash
-rr monitor
-rr monitor --hosts mini,workstation
-rr monitor --interval 5s
-rr monitor --once          # One snapshot as a table, no TUI
-rr monitor --once --json   # One snapshot as JSON (for scripts and agents)
+rr monitor --json --interval 5s --for 10m   # Follow the hosts, one JSON line per reading
+rr monitor --once --json                    # One look, as one JSON document
+rr monitor --once                           # One look, as a table
+rr monitor                                  # Dashboard, needs a terminal
 ```
 
-Without `--hosts` it shows the project's hosts. `--hosts` can name any configured host, including one the project's `hosts:` list leaves out (often the local host), and an unknown name fails with `HOST_NOT_FOUND`.
+To follow hosts over time, use `--json` and not a loop around `--once`: it logs in to each host once for the whole watch. You don't need it to find out how a run went, since the result has `timing` and `load`.
 
-**Keyboard shortcuts:**
+A watch writes one line to stdout per interval (default `5s`, at least `2s`) and stops after `--for` (default `30m`):
+
+```json
+{"type":"reading","timestamp":"2026-01-15T10:30:05Z","hosts":[{"name":"mini","online":true,"cpu":{"percent":42.5,"cores":8},"ram":{"percent":25},"lock":{"holder":"me@laptop","command":"go test ./..."}},{"name":"dev","late":true}]}
+{"type":"end","reason":"time_up","readings":120}
+```
+
+- `late: true` means the host's sample wasn't back in time. It comes in the next reading.
+- `online: false` comes with an `error`. rr asks the host again for the next reading.
+- `reason` is `time_up` (exit 0), `stopped` for Ctrl+C or SIGTERM (exit 130), or `no_hosts` when no host ever answered (exit 1, with the `error` in this line).
+
+Without `--hosts` it covers the project's hosts. `--hosts` can name any configured host, including one the project's `hosts:` list leaves out (often the local host), and an unknown name fails with `HOST_NOT_FOUND`.
+
+**Keyboard shortcuts** in the dashboard:
 - `q` / `Ctrl+C` - Quit
 - `r` - Force refresh
 - `s` - Cycle sort order
