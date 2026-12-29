@@ -59,6 +59,24 @@ func (h *takeoverHost) startVictim(t *testing.T, task string) *rrProcess {
 	return p
 }
 
+// waitForWatcher waits until the host stops the victim if its rr dies. Until
+// then its guard would, but that goes by the end of the connection's sshd, and
+// this host has none (see guardScript in sshutil).
+func (h *takeoverHost) waitForWatcher(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		processes, err := exec.Command("ps", "-A", "-ww", "-o", "args=").Output()
+		watcher, guard := false, false
+		for line := range strings.Lines(string(processes)) {
+			if strings.Contains(line, h.lockDir) {
+				watcher = watcher || strings.Contains(line, "rr-watcher")
+				guard = guard || strings.Contains(line, "sh -c pick=")
+			}
+		}
+		return err == nil && watcher && !guard // it ends the guard once it has the list
+	}, 20*time.Second, 50*time.Millisecond, "the watcher takes over from the guard")
+}
+
 // silence makes the lock look as if its run gave no sign of life for age.
 func (h *takeoverHost) silence(t *testing.T, age time.Duration) {
 	t.Helper()
@@ -179,6 +197,7 @@ func TestTakeover_NotFrozen(t *testing.T) {
 func TestTakeover_KilledRun(t *testing.T) {
 	h := startTakeoverHost(t, stubborn)
 	killed := h.startVictim(t, "victim")
+	h.waitForWatcher(t)
 	require.NoError(t, killed.cmd.Process.Kill())
 	_ = killed.wait(t, 10*time.Second)
 
