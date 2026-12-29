@@ -46,12 +46,8 @@ func parse(name string) (record, bool) {
 	if err != nil || prior < 0 {
 		return record{}, false
 	}
-	switch parts[4] {
-	case dialing, probing, asking, login, "rr ps", "rr status", "rr monitor --once":
-		return record{parts[0], parts[1], parts[4], time.Unix(0, ns), prior}, true
-	default:
-		return record{}, false
-	}
+	r := record{parts[0], parts[1], parts[4], time.Unix(0, ns), prior}
+	return r, r.look() || r.reserved() || r.kind == asking || r.kind == login
 }
 
 // Only the transaction holds the directory's lock. Neither an SSH handshake

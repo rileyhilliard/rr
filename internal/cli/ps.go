@@ -19,6 +19,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
@@ -132,7 +133,7 @@ func psCommand(opts PsOptions) error {
 		return err
 	}
 
-	if err := checkLooks("rr ps", order, hosts); err != nil {
+	if err := checkLooks(logins.Ps, order, hosts); err != nil {
 		return err
 	}
 	answers := askHosts(order, hosts, resolved.Project.Lock, resolved.Global.Defaults.ProbeTimeout)
@@ -204,7 +205,7 @@ func askHosts(order []string, hosts map[string]config.Host, lockCfg config.LockC
 		wg.Add(1)
 		go func(i int, name string, hostCfg config.Host) {
 			defer wg.Done()
-			answers[i] = askHost(name, hostCfg, lockCfg, probeTimeout)
+			answers[i] = askHost(name, hostCfg, lockCfg, probeTimeout, nil)
 		}(i, name, hosts[name])
 	}
 	wg.Wait()
@@ -218,7 +219,8 @@ var psReadTimeout = 10 * time.Second
 
 // askHost bounds the whole exchange. A timeout before login means the host
 // is unreachable. After login it means the host stopped answering commands.
-func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeTimeout time.Duration) PsHost {
+// onDial, if set, hears how each alias it tries does, also after a timeout.
+func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeTimeout time.Duration, onDial host.EventHandler) PsHost {
 	if probeTimeout <= 0 {
 		probeTimeout = host.DefaultProbeTimeout
 	}
@@ -232,6 +234,7 @@ func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeT
 		selector := host.NewSelector(map[string]config.Host{name: hostCfg})
 		selector.SetTimeout(probeTimeout)
 		selector.SetContext(ctx)
+		selector.SetEventHandler(onDial)
 		conn, err := selector.SelectHost(name)
 		if err != nil {
 			answer <- unreachableHost(name, err)

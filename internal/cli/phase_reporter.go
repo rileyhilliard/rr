@@ -10,7 +10,6 @@ import (
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/ui"
-	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // PhaseReporter abstracts output for workflow phases. PrettyReporter wraps
@@ -116,63 +115,6 @@ func warnNoTests(details map[string]interface{}) {
 	}
 	msg, _ := details["message"].(string)
 	ui.PrintWarning(msg)
-}
-
-func addNoTestsMessage(details map[string]interface{}, command string) {
-	msg := "No tests ran. Check the path or filter you passed."
-	if tasks, ok := details["no_tests_tasks"].([]string); ok && len(tasks) > 0 {
-		msg = "No tests ran in: " + strings.Join(tasks, ", ") + ". Check the path or filter passed to those subtasks."
-	} else if selection, check := testSelection(command); selection != "" {
-		msg = "No tests ran: nothing matched " + selection + ". Check the " + check + "."
-	}
-	// A pipe is why the exit code can't be trusted here: the shell reports the
-	// last stage's status, so a runner that failed upstream still exits 0.
-	if piped, ok := details["piped_exit_code"].(bool); ok && piped {
-		msg += " The command pipes its output, so the exit code came from the last stage, not the runner - " +
-			"set shell: \"bash -o pipefail -c\" on the host to propagate it."
-	}
-	if existing, _ := details["message"].(string); existing != "" {
-		msg = existing + " " + msg
-	}
-	details["message"] = msg
-}
-
-// testSelection is everything in command that chose which tests to run, as
-// written there, and what to check about it. It's empty when that's nothing, or
-// when rr can't tell: naming one argument while another is at fault would send
-// the reader the wrong way.
-func testSelection(command string) (selection, check string) {
-	runner, _, after := findTestRunner(commandWords(command))
-	if runner == nil {
-		return "", ""
-	}
-	choices, known := runner.choices(after)
-	if !known {
-		return "", ""
-	}
-	var words []string
-	var path, filter bool
-	for _, choice := range choices {
-		value := util.ShellQuote(choice.value)
-		if choice.flag == "" {
-			path = true
-			words = append(words, value)
-		} else {
-			filter = true
-			words = append(words, choice.flag+" "+value)
-		}
-	}
-	switch {
-	case path && filter:
-		check = "path and the filter"
-	case filter:
-		check = "filter"
-	case path && runner != &goTestRunner: // a Go package can be there and have no tests
-		check = "path"
-	default:
-		return "", ""
-	}
-	return strings.Join(words, " "), check
 }
 
 // repeatFallbackWarning re-prints the local-fallback warning after the final

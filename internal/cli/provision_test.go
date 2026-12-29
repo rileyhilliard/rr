@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/require"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	requireT "github.com/stretchr/testify/require"
@@ -812,4 +814,20 @@ func TestProvisionCommand_UnreachableHostExits1(t *testing.T) {
 		assert.Equal(t, 1, code)
 		assert.Contains(t, stdout, `"connected": false`)
 	}
+}
+
+// The first host accepts the login and then answers nothing. It mustn't hold
+// up the next one.
+func TestCheckHosts_HungHost(t *testing.T) {
+	statusProject(t, "hung", "free")
+	resolved, err := config.LoadResolved(Config())
+	requireT.NoError(t, err)
+	old := answerLimit
+	answerLimit = 300 * time.Millisecond
+	t.Cleanup(func() { answerLimit = old })
+	results := checkHosts([]string{"hung", "free"}, resolved.Global.Hosts, nil, ProvisionOptions{CheckOnly: true})
+	requireT.Len(t, results, 2)
+	assert.ErrorIs(t, results[0].connErr, sshutil.ErrNoAnswer)
+	assert.False(t, results[0].connected)
+	assert.True(t, results[1].connected)
 }

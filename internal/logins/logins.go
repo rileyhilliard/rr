@@ -106,7 +106,7 @@ func (s store) prune(now time.Time) error {
 
 // Look admits all entries or none, so a refused call can't keep a host
 // over its limit. Give the longest delay when several are over.
-func (l *Limiter) Look(command string, aliases []string) LookLimit {
+func (l *Limiter) Look(command LookCommand, aliases []string) LookLimit {
 	if l == nil || len(aliases) == 0 {
 		return LookLimit{}
 	}
@@ -122,7 +122,7 @@ func (l *Limiter) Look(command string, aliases []string) LookLimit {
 			return nil
 		}
 		for _, alias := range aliases {
-			_, f, err := s.add(alias, command, now)
+			_, f, err := s.add(alias, string(command), now)
 			if err != nil {
 				return err
 			}

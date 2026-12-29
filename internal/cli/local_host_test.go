@@ -203,7 +203,7 @@ func TestRunTask_LocalHost(t *testing.T) {
 func TestStatus_LocalHost(t *testing.T) {
 	hosts := map[string]config.Host{"dev": {Local: true}}
 
-	results := probeAllHosts([]string{"dev"}, hosts, time.Second)
+	results := checkStatus([]string{"dev"}, hosts, &config.ResolvedConfig{Global: &config.GlobalConfig{}, Project: config.DefaultConfig()})
 	require.Len(t, results, 1)
 	require.Equal(t, "dev", results[0].HostName)
 	require.Len(t, results[0].Aliases, 1)

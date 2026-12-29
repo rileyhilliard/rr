@@ -214,9 +214,7 @@ func executeParallel(orchestrator *parallel.Orchestrator, syncNotices *parallelS
 			return
 		}
 		cancel()
-		if _, ok := <-sigChan; ok {
-			forceQuit()
-		}
+		forceQuitOnNextStop(sigChan)
 	}()
 
 	result, err = orchestrator.Run(ctx)
@@ -349,8 +347,8 @@ func (reports taskReports) reportTasks(cfg *parallel.Config, logWriter *logs.Log
 	report := func(result parallel.TaskResult) {
 		logPath := ""
 		if logWriter != nil {
-			// While it ran, stdout and stderr landed in the log as they came.
-			// Now it gets the version with each in one piece, which reads better.
+			// The log filled while it ran, but a failed write there goes
+			// unnoticed. This writes the whole output again and says if it can't.
 			if logWriter.WriteTask(result.TaskName, result.TaskIndex, result.Output) == nil {
 				logPath = logs.TaskLogPath(logWriter.Dir(), result.TaskName, result.TaskIndex)
 			}

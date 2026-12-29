@@ -458,7 +458,7 @@ func joinQueues(ctx *WorkflowContext, hosts []hostAttempt, cfg config.LockConfig
 	for i, a := range hosts {
 		if a.conn != nil {
 			joins.Go(func() {
-				tickets[i] = lock.JoinQueue(ctx.Context(), a.conn, cfg, command)
+				tickets[i] = lock.JoinQueue(ctx.Context(), a.conn, cfg, command, ctx.reportSlowOnce(a.hostName))
 			})
 		}
 	}

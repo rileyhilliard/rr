@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // testRunner is what rr knows about a test runner's command line. An argument
@@ -65,7 +67,7 @@ var (
 		switches: []string{"--coverage"},
 	}
 	goTestRunner = testRunner{
-		filters:  []string{"-run", "--run", "-test.run"},
+		filters:  []string{"-run", "--run", "-test.run", "--test.run"},
 		values:   []string{"-count", "-timeout", "-p", "-parallel", "-tags", "-cpu", "-coverprofile", "-covermode"},
 		switches: []string{"-v", "-race", "-short", "-cover", "-json", "-failfast"},
 	}
@@ -136,4 +138,42 @@ func (r *testRunner) choices(arguments []string) (choices []testChoice, known bo
 		}
 	}
 	return choices, true
+}
+
+// testSelection is everything in command that chose which tests to run, as
+// written there, and what to check about it. It's empty when that's nothing, or
+// when rr can't tell: naming one argument while another is at fault would send
+// the reader the wrong way.
+func testSelection(command string) (selection, check string) {
+	runner, _, after := findTestRunner(commandWords(command))
+	if runner == nil {
+		return "", ""
+	}
+	choices, known := runner.choices(after)
+	if !known {
+		return "", ""
+	}
+	var words []string
+	var path, filter bool
+	for _, choice := range choices {
+		value := util.ShellQuote(choice.value)
+		if choice.flag == "" {
+			path = true
+			words = append(words, value)
+		} else {
+			filter = true
+			words = append(words, choice.flag+" "+value)
+		}
+	}
+	switch {
+	case path && filter:
+		check = "path and the filter"
+	case filter:
+		check = "filter"
+	case path && runner != &goTestRunner: // a Go package can be there and have no tests
+		check = "path"
+	default:
+		return "", ""
+	}
+	return strings.Join(words, " "), check
 }

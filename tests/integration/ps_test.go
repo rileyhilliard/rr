@@ -98,7 +98,7 @@ hosts:
 	held, err := lock.TryAcquire(inDir("/srv/rr/app"), lockCfg, "rr test")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = held.Release() })
-	ticket := lock.JoinQueue(t.Context(), inDir("/srv/rr/web"), lockCfg, "rr lint")
+	ticket := lock.JoinQueue(t.Context(), inDir("/srv/rr/web"), lockCfg, "rr lint", nil)
 	t.Cleanup(func() { ticket.Leave(context.Background()) })
 
 	hosts, code = ps(t)

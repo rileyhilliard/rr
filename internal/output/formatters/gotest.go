@@ -83,6 +83,9 @@ func (f *GoTestFormatter) ReadCommand(command, _ string) {
 		fields := strings.Fields(call)
 		for i, field := range fields {
 			name, pattern, inline := strings.Cut(strings.Trim(field, `'"`), "=")
+			if strings.HasPrefix(name, "--") {
+				name = name[1:] // Go takes both
+			}
 			if name != "-run" && name != "-test.run" {
 				continue
 			}

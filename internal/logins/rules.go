@@ -30,6 +30,24 @@ const (
 	asking  = "asking"  // logged in and expecting a command to answer
 )
 
+// LookCommand is a command that only looks at hosts. Its value is what the
+// user types, and the kind of its records.
+type LookCommand string
+
+const (
+	Ps          LookCommand = "rr ps"
+	Status      LookCommand = "rr status"
+	MonitorOnce LookCommand = "rr monitor --once"
+)
+
+func (r record) look() bool {
+	switch LookCommand(r.kind) {
+	case Ps, Status, MonitorOnce:
+		return true
+	}
+	return false
+}
+
 // LookLimit describes the busiest command and when another look is due.
 type LookLimit struct {
 	Alias, Command string
@@ -41,8 +59,7 @@ func checkLooks(records []record, now time.Time) LookLimit {
 	var limit LookLimit
 	counts := make(map[string]int)
 	for _, r := range records {
-		switch r.kind {
-		case dialing, probing, login, asking:
+		if !r.look() {
 			continue
 		}
 		left := window - max(0, now.Sub(r.at))

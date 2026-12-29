@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -86,8 +88,8 @@ func TestLoginSkippedByRunAndStatus(t *testing.T) {
 	checkSkippedHost(t, parseEvents(t, stderr), "hung", "SSH_TIMEOUT")
 }
 
-// status opens two connections. Interrupt it after the probe has closed
-// and the lock command has reached a server that won't answer.
+// Interrupt status once its lock command has reached a server that won't
+// answer.
 func TestLoginStatusInterrupted(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -133,22 +135,16 @@ func interruptStatus(t *testing.T, ln *net.TCPListener, cfg *ssh.ServerConfig) {
 	})
 	deadline, _ := ctx.Deadline()
 	require.NoError(t, ln.SetDeadline(deadline))
-	ready := make(chan string, 2)
-	for range 2 {
-		conn, err := ln.Accept()
-		require.NoError(t, err)
-		group.Go(func() { waitForStatusCommand(ctx, conn, cfg, ready) })
+	ready := make(chan string, 1)
+	conn, err := ln.Accept()
+	require.NoError(t, err)
+	group.Go(func() { waitForStatusCommand(ctx, conn, cfg, ready) })
+	select {
+	case request := <-ready:
+		require.Equal(t, "exec", request)
+	case <-ctx.Done():
+		t.Fatal("status didn't ask the host anything")
 	}
-	var both []string
-	for range 2 {
-		select {
-		case which := <-ready:
-			both = append(both, which)
-		case <-ctx.Done():
-			t.Fatalf("status didn't start both connections, got %v", both)
-		}
-	}
-	require.ElementsMatch(t, []string{"probe", "exec"}, both)
 	require.NoError(t, cmd.Process.Signal(os.Interrupt))
 	require.Error(t, cmd.Wait())
 	require.NoError(t, ctx.Err())
@@ -165,7 +161,6 @@ func waitForStatusCommand(ctx context.Context, conn net.Conn, cfg *ssh.ServerCon
 	go ssh.DiscardRequests(requests)
 	session, ok := <-sessions
 	if !ok {
-		ready <- "probe"
 		return
 	}
 	_, reqs, err := session.Accept()
@@ -209,4 +204,34 @@ func TestLoginWaitInterrupted(t *testing.T) {
 			assert.NotContains(t, stderr, "free")
 		})
 	}
+}
+
+// Two misses are on record, but the pause is over and the host works again.
+func TestStatus_RecoveredHost(t *testing.T) {
+	statusProject(t, "free")
+	now := time.Now().Add(-40 * time.Second)
+	l := &logins.Limiter{Now: func() time.Time { return now }}
+	for range 2 {
+		turn, err := l.Before(t.Context(), "free-ssh", false)
+		require.NoError(t, err)
+		turn.Finish(true)
+	}
+	got := runPsProcess(t, "status")
+	require.Equal(t, 0, got.code, got.stderr)
+	var env struct{ Data StatusOutput }
+	require.NoError(t, json.Unmarshal([]byte(got.stdout), &env))
+	assert.Equal(t, &Selected{Host: "free", Alias: "free-ssh"}, env.Data.Selected)
+	require.Len(t, env.Data.Hosts[0].Aliases, 1)
+	alias := env.Data.Hosts[0].Aliases[0]
+	assert.Equal(t, "connected", alias.Status, alias.Error)
+	assert.NotEmpty(t, alias.Latency)
+	assert.Len(t, loginRecords(t, "login"), 3, "status logs in once for a host with one address")
+}
+
+// loginRecords lists the records of one kind that rr keeps in HOME.
+func loginRecords(t *testing.T, kind string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(os.Getenv("HOME"), ".rr", "logins", "*."+kind))
+	require.NoError(t, err)
+	return files
 }

@@ -184,6 +184,9 @@ type hostCheckResult struct {
 	installErr map[string]error
 }
 
+// answerLimit is host.AnswerLimit. A var so tests can shorten it.
+var answerLimit = host.AnswerLimit
+
 // checkHosts connects to hosts and checks their requirements.
 func checkHosts(hostNames []string, hosts map[string]config.Host, projectReqs []string, opts ProvisionOptions) []hostCheckResult {
 	var results []hostCheckResult
@@ -213,12 +216,20 @@ func checkHosts(hostNames []string, hosts map[string]config.Host, projectReqs []
 			results = append(results, result)
 			continue
 		}
+		conn := &host.Connection{Name: name, Client: client, Host: hostCfg}
+
+		// The first question to the host, so it's the one that finds it hung.
+		osName, osErr := host.Within(context.Background(), conn, answerLimit, func() (string, error) {
+			return exec.DetectRemoteOS(client)
+		})
+		if stderrors.Is(osErr, sshutil.ErrNoAnswer) {
+			result.connErr = osErr
+			results = append(results, result)
+			continue
+		}
 		result.connected = true
 		result.client = client
-
-		// Detect OS
-		osName, _ := exec.DetectRemoteOS(client)
-		result.os = osName
+		result.os = osName // "unknown" after any other error, and installing says so
 
 		// Merge requirements (project + host)
 		result.reqs = require.Merge(projectReqs, hostCfg.Require)
@@ -230,7 +241,7 @@ func checkHosts(hostNames []string, hosts map[string]config.Host, projectReqs []
 
 		// Check requirements
 		cache := require.NewCache()
-		checkResults, checkErr := require.CheckAll(context.Background(), &host.Connection{Name: name, Client: client, Host: hostCfg}, result.reqs, cache)
+		checkResults, checkErr := require.CheckAll(context.Background(), conn, result.reqs, cache)
 		result.results = checkResults
 		result.checkErr = checkErr
 

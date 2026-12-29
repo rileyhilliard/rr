@@ -82,7 +82,7 @@ func Pull(opts PullOptions) error {
 	}
 	// rsync logs in by itself and can wait on a hung host for good. Ask first,
 	// which also tells later commands that this host answers.
-	if _, err := conn.Ask(context.Background(), host.AnswerLimit, "true"); err != nil {
+	if _, err := conn.Ask(context.Background(), answerLimit, "true"); err != nil {
 		spinner.Fail()
 		return err
 	}

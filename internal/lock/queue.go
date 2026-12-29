@@ -50,9 +50,10 @@ type Ticket struct {
 // to TryAcquire with WithTicket on each attempt, and calls Leave when it
 // stops waiting. If the ticket can't be written, the returned ticket holds no
 // place and its run competes for the lock without waiting its turn. That goes
-// for a host that doesn't answer before ctx ends, too.
-func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig, command string) *Ticket {
-	a := &asker{conn: conn, ctx: ctx}
+// for a host that doesn't answer before ctx ends, too. slow, if set, is called
+// as WithSlowFunc's callback is.
+func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig, command string, slow func()) *Ticket {
+	a := &asker{conn: conn, ctx: ctx, slow: slow}
 	return a.joinQueue(cfg, newQueuedRun(command, runDir(conn), false), 0)
 }
 

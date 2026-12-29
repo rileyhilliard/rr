@@ -308,8 +308,14 @@ func TestStalledHost_StopDuringToolCheck(t *testing.T) {
 func TestStalledHost_OnlyHostHangsJoiningQueue(t *testing.T) {
 	ctx := stalledWorkflow(t, config.LocalFallbackNever)
 	locked := []hostAttempt{{hostName: "hung", conn: stalledHost(t, "hung")}}
-	_, err := roundRobinWait(ctx, locked, ctx.Resolved.Project.Lock, "rr test", locked, nil)
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = roundRobinWait(ctx, locked, ctx.Resolved.Project.Lock, "rr test", locked, nil)
+	})
 	require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+	events := eventsWith(parseEvents(t, stderr), "connect", "waiting")
+	require.NotEmpty(t, events)
+	assert.Equal(t, "hung", events[0].Host, "named while the join hangs, before the wait starts")
 	assert.Equal(t, "SSH_TIMEOUT", ErrorToJSON(err).Code)
 	assert.Contains(t, err.Error(), "hung")
 }

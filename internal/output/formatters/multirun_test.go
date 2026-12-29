@@ -67,9 +67,12 @@ func TestParseRunOutcome_SeveralRuns(t *testing.T) {
 		{"unnamed Go run", "vitest run", goFailure + vitestPass, TestSummary{Passed: 19, Incomplete: true}},
 		{"cut short", "vitest run a && vitest run b", vitestPass + vitestStart, TestSummary{Passed: 19, Incomplete: true}},
 		{"missing first counts", "vitest run a; vitest run b", vitestStart + vitestPass, TestSummary{Passed: 19, Incomplete: true}},
+		{"cut short after some files", "vitest run a; vitest run b", vitestPass + vitestStart + " ✓ src/a.test.ts (12 tests) 5ms\n ❯ src/b.test.ts (3 tests | 1 failed) 9ms\n", TestSummary{Passed: 19, Incomplete: true}},
 		{"per-test fallback", "vitest run a && vitest run b", vitestPass + vitestStart + "  ✓ adds (2ms)\n", TestSummary{Passed: 20}},
 		{"node cut short", "vitest run && node --test", vitestPass + "TAP version 13\n# Subtest: adds\n", TestSummary{Passed: 19, Incomplete: true}},
 		{"node spec cut short", "vitest run && node --test", vitestPass + "✔ adds (0.3ms)\n", TestSummary{Passed: 19, Incomplete: true}},
+		{"second node run cut short", "node --test a; node --test b", node + "✔ adds (0.3ms)\n✔ subs (0.3ms)\n", TestSummary{Passed: 6, Incomplete: true}},
+		{"node results after the totals", "node --test a", node + "✔ adds (0.3ms)\n", TestSummary{Passed: 6}},
 		{"pytest per-test fallback", "vitest run && pytest -v", vitestPass + "a.py::test_x PASSED [100%]\n", TestSummary{Passed: 20}},
 	}
 
@@ -82,6 +85,12 @@ func TestParseRunOutcome_SeveralRuns(t *testing.T) {
 			assert.False(t, got.PipedExitCode)
 		})
 	}
+}
+
+// Vitest's lines per file aren't tests.
+func TestParseRunOutcome_VitestCutShort(t *testing.T) {
+	log := " RUN  v3.2.4 /repo\n\n ✓ src/a.test.ts (12 tests) 5ms\n ✓ |unit| src/b.test.ts  (30 tests | 2 skipped) 9ms\n ✓ src/c.test.ts (1 test) 1ms\n"
+	assert.Nil(t, ParseRunOutcome("vitest run", "", []byte(log)).Summary)
 }
 
 func TestParseRunOutcome_FailuresAcrossRuns(t *testing.T) {

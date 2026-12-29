@@ -140,7 +140,8 @@ func stallAfterLastShard(t *testing.T, cfg *parallel.Config, signal bool) {
 		}
 		if signal {
 			assert.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGTERM))
-			<-ctx.Done() // the first signal reached rr before the second
+			<-ctx.Done()               // the first signal reached rr before the second
+			time.Sleep(2 * stopRepeat) // and the second is one of its own
 		}
 	}
 }

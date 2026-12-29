@@ -137,3 +137,35 @@ func TestLoginRunAndWatchAfterLooks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "free-ssh", client.Host)
 }
+
+// Each command that only looks counts its own looks, and is refused for them.
+// The watch logs in once per host, so it's neither.
+func TestLoginLooksByCommand(t *testing.T) {
+	for command, args := range map[logins.LookCommand][]string{
+		logins.Ps:          {"ps"},
+		logins.Status:      {"status"},
+		logins.MonitorOnce: {"monitor", "--once", "--json"},
+	} {
+		t.Run(string(command), func(t *testing.T) {
+			statusProject(t, "free")
+			got := runPsProcess(t, args...)
+			require.Equal(t, 0, got.code, got.stderr)
+			require.Len(t, loginRecords(t, string(command)), 1)
+			for range 19 {
+				require.Empty(t, logins.Default.Look(command, []string{"free-ssh"}))
+			}
+			logged := loginRecords(t, "login")
+
+			got = runPsProcess(t, args...)
+			require.Equal(t, 1, got.code)
+			assert.Contains(t, got.stdout, `"RATE_LIMITED"`)
+			assert.Equal(t, logged, loginRecords(t, "login"), "no login for a refused look")
+			assert.Len(t, loginRecords(t, string(command)), 20)
+
+			watch := runPsProcess(t, "monitor", "--json", "--interval", "2s", "--for", "2s")
+			assert.Contains(t, watch.stdout, `"type":"reading"`)
+			assert.NotContains(t, watch.stdout+watch.stderr, "RATE_LIMITED")
+			assert.Len(t, loginRecords(t, string(command)), 20)
+		})
+	}
+}

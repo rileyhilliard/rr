@@ -127,6 +127,7 @@ func settleHints(runs []logRun, commands runnerCommands) []logRun {
 // too, since different runners use some of the same failure and test marks.
 func outerRuns(runs []logRun, lines []string, commands runnerCommands) logLayout {
 	var layout logLayout
+	seen := make(map[string]int)
 	for _, run := range runs {
 		if len(layout.runs) > 0 {
 			prev := &layout.runs[len(layout.runs)-1]
@@ -138,19 +139,21 @@ func outerRuns(runs []logRun, lines []string, commands runnerCommands) logLayout
 				}
 				continue
 			}
-			if sameReport(*prev, run, lines) {
+			if sameReport(*prev, run, lines, len(commands[run.runner]) > seen[run.runner]) {
 				prev.closed = run.closed
 				continue
 			}
 		}
+		seen[run.runner]++
 		layout.runs = append(layout.runs, run)
 	}
 	return layout
 }
 
 // Go reports each package, Playwright prints several count lines, and
-// pytest recognizes its own repeated and captured summaries.
-func sameReport(prev, run logRun, lines []string) bool {
+// pytest recognizes its own repeated and captured summaries. more says that
+// the command names another run of the runner, which this can be.
+func sameReport(prev, run logRun, lines []string, more bool) bool {
 	if prev.runner != run.runner {
 		return false
 	}
@@ -165,7 +168,7 @@ func sameReport(prev, run logRun, lines []string) bool {
 	case nodeRunner:
 		if run.closed == 0 && nodeResultPattern.MatchString(first) {
 			// In the spec reporter, results can follow the totals.
-			return true
+			return !more
 		}
 		// One node invocation can print both the spec and TAP reports.
 		return prev.closed > 0 && run.closed > 0 && lines[prev.closed-1][0] != lines[run.closed-1][0]

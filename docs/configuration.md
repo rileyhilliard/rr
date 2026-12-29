@@ -1339,7 +1339,7 @@ Output is controlled by CLI flags. The old `output:` config section was never re
 | `--no-phases` | Suppress intermediate phase events (connect, sync, exec). The final result event is still emitted. |
 | `--machine`, `-m` | No-op, kept for compatibility (JSON is already the default). |
 
-The result event's `details` can include `summary` (test counts), `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
+The result event's `details` can include `summary` (test counts), `timing` (where the time went), `load` (how busy the host was), `rerun` (the command that runs only the failed files), `message`, `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
 
 ### Test output parsing
 

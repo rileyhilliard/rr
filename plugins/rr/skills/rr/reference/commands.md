@@ -92,7 +92,7 @@ With `--pretty`, a failed test task prints a failure block (failing tests with `
 
 **Parallel task flags:** `--host`, `--tag`, `--local`, `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`.
 
-**Sharded task flags** (`shards:`): the single-command flags, plus `--shards N`, `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`. `--tail` and `--tty` are refused when the run is split, and `--stream`, `--fail-fast`, `--max-parallel` and `--no-logs` when it isn't (args without `--shards`, `--shards 1`, `--local`, or `--repeat` above 1).
+**Sharded task flags** (`shards:`): the single-command flags, plus `--shards N`, `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`. `--tail` and `--tty` are refused when the run is split, and `--stream`, `--fail-fast`, `--max-parallel` and `--no-logs` when it isn't (args without `--shards` or `shard_with_args`, `--shards 1`, `--local`, or `--repeat` above 1).
 
 Run `rr <task> --help` to see a task's type, command or subtasks, and flags.
 

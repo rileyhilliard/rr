@@ -843,6 +843,8 @@ func TestParseRunOutcome_GoRunFilter(t *testing.T) {
 		{"one package", "go test ./a -run X", a, true, false},
 		{"several packages", "go test ./a ./b -run=X", a + b, true, false},
 		{"one match", "go test ./a ./b -run B", a + "ok  \tdemo/b\t0.068s\n", false, false},
+		{"two dashes", "go test ./a --run X", a, true, false},
+		{"two dashes and =", "go test ./a --test.run=X", a, true, false},
 		{"no test files mixed in", "go test ./a ./c -test.run X", a + c, true, false},
 		{"verbose", "go test ./a -v -run X", "testing: warning: no tests to run\nPASS\n" + a, true, false},
 		{"quoted pattern", "go test ./a -run '^(X|Y)$' -count=1", a, true, false},

@@ -109,6 +109,9 @@ var (
 	jestTestPassPattern = regexp.MustCompile(`^\s*[✓✔]\s+(.+?)(?:\s+\((\d+\s*m?s)\))?$`)
 	jestTestFailPattern = regexp.MustCompile(`^\s*[✕✗×]\s+(.+?)(?:\s+\((\d+\s*m?s)\))?$`)
 
+	// Vitest's default reporter has a line per file: " ✓ src/a.test.ts (12 tests) 5ms"
+	vitestFilePattern = regexp.MustCompile(`^\s*[✓✔❯×]\s+.*\S\s+\(\d+ tests?(?: \|[^)]*)?\)(?:\s|$)`)
+
 	// Failure header: "  ● should multiply numbers"
 	jestFailureHeaderPattern = regexp.MustCompile(`^\s*●\s+(.+)$`)
 
@@ -157,7 +160,7 @@ var (
 
 // ProcessLine transforms a single line of Jest output.
 func (f *JestFormatter) ProcessLine(line string) string {
-	if f.processVitestLine(line) {
+	if f.processVitestLine(line) || vitestFilePattern.MatchString(line) {
 		return line
 	}
 

@@ -103,7 +103,7 @@ func TestRelease_LeavesAStolenLockAlone(t *testing.T) {
 	sleeper := holdLock(t, connIn(repoDir), cfg)
 	sleeper.StartHeartbeat()
 	stealStale(t, connIn(otherDir), cfg, "thief")
-	third := JoinQueue(t.Context(), connIn(thirdDir), cfg, "third")
+	third := JoinQueue(t.Context(), connIn(thirdDir), cfg, "third", nil)
 
 	require.NoError(t, sleeper.Release())
 	assert.False(t, sleeper.heartbeatRunning(), "it no longer keeps the thief's lock fresh")

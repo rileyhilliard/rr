@@ -79,6 +79,27 @@ func attachRunOutcome(wf *WorkflowContext, command, logPath string, exitCode int
 	return outcome
 }
 
+// addNoTestsMessage says in details.message what matched no tests, or which
+// subtasks ran none.
+func addNoTestsMessage(details map[string]interface{}, command string) {
+	msg := "No tests ran. Check the path or filter you passed."
+	if tasks, ok := details["no_tests_tasks"].([]string); ok && len(tasks) > 0 {
+		msg = "No tests ran in: " + strings.Join(tasks, ", ") + ". Check the path or filter passed to those subtasks."
+	} else if selection, check := testSelection(command); selection != "" {
+		msg = "No tests ran: nothing matched " + selection + ". Check the " + check + "."
+	}
+	// A pipe is why the exit code can't be trusted here: the shell reports the
+	// last stage's status, so a runner that failed upstream still exits 0.
+	if piped, ok := details["piped_exit_code"].(bool); ok && piped {
+		msg += " The command pipes its output, so the exit code came from the last stage, not the runner - " +
+			"set shell: \"bash -o pipefail -c\" on the host to propagate it."
+	}
+	if existing, _ := details["message"].(string); existing != "" {
+		msg = existing + " " + msg
+	}
+	details["message"] = msg
+}
+
 // outcomeDetails renders an Outcome as result-envelope details. A run that
 // collected nothing looks identical to a clean suite if only counts are
 // reported, so no_tests calls it out explicitly (reported, not fatal: the

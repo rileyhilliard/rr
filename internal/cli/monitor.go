@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/monitor"
 	"golang.org/x/term"
 )
@@ -49,6 +50,10 @@ func monitorCommand(hostsFilter string, interval time.Duration, intervalSet bool
 	// Create Bubble Tea model with host order for default sorting
 	model := monitor.NewModelWithOptions(collector, interval, scope.timeout, scope.order,
 		monitorModelOptions(scope.project))
+
+	if logins.Default != nil {
+		logins.Default.Notice = nil // it would print over the dashboard, which shows hosts as connecting
+	}
 
 	// Run the TUI program with mouse support for scrolling
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())

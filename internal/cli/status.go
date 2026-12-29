@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	gosync "sync"
@@ -12,7 +14,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/ui"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/spf13/cobra"
 )
 
@@ -132,7 +136,7 @@ func statusCommand() error {
 		return err
 	}
 
-	if err := checkLooks("rr status", order, hosts); err != nil {
+	if err := checkLooks(logins.Status, order, hosts); err != nil {
 		return err
 	}
 	results := checkStatus(order, hosts, resolved)
@@ -187,50 +191,75 @@ type probeResult struct {
 	Answer   PsHost
 }
 
-// checkStatus asks about locks while the alias probes run. Both return
-// results in preference order, regardless of which hosts answered first.
+// checkStatus asks every host at the same time and returns the results in
+// preference order. What connecting says about an alias is its result. Only
+// the aliases that weren't needed are probed, so a check costs a host one
+// login for each alias.
 func checkStatus(order []string, hosts map[string]config.Host, resolved *config.ResolvedConfig) []probeResult {
 	timeout := resolved.Global.Defaults.ProbeTimeout
 	if timeout <= 0 {
 		timeout = host.DefaultProbeTimeout
 	}
-	probes := make(chan []probeResult, 1)
-	go func() { probes <- probeAllHosts(order, hosts, timeout) }()
-	answers := askHosts(order, hosts, resolved.Project.Lock, timeout)
-	results := <-probes
-	for i := range results {
-		results[i].Answer = answers[i]
+	results := make([]probeResult, len(order))
+	var wg gosync.WaitGroup
+	for i, name := range order {
+		wg.Go(func() {
+			var dialed aliasResults
+			answer := askHost(name, hosts[name], resolved.Project.Lock, timeout, dialed.record)
+			results[i] = probeResult{HostName: name, Answer: answer, Aliases: dialed.complete(hosts[name], timeout)}
+		})
 	}
+	wg.Wait()
 	return results
 }
 
-// probeAllHosts probes the hosts in order, in parallel, and returns their
-// results in that order.
-func probeAllHosts(order []string, hosts map[string]config.Host, timeout time.Duration) []probeResult {
-	results := make([]probeResult, len(order))
-	var wg gosync.WaitGroup
+// aliasResults collects what connecting to a host said about its aliases.
+// askHost can give up while the dial still runs, hence the lock.
+type aliasResults struct {
+	mu      gosync.Mutex
+	byAlias map[string]host.ProbeResult
+}
 
-	for i, name := range order {
-		wg.Add(1)
-		go func(i int, hostName string, hostCfg config.Host) {
-			defer wg.Done()
-
-			var aliasResults []host.ProbeResult
-			if hostCfg.Local {
-				// Nothing to dial: a local host is this machine.
-				aliasResults = []host.ProbeResult{{SSHAlias: host.LocalAlias, Success: true}}
-			} else {
-				aliasResults = host.ProbeAll(hostCfg.SSH, timeout)
-			}
-
-			results[i] = probeResult{
-				HostName: hostName,
-				Aliases:  aliasResults,
-			}
-		}(i, name, hosts[name])
+func (r *aliasResults) record(event host.ConnectionEvent) {
+	if event.Type != host.EventConnected && event.Type != host.EventFailed {
+		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.byAlias == nil {
+		r.byAlias = make(map[string]host.ProbeResult)
+	}
+	r.byAlias[event.Alias] = host.ProbeResult{
+		SSHAlias: event.Alias, Latency: event.Latency, Error: event.Error, Success: event.Type == host.EventConnected,
+	}
+}
 
-	wg.Wait()
+// complete returns a result for each of the host's aliases, in order, and
+// probes the ones that have none. After a refusal it doesn't: the others
+// usually lead to the same host.
+func (r *aliasResults) complete(h config.Host, timeout time.Duration) []host.ProbeResult {
+	if h.Local {
+		return []host.ProbeResult{{SSHAlias: host.LocalAlias, Success: true}}
+	}
+	r.mu.Lock()
+	known := maps.Clone(r.byAlias)
+	r.mu.Unlock()
+	results := make([]host.ProbeResult, len(h.SSH))
+	var refusal error
+	for i, alias := range h.SSH {
+		result, ok := known[alias]
+		switch {
+		case ok:
+		case refusal != nil:
+			result = host.ProbeResult{SSHAlias: alias, Error: refusal}
+		default:
+			result = host.ProbeAll([]string{alias}, timeout)[0]
+		}
+		if stderrors.Is(result.Error, sshutil.ErrNoAnswer) {
+			refusal = result.Error
+		}
+		results[i] = result
+	}
 	return results
 }
 

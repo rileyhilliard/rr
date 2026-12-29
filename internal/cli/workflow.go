@@ -129,12 +129,8 @@ func (w *WorkflowContext) setupSignalHandler() {
 		// Cancel context first so in-flight SSH commands can clean up
 		cancel(exec.SignalCause{Signal: sig})
 
-		// Second signal force-quits immediately (users expect double Ctrl+C
-		// to kill).
-		if _, ok := <-w.signalChan; !ok {
-			return
-		}
-		forceQuit()
+		// Another one force-quits: users expect double Ctrl+C to kill.
+		forceQuitOnNextStop(w.signalChan)
 	}()
 }
 
@@ -770,11 +766,15 @@ func (w *WorkflowContext) slowCandidate(hostName string, spinner *ui.Spinner) lo
 	if spinner != nil {
 		return slowHostNotice("connect", hostName, spinner)
 	}
-	return lock.WithSlowFunc(func() {
+	return lock.WithSlowFunc(w.reportSlowOnce(hostName))
+}
+
+func (w *WorkflowContext) reportSlowOnce(hostName string) func() {
+	return func() {
 		if _, reported := w.slowReported.LoadOrStore(hostName, true); !reported {
 			hostSlowEvent("connect", hostName)
 		}
-	})
+	}
 }
 
 // slowHostNotice updates an active spinner in place so the next frame

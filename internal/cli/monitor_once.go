@@ -16,6 +16,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/monitor"
 	"github.com/rileyhilliard/rr/internal/ui"
 )
@@ -116,7 +117,7 @@ func monitorOnceCommand(hostsFilter string, asJSON bool) error {
 		return err
 	}
 
-	if err := checkLooks("rr monitor --once", scope.order, scope.hosts); err != nil {
+	if err := checkLooks(logins.MonitorOnce, scope.order, scope.hosts); err != nil {
 		return err
 	}
 

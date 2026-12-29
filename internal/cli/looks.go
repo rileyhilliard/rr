@@ -23,7 +23,7 @@ func (r *lookRefusal) Unwrap() error { return r.error }
 
 // Count one look per host, even if status probes all of its addresses.
 // Projects with different names for the same first SSH entry share a limit.
-func checkLooks(command string, order []string, hosts map[string]config.Host) error {
+func checkLooks(command logins.LookCommand, order []string, hosts map[string]config.Host) error {
 	names := make(map[string]string)
 	var aliases []string
 	for _, name := range order {
