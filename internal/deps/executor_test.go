@@ -3,7 +3,12 @@ package deps
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
@@ -77,4 +82,52 @@ func TestExecutor_ConnectionLostAfterEarlierFailure(t *testing.T) {
 	assert.Equal(t, 0, result.FailedStage)
 	require.Len(t, result.StageResults, 2)
 	assert.Equal(t, 3, result.ExitCode())
+}
+
+// busyClient runs every command for a second and notes how many ran at once.
+type busyClient struct {
+	*sshtesting.MockClient
+	running, most atomic.Int32
+}
+
+func (c *busyClient) ExecStreamContext(context.Context, string, io.Writer, io.Writer) (int, error) {
+	c.most.Store(max(c.most.Load(), c.running.Add(1)))
+	time.Sleep(time.Second)
+	c.running.Add(-1)
+	return 0, nil
+}
+
+// An SSH connection has room for 10 sessions. With all of them running tasks,
+// the lock's heartbeat was turned away until another run took the lock as stale.
+func TestExecutor_LeavesSessionsForTheHeartbeat(t *testing.T) {
+	tasks := map[string]config.TaskConfig{}
+	var all []string
+	for i := range 12 {
+		all = append(all, fmt.Sprintf("dep%d", i))
+		tasks[all[i]] = config.TaskConfig{Run: "make " + all[i]}
+	}
+	tasks["ci"] = config.TaskConfig{Depends: []config.DependencyItem{{Parallel: all}}}
+	plan, err := NewResolver(tasks).Resolve("ci", ResolveOptions{})
+	require.NoError(t, err)
+	resolved := &config.ResolvedConfig{Global: &config.GlobalConfig{}, Project: &config.Config{Tasks: tasks}}
+
+	for name, tt := range map[string]struct {
+		host config.Host
+		want int32
+	}{
+		"SSH host":   {config.Host{SSH: []string{"box"}}, 8},
+		"local host": {config.Host{Local: true}, 12},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &busyClient{MockClient: sshtesting.NewMockClient("box")}
+				conn := &host.Connection{Name: "box", Client: client, Host: tt.host}
+				result, err := NewExecutor(resolved, conn, ExecutorOptions{Stdout: io.Discard, Stderr: io.Discard}).Execute(t.Context(), plan)
+				require.NoError(t, err)
+				assert.True(t, result.Success())
+				assert.Len(t, result.StageResults[0].TaskResults, len(all))
+				assert.Equal(t, tt.want, client.most.Load())
+			})
+		})
+	}
 }
