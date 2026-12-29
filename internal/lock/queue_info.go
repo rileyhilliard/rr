@@ -29,9 +29,9 @@ type QueuedRun struct {
 const maxTicketBytes = 64 * 1024
 
 // ListQueue returns the live runs waiting for conn's lock, oldest first. It
-// only reads: expired tickets are left out, not removed. A ticket whose
-// content is missing or unreadable (an older rr wrote it empty) still gives
-// the pid and time in its name.
+// only reads: tickets that expired, or whose run on this machine was killed, are
+// left out, not removed. A ticket whose content is missing or unreadable (an
+// older rr wrote it empty) still gives the pid and time in its name.
 //
 // It returns an ErrSSH error when the command can't run on the host, and an
 // ErrLockFailed error when conn has no client or the queue dir can't be read. A
@@ -61,7 +61,7 @@ ls "$q/" >/dev/null || exit 1
 	var runs []QueuedRun
 	for _, line := range strings.Split(string(stdout), "\n") {
 		name, content, _ := strings.Cut(line, "\t")
-		if place, ok := parseTicketName(name); ok {
+		if place, ok := parseTicketName(name); ok && !place.ended {
 			runs = append(runs, describeTicket(place, content))
 		}
 	}

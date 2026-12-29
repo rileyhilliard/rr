@@ -266,17 +266,18 @@ func releaseHostLock(conn *host.Connection, lockCfg config.LockConfig, outcome h
 	lockDir := lock.LockDir(lockCfg)
 
 	// Check if lock exists
-	if !lock.IsLocked(conn, lockCfg) {
+	holder, found, err := lock.Find(conn, lockCfg)
+	if err != nil {
+		outcome.Status = "failed"
+		outcome.Error = fmt.Sprintf("couldn't look for a lock: %v", err)
+		outcome.failure = errors.ErrSSH
+		return outcome
+	}
+	if !found {
 		outcome.Status = "not_locked"
 		return outcome
 	}
-
-	// Get lock holder info before releasing
-	if info := lock.GetLockInfo(conn, lockCfg); info != nil {
-		outcome.Holder = info.Describe()
-	} else {
-		outcome.Holder = lock.GetLockHolder(conn, lockCfg)
-	}
+	outcome.Holder = holder
 
 	// Release the lock
 	if err := lock.ForceRelease(conn, lockDir); err != nil {

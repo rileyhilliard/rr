@@ -34,11 +34,17 @@ var watchLog = logger.NewEnvLogger("[ssh]")
 //
 // The host's login shell parses this, whichever it is, so the scripts are one
 // line each and have no single quote, backslash or exclamation mark.
-var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript), oneLine(watchedTargets))
+//
+// jobs is where the connection's commands are on record (see jobs.go), "" for
+// nowhere.
+func watchCommand(jobs string) string {
+	return fmt.Sprintf("sh -c '%s' rr-watcher '%s' %q", oneLine(watchScript), oneLine(watchedTargets), jobs)
+}
 
-// watchScript takes watchedTargets as $1.
+// watchScript takes watchedTargets as $1 and where the jobs are on record as $2.
 const watchScript = `
 exec >/dev/null 2>&1;
+jobs=$2;
 ` + stopFunction + endGuardFunction + `
 running=;
 while read -r line; do
@@ -54,11 +60,15 @@ stop "$running" $(( $(date +%s) - since ))`
 // last heard of $2 seconds ago. When ps or awk doesn't work (some builds of
 // busybox have no etime), it's left with each shell and the group it leads, if
 // the SSH server made it a leader: OpenSSH does, Dropbear doesn't.
+//
+// If the commands are on record in $jobs, it notes there which shells it tells
+// to stop. Whoever wants the host next then waits for what's left of those.
 const stopFunction = guardMark + `$1;
 stop() {
 	targets=$(ps -A -o ppid= -o pid= -o pgid= -o etime= | awk -v running="$1" -v silent="$2" "$pick") ||
 		targets=$(for shell in $1; do kill -0 "$shell" && echo "-$shell $shell"; done);
 	[ "$targets" ] || exit 0;
+	[ "$jobs" ] && for shell in $1; do kill -0 "$shell" && echo > "$jobs/stopped.$shell"; done;
 	for target in $targets; do kill -TERM $target; done;
 	sleep 3;
 	for target in $targets; do kill -KILL $target; done;
@@ -100,7 +110,7 @@ END {
 }`
 
 // guardScript starts the guard of the login shell it runs under, and leaves its
-// pid in $!. It takes watchedTargets as $1. The guard looks once a second
+// pid in $!. It comes after stopFunction, with $jobs set. The guard looks once a second
 // whether that shell still has the same parent, the sshd process of this
 // connection. Once it hasn't, sshd is gone, and the guard stops the command like
 // the watcher does. It ends with the shell, when the watcher takes over, or
@@ -110,7 +120,7 @@ END {
 // just as well when sshd runs as root. It lists every process because busybox's
 // ps has no -p. With no answer, or a parent that's pid 1 from the start, it
 // can't tell and gives up. It ignores SIGTERM because it's in the group it stops.
-var guardScript = stopFunction + fmt.Sprintf(`
+var guardScript = fmt.Sprintf(`
 parent() {
 	ps -A -o pid= -o ppid= 2>/dev/null | while read -r pid ppid; do [ $pid = $PPID ] && echo $ppid; done;
 };
@@ -229,7 +239,7 @@ func (w *watcher) serve(c *Client) error {
 	if err != nil {
 		return fmt.Errorf("couldn't open the watcher's input: %w", err)
 	}
-	if err := session.Start(watchCommand); err != nil {
+	if err := session.Start(watchCommand(c.jobs.path())); err != nil {
 		return fmt.Errorf("couldn't start the watcher: %w", err)
 	}
 	w.attach(session, stdin)

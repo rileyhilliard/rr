@@ -251,7 +251,7 @@ func TestRemoveLockHeldBy(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "info.json"), []byte(holder+"\n"), 0o644))
 				tt.setup(t, dir)
 
-				removed, err := removeLockHeldBy(conn, dir, []byte(holder+"\n"), tt.staleAfter)
+				removed, _, err := removeLockHeldBy(conn, dir, []byte(holder+"\n"), tt.staleAfter, ignoreJobs)
 				require.NoError(t, err)
 				assert.Equal(t, tt.removed, removed)
 				if tt.removed {

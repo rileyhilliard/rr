@@ -29,6 +29,9 @@ type LockInfo struct {
 	// jobGroupAlive). Zero in a lock written before this field existed,
 	// where any group with that id counts as the job.
 	JobStarted time.Time `json:"job_started,omitzero"`
+	// Stopping is set by a run that has ended while a command it canceled was
+	// still cleaning up on the host. The lock is there for that command only.
+	Stopping bool `json:"stopping,omitempty"`
 }
 
 // NewLockInfo creates a LockInfo with the current user, hostname, time, PID, and command.
@@ -98,6 +101,12 @@ func (i *LockInfo) IsDeadLocalHolder() bool {
 	return i.JobPGID <= 0 || !jobGroupAlive(i.JobPGID, i.JobStarted)
 }
 
+// Ended reports whether the run that took the lock is known to be over, so the
+// lock only matters while a command it left on the host still runs.
+func (i *LockInfo) Ended() bool {
+	return i.Stopping || i.IsDeadLocalHolder()
+}
+
 // HasLiveLocalJob reports whether the lock's holder is on this machine and
 // the job it recorded (JobPGID, JobStarted) is still running. Such a lock is
 // in use however old its heartbeat is: a SIGKILLed rr stops touching
@@ -119,6 +128,9 @@ func (i *LockInfo) Describe() string {
 	}
 	if i.SameMachine() {
 		desc += ", this machine"
+	}
+	if i.Stopping {
+		desc += ", stopped but still shutting down"
 	}
 	return desc + ")"
 }

@@ -6,12 +6,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -165,6 +168,48 @@ func TestPrune_HostThatCannotBeListedIsAnError(t *testing.T) {
 			assert.Empty(t, pruned)
 		})
 	}
+}
+
+// lostHostClient is a host that this run lost by the time it runs a program
+// with refused in it.
+type lostHostClient struct {
+	*loginShellClient
+	refused string
+}
+
+func (c lostHostClient) RecordJobs(sshutil.JobDir)  {}
+func (c lostHostClient) LeftRunning() (bool, error) { return false, nil }
+func (c lostHostClient) RecordedProgram(program string) (command string, done func(string) error) {
+	if strings.Contains(program, util.ShellQuote(c.refused)) {
+		return "true", func(string) error { return errors.New(errors.ErrLock, "lost the host", "") }
+	}
+	return program, func(string) error { return nil }
+}
+
+// Whichever step finds out that this run lost the host, the error says so.
+func TestPrune_LostHostIsALockError(t *testing.T) {
+	for name, script := range map[string]string{"listing": listScript, "removing": moveToTrashScript, "deleting": emptyTrashScript} {
+		t.Run(name, func(t *testing.T) {
+			f := newPruneHost(t)
+			f.goneWorktree(t, "gone")
+			f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), script}
+			// An earlier removal, so that there's something to delete in any case.
+			require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(f.conn.Host.Dir), trashName(), "old-1.1"), 0o755))
+			_, _, err := f.prune(t, PruneOptions{})
+			assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
+		})
+	}
+}
+
+// The prune after a sync only warns when it fails, but not about a lost host.
+func TestSync_LostHostWhilePruning(t *testing.T) {
+	f := newPruneHost(t)
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), listScript}
+	err := SyncWithOptions(f.conn, f.localDir, config.SyncConfig{}, nil, nil)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 }
 
 func TestSplitRemoteDir(t *testing.T) {

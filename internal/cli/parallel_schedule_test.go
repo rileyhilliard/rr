@@ -137,17 +137,17 @@ func TestRunParallelTask_PullsBeforeTheNextSubtask(t *testing.T) {
 	}
 }
 
-// Ctrl+C or SIGTERM during a stalled pull stops rsync and frees the host. With
-// every subtask passed the run exits 130, as a single run does. One that never
-// started still makes it a failed run with a result.
+// Ctrl+C or SIGTERM during a stalled pull stops rsync and frees the host, and
+// the run exits 130, as a single run does. A subtask that never started makes it
+// a failed run with a result.
 func TestRunParallelTask_InterruptStopsThePull(t *testing.T) {
 	tests := []struct {
-		name     string
-		subtasks string
-		wantCode int
+		name       string
+		subtasks   string
+		wantResult bool
 	}{
-		{"every subtask passed", "[pulls]", 130},
-		{"one never started", "[pulls, later]", 1},
+		{"every subtask passed", "[pulls]", false},
+		{"one never started", "[pulls, later]", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,12 +169,12 @@ func TestRunParallelTask_InterruptStopsThePull(t *testing.T) {
 				assert.NoError(t, err)
 			})
 
-			assert.Equal(t, tt.wantCode, code, stderr)
+			assert.Equal(t, 130, code, stderr)
 			assert.Less(t, time.Since(start), 15*time.Second, "the pull was stopped, not waited out")
 			assert.Equal(t, []string{"int"}, signalLines(t, rsync.signalFile))
 			events := parseEvents(t, stderr)
 			assert.Len(t, eventsWith(events, "pull", "failed"), 1)
-			assert.Equal(t, tt.wantCode == 1, hasResult(events))
+			assert.Equal(t, tt.wantResult, hasResult(events))
 		})
 	}
 }

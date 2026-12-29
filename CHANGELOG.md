@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.4] - 2026-12-29
+
+Update rr on every machine that shares your hosts. The lock fixes below only hold between runs that have them.
+
+### Added
+
+- `lock_lost: true` in the result of a run that lost its host to another run while it was using it, with a `lock` `warn` event. If the command failed, `details.error` says so with `LOCK_HELD`. Parallel runs name the subtasks in `lock_lost_tasks`. The run used to report `success`, or a failure that looked like the command's own.
+
+### Changed
+
+- After Ctrl+C, a command that's still cleaning up keeps the host locked until it's done. If another run is waiting, the cleanup gets about 90 seconds. After that the waiting run stops it.
+- `lock.stale` has to be at least `1m`, or `0` for never. A run refreshes its lock every 30 seconds, so a shorter value let others take a host that was in use. A `.rr.yaml` with a lower one is a config error now.
+- Ctrl+C on a parallel, sharded or `--repeat` run exits 130 with `INTERRUPTED`. If subtasks were already running, it was exit 1 with `UNKNOWN: context canceled`.
+- A group of parallel dependencies runs at most 8 at once on an SSH host. With 10 or more, the SSH connection had no session left to refresh the lock.
+
+### Fixed
+
+- A run could start on a host while an earlier run's command was still going there. That happened when the earlier rr froze or its machine slept for longer than `lock.stale`, when rr was killed and its command ignored SIGTERM, and after Ctrl+C during a slow cleanup. The next run now waits for the command, or stops it, before it starts. rsync transfers count too.
+- A run whose lock was taken over can't start more commands or syncs on that host.
+- A parallel run gave up on a host that stayed locked for longer than `lock.timeout`, even with work left for it. It keeps waiting now for as long as its other hosts are working.
+- A run that was killed while waiting for a host kept its place in line, and the host sat idle for up to 20 seconds. Other runs on the same machine skip it at once.
+- A run stopped refreshing its lock after three failed attempts in a row.
+- `rr unlock` said `no lock held` for a stale lock and left it there. It said that too when the host turned its command away.
+
 ## [0.31.3] - 2026-12-28
 
 ### Added

@@ -101,10 +101,11 @@ func Sync(opts SyncOptions) error {
 		lockCfg = resolved.Project.Lock
 	}
 
+	var lck *lock.Lock // nil without locking
 	if lockCfg.Enabled && !opts.DryRun && !opts.SkipLock && !conn.InPlace() {
 		locking := startSyncCmdPhase(phaseDisplay, "lock", "Acquiring lock")
 
-		lck, err := acquireSyncLock(conn, lockCfg)
+		lck, err = acquireSyncLock(conn, lockCfg)
 		if err != nil {
 			locking.fail(err)
 			return err
@@ -133,7 +134,7 @@ func Sync(opts SyncOptions) error {
 		progress = itemized
 	}
 
-	err = rrsync.SyncWithOptions(conn, workDir, syncCfg, progress, syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved)))
+	err = lck.OrLost(rrsync.SyncWithOptions(conn, workDir, syncCfg, progress, syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))))
 	if err != nil {
 		syncing.fail(err)
 		return err

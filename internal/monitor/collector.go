@@ -184,6 +184,7 @@ func (c *Collector) lockDir() string {
 // buildLockSection). Returns lock info if locked, nil otherwise (empty section
 // = unlocked).
 func (c *Collector) parseLockSection(section string) *HostLockInfo {
+	section, idle := strings.CutPrefix(strings.TrimSpace(section), idleLine)
 	heartbeatAge, hasHeartbeat, section := cutHeartbeat(strings.TrimSpace(section))
 	if section == "" {
 		// No lock held
@@ -193,6 +194,11 @@ func (c *Collector) parseLockSection(section string) *HostLockInfo {
 	// Parse the lock info
 	info, err := lock.ParseLockInfo([]byte(section))
 	if err != nil {
+		return nil
+	}
+
+	// The next run takes it at once, as in lock.IsHeld.
+	if idle && info.Ended() {
 		return nil
 	}
 

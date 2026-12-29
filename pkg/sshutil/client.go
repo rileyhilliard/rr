@@ -29,6 +29,7 @@ type Client struct {
 	*ssh.Client
 	Host    string // The original host/alias used to connect
 	Address string // The resolved address (host:port)
+	jobs    jobRecord
 }
 
 // matchWarningOnce ensures the SSH config Match directive warning is only shown once per process.

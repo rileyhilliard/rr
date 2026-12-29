@@ -39,7 +39,7 @@ When the host's lock is held, rr emits one `waiting` event before it waits, nami
 
 That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiting runs queue, and the one that has waited longest goes next. `rr ps` shows the queue.
 
-A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout` (up to an hour for a host this run already used and let others have). Events from different hosts can interleave, but each is one whole line. A host that no subtask may run on is never connected to or locked. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has started, or has failed because its host was unreachable or its lock wait timed out, an interrupt gives the usual result event and exit 1, with the subtasks that never started listed in `failures` as `INTERRUPTED`.
+A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout` (longer while another host of the run is at work, and up to an hour for a host this run already used and let others have). Events from different hosts can interleave, but each is one whole line. A host that no subtask may run on is never connected to or locked. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has started, or has failed because its host was unreachable or its lock wait timed out, an interrupt gives a result event with exit 130 and `details.error` `INTERRUPTED`. The subtasks it cut off or kept from starting are in `failures`, also as `INTERRUPTED`.
 
 A holder whose lock info can't be read has only `host`, with no `same_machine`: rr doesn't know where it runs.
 
@@ -124,7 +124,8 @@ The `details` object on the result event can include:
 | `log_file` | Raw output log for this run |
 | `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |
-| `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection |
+| `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection, or another run that took the host over (`LOCK_HELD`) |
+| `lock_lost` | `true` when another run took the host over while this one was using it, or someone ran `rr unlock`. Don't trust the outcome; run it again. A parallel run names the subtasks in `lock_lost_tasks`, ones that passed included |
 | `no_tests` | `true` when the runner reported collecting zero tests |
 | `piped_exit_code` | `true` when the command pipes the runner's output and either no tests ran, or tests failed and `exit_code` is 0. The exit code comes from a later stage. Not set when the command has `pipefail` or handles the failure itself (`\|\| true`), or for a task with `depends:` |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |
@@ -178,18 +179,18 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
 | `SSH_CONNECTION_FAILED` | Any other SSH connection error, or addresses that failed for different reasons (`cause` has each one) | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
-| `LOCK_HELD` | Another run held the host until the wait timed out | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone |
+| `LOCK_HELD` | Another run held the host until the wait timed out, or took it over from this one ("Another run took over ...", "This run doesn't hold the lock ...") | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone. After a takeover, just run it again |
 | `LOCK_FAILED` | The host can't create or write the lock (`lock.dir` isn't writable, or the disk is full), and no other run holds it. From `rr unlock`: the lock is there but can't be removed | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir`. From `rr unlock`: fix permissions on the lock directory |
 | `COMMAND_FAILED` | Remote command failed | Check command output |
 | `DEPENDENCY_MISSING` | A required tool is missing: `rsync` on this machine, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
-| `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several; nothing ran. rr exits 130 | Don't retry on your own; the user stopped it |
+| `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several, and nothing ran. In the result of a parallel run: it was stopped before all subtasks were done. rr exits 130 | Don't retry on your own; the user stopped it |
 | `UNKNOWN` | Unclassified error | Read `message` |
 
 Codes are set where the error is created, never guessed from the message. Transition note: rr binaries older than v0.27.0 report missing required tools as `COMMAND_FAILED` with a message starting `Missing required tools`, and an unknown host as `CONFIG_NOT_FOUND` or `CONFIG_INVALID`. Treat `COMMAND_FAILED` + `Missing required tools` the same as `DEPENDENCY_MISSING`. Always read `message` and `suggestion`.
 
 ## Exit Code Contract
 
-When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. A task stopped by its `timeout` has `exit_code: 124`, and one whose `setup` failed has setup's exit code, both with `details.error`. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart. When a pipe hid failed tests, `status` is `failed` but rr still exits with the command's 0.
+When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed, and 130 if Ctrl+C or SIGTERM stopped it). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. A task stopped by its `timeout` has `exit_code: 124`, and one whose `setup` failed has setup's exit code, both with `details.error`. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart. When a pipe hid failed tests, `status` is `failed` but rr still exits with the command's 0.
 
 `rr doctor` and `rr provision` are the exceptions: their envelope says `success: true` when the command itself ran, and the exit code has the verdict. `rr provision` exits 1 when a host can't be checked or an install fails (see each `error`). `rr doctor` exits 1 when any check fails and 0 when there are only warnings. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
 
@@ -260,7 +261,7 @@ rr init --non-interactive --host dev-box
      -> Fix permissions or disk space on the host (message has its own error), or set lock.dir
 
    INTERRUPTED:
-     -> The user stopped rr while it waited for a lock; don't retry
+     -> The user stopped rr; don't retry
 
    DEPENDENCY_MISSING (or COMMAND_FAILED with "Missing required tools" on older rr):
      -> Run: rr provision --yes

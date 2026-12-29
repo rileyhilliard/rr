@@ -399,13 +399,23 @@ rr exec "ls -la \${HOME}/projects/"
 
 The error names the holder: user, hostname, pid, command, and how long it has held the lock. You don't have to wait for the timeout to find out: as soon as rr starts waiting it emits a `lock` `waiting` event (one host) or a `connect` `waiting` event (several hosts) with the same holder details, and `--pretty` shows them in the spinner.
 
-**How locking works:** there's one lock per host, a directory at `<lock.dir>/rr.lock` (default `/tmp/rr-locks/rr.lock`). It isn't per project, so a run from another project on the same host blocks you too. Waiting runs queue, and the one that has waited longest goes next; `rr ps` shows who holds each host and who is waiting. The holder refreshes the lock every 30 seconds. A lock that hasn't been refreshed for `lock.stale` (default 90s) is taken over automatically, and a lock left by a dead rr process on your own machine is cleared right away with a warning.
+**How locking works:** there's one lock per host, a directory at `<lock.dir>/rr.lock` (default `/tmp/rr-locks/rr.lock`). It isn't per project, so a run from another project on the same host blocks you too. Waiting runs queue, and the one that has waited longest goes next; `rr ps` shows who holds each host and who is waiting. The holder refreshes the lock every 30 seconds. A lock that hasn't been refreshed for `lock.stale` (default 90s) is taken over automatically, and whatever its run left running on the host is stopped first. A lock left by a dead rr process on your own machine is cleared with a warning as soon as its command is gone.
 
 **Causes:**
 
 1. **Another `rr` run is using the host** - Wait for it, or add more hosts so rr can pick a free one
 2. **A holder hung without exiting** - Its heartbeat keeps the lock fresh; release it by hand
 3. **A killed rr's job is still running on a local host** - If rr was SIGKILLed during a run on a `local: true` host, the job it started keeps running, and its lock stays held until the job exits, even though rr's pid is dead and the heartbeat stopped. The group is `job_pgid` in `<lock.dir>/rr.lock/info.json`: list it with `pgrep -l -g <job_pgid>` and stop it with `kill -- -<job_pgid>`, or wait for it
+4. **A stopped run is still shutting down** - After Ctrl+C, a command can take a while to clean up. The holder then says `stopped but still shutting down`. The next run waits up to 90 seconds for it, then stops it
+5. **What a run left running can't be stopped** - It runs as another user, for example, or hangs in the kernel. The lock stays until you deal with the process and run `rr unlock <host>`
+
+### "Another run took over" or `lock_lost`
+
+**Symptom:** The result has `lock_lost: true`, or a command fails with `LOCK_HELD` and `Another run took over m4-mini while this one was using it` or `This run doesn't hold the lock on m4-mini any more`.
+
+**Cause:** This rr gave no sign of life for longer than `lock.stale`, because the machine slept, rr was suspended, or the network was down. Another run then took the host and stopped what this one had running there. Someone running `rr unlock` on a busy host causes it too.
+
+**Fix:** Run the command again. If it keeps happening, stop the machine from sleeping during a run (`caffeinate -i rr test` on macOS), or raise `lock.stale`.
 
 ### "Couldn't create the lock directory"
 

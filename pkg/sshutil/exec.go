@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/util"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -94,12 +95,14 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 
 	var reporter *pidReporter
 	watched := &watchedCommand{client: c}
+	var job *recordedJob
 	remoteCmd := cmd
 	if ctx.Done() != nil {
 		defer watched.end()
+		job = c.jobs.newJob()
 		reporter = newPIDReporter(stderr, watched.started)
 		session.Stderr = reporter
-		remoteCmd = reporter.wrap(cmd)
+		remoteCmd = reporter.wrap(cmd, job)
 	}
 
 	// Start the command (non-blocking)
@@ -131,6 +134,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		select {
 		case runErr := <-done:
 			c.killGroups(groups)
+			job.over()
 			return exitCodeFromError(runErr), ctx.Err()
 		case <-time.After(interruptGrace):
 			if timedOut {
@@ -148,12 +152,21 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 				}
 			}
 			session.Close()
-			if !over {
+			if over {
+				job.over()
+			} else {
+				job.leave()
 				watched.leave()
 			}
 			return 130, ctx.Err()
 		}
 	case runErr := <-done:
+		if !IsConnectionLost(runErr) { // else the host is still stopping it
+			job.over()
+		}
+		if reporter != nil && reporter.refused.Load() {
+			return -1, job.dir.Refused
+		}
 		return waitResult(runErr)
 	}
 }
@@ -164,6 +177,7 @@ type pidReporter struct {
 	marker   string
 	reported func(shell, guard int) // called once, when the shell has said its pid
 	pid      atomic.Int64           // the shell's; outside mu, which a Write that blocks holds
+	refused  atomic.Bool            // the command didn't start: its run lost the host (see JobDir)
 
 	mu      sync.Mutex
 	out     io.Writer
@@ -180,14 +194,21 @@ func newPIDReporter(out io.Writer, reported func(shell, guard int)) *pidReporter
 
 // wrap makes cmd start with a guard (see guardScript), and report the process
 // IDs of the login shell sshd runs it in and of the guard. The inner sh is that
-// shell's child, and works from shells without $$, like fish.
+// shell's child, and works from shells without $$, like fish. It also puts job
+// on record, and cmd doesn't run if that's refused.
 //
 // When nobody reads stderr this early, the connection dropped while the login
 // shell was starting. Then cmd doesn't run at all.
-func (r *pidReporter) wrap(cmd string) string {
-	return fmt.Sprintf(`sh -c '%s echo "%s$PPID $!" >&2' rr-guard '%s' || exit 1; %s`,
-		oneLine(guardScript), r.marker, oneLine(watchedTargets), cmd)
+func (r *pidReporter) wrap(cmd string, job *recordedJob) string {
+	script := fmt.Sprintf(`%s %s %s echo "%s$PPID $!" >&2`, oneLine(stopFunction),
+		job.start("$PPID", fmt.Sprintf(`echo "%s%s" >&2; exit 1`, r.marker, refusedMark)),
+		oneLine(guardScript), r.marker)
+	return fmt.Sprintf(`sh -c %s rr-guard '%s' || exit 1; %s`, util.ShellQuote(script), oneLine(watchedTargets), cmd)
 }
+
+// refusedMark is what comes after the marker, in place of the process IDs, when
+// the command was refused.
+const refusedMark = "refused"
 
 func (r *pidReporter) Write(p []byte) (int, error) {
 	r.mu.Lock()
@@ -205,6 +226,7 @@ func (r *pidReporter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	r.seen = true
+	r.refused.Store(strings.TrimSpace(string(pids)) == refusedMark)
 	var shell, guard int // 0 means unknown
 	_, _ = fmt.Sscan(string(pids), &shell, &guard)
 	r.pid.Store(int64(shell))

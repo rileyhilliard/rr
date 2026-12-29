@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -296,16 +297,139 @@ func TestLockedHost_PinnedSubtaskWaitsForIt(t *testing.T) {
 	assert.Equal(t, []string{"any@b", "pinned@a"}, ranOn(result))
 }
 
-func TestLockedHost_TimeoutLeavesQueueToOthers(t *testing.T) {
+// A host that's locked for longer than lock.timeout still helps out once it's
+// free, as long as the run goes on elsewhere. It used to leave for good.
+func TestLockedHost_JoinsAfterTimeoutWhileOthersWork(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	f := newLockFleet(t, timeout, "a", "b")
+	held := f.hold("a")
+
+	// b's subtask ends only once a has run the other one.
+	onA, onB := filepath.Join(t.TempDir(), "ran-on-a"), filepath.Join(t.TempDir(), "started-on-b")
+	f.when(func() bool { _, err := os.Stat(onB); return err == nil && f.waiting("a")() }, func() {
+		time.Sleep(5 * timeout)
+		_ = held.Release()
+	})
+	either := `case "$PWD" in ` + f.hosts["a"].Dir + `) touch '` + onA + `';; *) touch '` + onB + `'; while [ ! -e '` + onA + `' ]; do sleep 0.02; done;; esac`
+	result := f.run(context.Background(), Config{}, []string{"a", "b"},
+		TaskInfo{Name: "one", Command: either}, TaskInfo{Name: "two", Command: either})
+
+	assert.Equal(t, 2, result.Passed)
+	assert.ElementsMatch(t, []string{"a", "b"}, result.HostsUsed)
+	assert.Empty(t, f.warnings, "a never left the run")
+}
+
+// The timeout counts again once nobody else is left to work: here the last
+// subtask is pinned to the locked host.
+func TestLockedHost_TimesOutOnceTheOthersAreDone(t *testing.T) {
 	f := newLockFleet(t, 100*time.Millisecond, "a", "b")
 	f.hold("a")
-
-	// b is still busy when a gives up, with subtasks queued.
 	result := f.run(context.Background(), Config{}, []string{"a", "b"},
-		TaskInfo{Name: "one", Command: "sleep 1"}, TaskInfo{Name: "two", Command: "true"}, TaskInfo{Name: "three", Command: "true"})
+		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "sleep 1.2"})
 
-	assert.Equal(t, []string{"one@b", "three@b", "two@b"}, ranOn(result))
-	assert.Contains(t, f.warnings["a"], "Lock timeout after 100ms", "the dropped host is reported")
+	assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
+	assert.Contains(t, f.warnings["a"], "Lock timeout after 1s", "says how long it really waited")
+}
+
+// Another host that waits for its lock doesn't count as at work, though it had
+// it before. Here b does, for the task that a turns down.
+func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
+	f := newLockFleet(t, 100*time.Millisecond, "a", "b", "c")
+	f.hold("c")
+	var onB atomic.Pointer[lock.Lock]
+	check := func(conn *host.Connection, task TaskInfo) error {
+		if conn.Name == "a" && task.Name == "moves" {
+			f.until("b runs its task and unlocks", func() bool { return f.ended(1) && !f.isLocked("b") })
+			onB.Store(f.hold("b"))
+			return noTool("a")
+		}
+		return nil
+	}
+	f.dialing["b"] = func() { f.until("a is locked", func() bool { return f.isLocked("a") }) } // a gets moves
+	gaveUp := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return strings.Contains(f.warnings["c"], "Lock timeout")
+	}
+	f.when(gaveUp, func() { _ = onB.Load().Release() })
+	result := f.run(context.Background(), Config{CheckTask: check}, []string{"a", "b", "c"},
+		TaskInfo{Name: "moves", Command: "true"},
+		TaskInfo{Name: "quick", Command: "true", AllowedHosts: []string{"b"}},
+		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"c"}})
+
+	assert.Equal(t, []string{"moves@b", "pinned@c!", "quick@b"}, ranOn(result))
+}
+
+// A connection can die without closing, and whatever asks the host something
+// then hangs. A subtask that times out meanwhile is reported all the same.
+func TestLockedHost_ReportsATimeoutOnADeadConnection(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	started := filepath.Join(t.TempDir(), "started")
+	f.dead["a"] = func() bool { _, err := os.Stat(started); return err == nil }
+	reported := make(chan struct{})
+	f.refuse["a"] = func(cmd string) bool {
+		if !f.dead["a"]() || !strings.HasPrefix(cmd, "cat ") {
+			return false
+		}
+		select {
+		case <-reported:
+		case <-time.After(5 * time.Second):
+			t.Error("the result waits for the host")
+		}
+		return true
+	}
+	result := f.run(context.Background(), Config{OnTaskDone: func(TaskResult) { close(reported) }}, []string{"a"},
+		TaskInfo{Name: "hangs", Command: "touch '" + started + "'; sleep 10", Timeout: 300 * time.Millisecond})
+	require.Len(t, result.TaskResults, 1)
+	assert.Equal(t, config.TimeoutExitCode, result.TaskResults[0].ExitCode)
+}
+
+// The same goes for a sync that fails because the connection died: another host
+// gets the subtask right away.
+func TestLockedHost_HandsOnATaskWhoseSyncDiedWithTheConnection(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a", "b")
+	f.noSync["a"] = true
+	var died atomic.Bool
+	f.dead["a"] = died.Load
+	f.refuse["a"] = func(cmd string) bool {
+		if strings.Contains(cmd, "RRSOURCE") { // the last command before rsync
+			died.Store(true)
+			return false
+		}
+		if !died.Load() || !strings.HasPrefix(cmd, "cat ") {
+			return false
+		}
+		assert.True(t, f.requeued("a")(), "the subtask waits for the dead host")
+		return true
+	}
+	result := f.run(context.Background(), Config{MaxParallel: 1}, []string{"a", "b"}, TaskInfo{Name: "one", Command: "true"})
+	assert.True(t, died.Load())
+	assert.Equal(t, []string{"one@b"}, ranOn(result))
+}
+
+// A host that goes to another run while a subtask's files are pulled may have
+// sent that run's files. The subtask passed all the same.
+func TestLockedHost_LostDuringThePull(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	result := f.run(context.Background(), Config{AfterTask: func(context.Context, TaskInfo, TaskResult) {
+		require.NoError(t, os.RemoveAll(filepath.Join(f.roots["a"], "locks", "rr.lock")))
+	}}, []string{"a"}, TaskInfo{Name: "one", Command: "true", Pull: []config.PullItem{{Src: "report.txt"}}})
+	require.Len(t, result.TaskResults, 1)
+	assert.True(t, result.TaskResults[0].Success())
+	assert.True(t, result.TaskResults[0].LockLost)
+}
+
+// A Ctrl+C that comes after the last subtask, during its pull for example, cut
+// nothing off: what failed failed by itself.
+func TestLockedHost_StoppedAfterTheLastTask(t *testing.T) {
+	for _, hosts := range [][]string{{"a"}, nil} {
+		f := newLockFleet(t, time.Hour, "a")
+		ctx, stop := context.WithCancel(context.Background())
+		result := f.run(ctx, Config{OnTaskDone: func(TaskResult) { stop() }}, hosts, TaskInfo{Name: "one", Command: "exit 7"})
+		require.Len(t, result.TaskResults, 1)
+		assert.Equal(t, 7, result.TaskResults[0].ExitCode)
+		assert.False(t, result.Stopped, "hosts %v", hosts)
+	}
 }
 
 func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {
@@ -401,6 +525,8 @@ func TestLockedHost_FailFastCountsOnlyPendingTasks(t *testing.T) {
 
 	assert.Equal(t, 3, resultFor(t, result, "fail").ExitCode)
 	assert.True(t, resultFor(t, result, "busy").Ran)
+	assert.ErrorContains(t, resultFor(t, result, "busy").Error, "stopped because another one failed")
+	assert.False(t, result.Stopped, "fail_fast isn't the user stopping the run")
 	assert.Equal(t, 2, result.Failed)
 	assert.Equal(t, 1, result.Skipped)
 }

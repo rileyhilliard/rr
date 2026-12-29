@@ -397,7 +397,7 @@ func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) erro
 		return nil
 	}
 	for i := range result.TaskResults {
-		if !errors.IsCode(result.TaskResults[i].Error, errors.ErrInterrupted) {
+		if result.TaskResults[i].Ran || !errors.IsCode(result.TaskResults[i].Error, errors.ErrInterrupted) {
 			return nil
 		}
 	}
@@ -422,7 +422,10 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 	noTests := tasksWithoutTests(result, outcomes)
 	hidden := tasksHidingFailure(result, outcomes)
 	exitCode := 0
-	if !result.Success() {
+	switch {
+	case result.Stopped:
+		exitCode = 130 // as when Ctrl+C stops a single run
+	case !result.Success():
 		exitCode = 1
 	}
 
@@ -456,6 +459,11 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 		if logDir != "" {
 			details["log_dir"] = logDir
 		}
+		if result.Stopped {
+			details["error"] = ErrorToJSON(errors.New(errors.ErrInterrupted,
+				"rr was stopped (Ctrl+C or SIGTERM) before the run was done",
+				"Run the command again when you want it to finish."))
+		}
 		if localReason != "" {
 			details["local_reason"] = localReason
 		}
@@ -468,6 +476,10 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 		if len(noTests) > 0 {
 			details["no_tests"] = true
 			details["no_tests_tasks"] = noTests
+		}
+		if lost := tasksThatLostTheirLock(result); len(lost) > 0 {
+			details[lostLockDetail] = true
+			details["lock_lost_tasks"] = lost
 		}
 		if len(hidden) > 0 {
 			details["piped_exit_code"] = true
@@ -519,6 +531,18 @@ func tasksWithoutTests(result *parallel.Result, outcomes []formatters.Outcome) [
 	var names []string
 	for i := range result.TaskResults {
 		if outcomes[i].NoTests {
+			names = append(names, result.TaskResults[i].TaskName)
+		}
+	}
+	return names
+}
+
+// tasksThatLostTheirLock names the subtasks whose host went to another run while
+// they were on it, whatever came of them.
+func tasksThatLostTheirLock(result *parallel.Result) []string {
+	var names []string
+	for i := range result.TaskResults {
+		if result.TaskResults[i].LockLost {
 			names = append(names, result.TaskResults[i].TaskName)
 		}
 	}

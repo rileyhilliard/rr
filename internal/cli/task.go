@@ -212,7 +212,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	}
 
 	// Pull files if task has pull config, and release the lock early
-	if wf.pullThenRelease(task.Pull, "") {
+	if wf.pullThenRelease(task.Pull, "", result.ExitCode) {
 		return 130, nil
 	}
 
@@ -425,7 +425,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	}
 
 	// Pull files if task has pull config, and release the lock early
-	if wf.pullThenRelease(task.Pull, "") {
+	if wf.pullThenRelease(task.Pull, "", exitCode) {
 		return 130, nil
 	}
 

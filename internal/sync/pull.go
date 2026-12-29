@@ -94,12 +94,13 @@ func Pull(ctx context.Context, conn *host.Connection, opts PullOptions, progress
 	// Execute one rsync per destination group
 	for _, dest := range dests {
 		patterns := groups[dest]
-		args, err := BuildPullArgs(conn, patterns, dest, opts.Flags)
+		flags, refused := recordServer(conn, opts.Flags)
+		args, err := BuildPullArgs(conn, patterns, dest, flags)
 		if err != nil {
 			return err
 		}
 
-		if err := runRsyncPullContext(ctx, rsyncPath, args, conn.Name, progress); err != nil {
+		if err := runRsyncPullContext(ctx, rsyncPath, args, conn.Name, progress, refused); err != nil {
 			if ctx.Err() != nil {
 				return pullInterruptedError(ctx.Err(), conn.Name,
 					fmt.Sprintf("Fetch them with: rr pull --host %s <pattern>", conn.Name))
@@ -206,8 +207,9 @@ func BuildPullArgs(conn *host.Connection, patterns []string, localDest string, e
 // runRsyncPullContext executes rsync with the given arguments and handles
 // output. When ctx is done it interrupts rsync, then kills it after
 // pullStopGrace. With progress set, it also waits for everything rsync started
-// to close its output.
-func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, hostName string, progress io.Writer) error {
+// to close its output. refused says from rsync's stderr whether the host kept it
+// from starting (see recordServer).
+func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, hostName string, progress io.Writer, refused func(stderr string) error) error {
 	cmd := exec.CommandContext(ctx, rsyncPath, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = pullStopGrace
@@ -242,7 +244,11 @@ func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, h
 		// (errors/warnings) to both the buffer and progress
 		streamPipes(stdout, stderr, progress, stderrWriter)
 
-		if err := cmd.Wait(); err != nil {
+		err = cmd.Wait()
+		if refusal := refused(stderrBuf.String()); refusal != nil {
+			return refusal
+		}
+		if err != nil {
 			return handlePullError(err, hostName, stderrBuf.String())
 		}
 	} else {
@@ -253,7 +259,11 @@ func runRsyncPullContext(ctx context.Context, rsyncPath string, args []string, h
 		cmd.Stderr = &stderrBuf
 		// ErrWaitDelay means rsync exited 0 but something it started kept its
 		// output open: the files are here.
-		if err := cmd.Run(); err != nil && !stderrors.Is(err, exec.ErrWaitDelay) {
+		err := cmd.Run()
+		if refusal := refused(stderrBuf.String()); refusal != nil {
+			return refusal
+		}
+		if err != nil && !stderrors.Is(err, exec.ErrWaitDelay) {
 			return handlePullError(err, hostName, stderrBuf.String())
 		}
 	}

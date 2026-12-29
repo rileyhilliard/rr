@@ -141,7 +141,7 @@ func Run(opts RunOptions) (int, error) {
 	for i, p := range opts.Pull {
 		pullItems[i] = config.PullItem{Src: p}
 	}
-	if wf.pullThenRelease(pullItems, opts.PullDest) {
+	if wf.pullThenRelease(pullItems, opts.PullDest, exitCode) {
 		return 130, nil
 	}
 
@@ -203,7 +203,7 @@ func Run(opts RunOptions) (int, error) {
 
 	if failureHint != "" {
 		fmt.Printf("\n%s\n", lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(failureHint))
-	} else if exitCode != 0 && !failureExplained {
+	} else if exitCode != 0 && !failureExplained && wf.ResultDetails[lostLockDetail] == nil {
 		renderFailureHelp(exitCode, opts.Command, wf.Conn.Name, wf.Conn.InPlace())
 	}
 

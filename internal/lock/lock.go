@@ -26,12 +26,15 @@ type acquireOptions struct {
 	ctx      context.Context
 	ticket   *Ticket
 	returns  bool
+	patience func() bool
 }
 
-// WithWarnFunc sets a callback for user-visible warnings during lock acquisition
-// (e.g. stale lock stolen). It's the only way those warnings surface: the lock
-// package doesn't print, so the caller decides how to show them (a phase event
-// in structured mode, a warning line in pretty mode).
+// WithWarnFunc sets a callback for user-visible warnings: a stolen stale lock,
+// and later that this run lost the lock or left a command running. It's the
+// only way those warnings surface: the lock package doesn't print, so the
+// caller decides how to show them (a phase event in structured mode, a warning
+// line in pretty mode). It can be called from another goroutine, and must not
+// use the lock.
 func WithWarnFunc(fn func(msg string)) AcquireOption {
 	return func(o *acquireOptions) {
 		o.warnFunc = fn
@@ -44,6 +47,15 @@ func WithWarnFunc(fn func(msg string)) AcquireOption {
 func WithWaitFunc(fn func(holder *LockInfo)) AcquireOption {
 	return func(o *acquireOptions) {
 		o.waitFunc = fn
+	}
+}
+
+// WithPatience makes Acquire wait on, in its place in line, for as long as fn
+// returns true once the timeout is over. It's for a run that has something else
+// to do meanwhile.
+func WithPatience(fn func() bool) AcquireOption {
+	return func(o *acquireOptions) {
+		o.patience = fn
 	}
 }
 
@@ -102,6 +114,7 @@ type Lock struct {
 	Dir  string    // The lock directory path on the remote
 	Info *LockInfo // Info about the lock holder (us)
 	conn *host.Connection
+	warn func(msg string)
 
 	heartbeatStop chan struct{}
 	heartbeatDone chan struct{}
@@ -109,6 +122,12 @@ type Lock struct {
 
 	infoMu   sync.Mutex // serializes Info updates, their writes, and Release
 	released bool       // set by Release, cleared when Yield takes the lock back; while set, calls leave the lock dir alone
+	lost     bool       // the lock went to another run, or was removed, while we used it
+}
+
+// newLock is the lock that conn's host just gave this run as info.
+func newLock(conn *host.Connection, lockDir string, info *LockInfo, options *acquireOptions) *Lock {
+	return &Lock{Dir: lockDir, Info: info, conn: conn, warn: options.warnFunc}
 }
 
 // Acquire attempts to acquire a distributed lock on the remote host.
@@ -117,7 +136,8 @@ type Lock struct {
 // A lock is stale when its info.json hasn't been touched for longer than
 // config.Stale. The holder's heartbeat touches that file every 30s, so
 // staleness is measured from the last heartbeat, not from when the lock was
-// taken. Stale locks are removed automatically.
+// taken. Stale locks are removed automatically, once the commands their run
+// left on the host are stopped (see stealAbandonedLock).
 //
 // The lock is per-host, not per-project. Only one rr task can run on a host
 // at a time, regardless of which project initiated it. This prevents resource
@@ -130,6 +150,7 @@ type Lock struct {
 //   - WithWaitFunc(fn): Report the holder once, when the wait starts
 //   - WithContext(ctx): Stop waiting when ctx is done
 //   - WithReturn(): Wait longer than timeout, for a run that had the host before
+//   - WithPatience(fn): Wait on after timeout while fn returns true
 func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) (*Lock, error) {
 	// Apply options
 	options := &acquireOptions{
@@ -179,11 +200,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	if err := waitForLock(conn, cfg, info, options, limit, nil); err != nil {
 		return nil, err
 	}
-	return &Lock{
-		Dir:  lockDir,
-		Info: info,
-		conn: conn,
-	}, nil
+	return newLock(conn, lockDir, info, options), nil
 }
 
 // waitForLock takes conn's lock for info, waiting its turn for up to limit.
@@ -199,7 +216,8 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 	startTime := time.Now()
 	iteration := 0
 	waiting := false
-	var joined *Ticket // ours to give up, unlike a ticket the caller passed
+	var waited time.Duration // how long options.patience drew the wait out, 0 for not
+	var joined *Ticket       // ours to give up, unlike a ticket the caller passed
 	defer func() { joined.Leave() }()
 
 	for {
@@ -209,12 +227,14 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 		}
 		// Check if we've exceeded the timeout
 		elapsed := time.Since(startTime)
-		if elapsed > limit {
+		if elapsed > limit && options.patience != nil && options.patience() {
+			waited = elapsed.Truncate(time.Second)
+		} else if elapsed > limit {
 			// Try to read who holds the lock for a better error message
 			holder := describeLockHolder(conn.Client, infoFile)
 			log.Debug("timeout after %d iterations, elapsed=%s, holder=%s", iteration, elapsed, holder)
 			return errors.New(errors.ErrLock,
-				fmt.Sprintf("Lock timeout after %s - another run is using %s", limit, conn.Name),
+				fmt.Sprintf("Lock timeout after %s - another run is using %s", max(limit, waited), conn.Name),
 				fmt.Sprintf("Lock holder: %s. Wait for it to finish or run 'rr unlock %s' if it's stuck.", holder, conn.Name))
 		}
 
@@ -256,17 +276,30 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 	}
 }
 
-// stealAbandonedLock removes the lock when its holder is gone: a dead
-// process on this machine, or one that stopped its heartbeat for longer than
-// cfg.Stale. It reports the steal to options.warnFunc, and returns whether
-// the lock was removed.
+// leftoverLimit is how long a command may go on after its run ended (stopped by
+// Ctrl+C, or killed) while another run waits for the host. It's from the last
+// sign of life of its run, and applies where lock.stale is longer or off: that's
+// for runs that may still be there.
+const leftoverLimit = 90 * time.Second
+
+// stealAbandonedLock removes the lock when its holder is gone, and returns
+// whether it did. It reports that to options.warnFunc.
+//
+//   - A holder that ended, a dead process on this machine or a run that was
+//     stopped (LockInfo.Stopping), loses the lock as soon as none of its commands
+//     runs on the host any more, and after leftoverLimit in any case.
+//   - Any other holder loses it when its heartbeat stopped for longer than
+//     cfg.Stale. It may only be asleep.
+//
+// In any case, whatever the holder still has running is stopped before the lock
+// is removed (see removeLockHeldBy). If that isn't possible the lock stays.
 func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *acquireOptions) bool {
 	log := defaultLogger
 	lockDir := LockDir(cfg)
 	infoFile := filepath.Join(lockDir, "info.json")
-	warn := func(msg string) {
+	warn := func(format string, args ...any) {
 		if options.warnFunc != nil {
-			options.warnFunc(msg)
+			options.warnFunc(fmt.Sprintf(format, args...))
 		}
 	}
 
@@ -279,33 +312,45 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 		return false
 	}
 
-	// Fast path: lock held by a process on this machine that is no
-	// longer running (killed rr run) - steal immediately instead of
-	// waiting out the stale threshold.
-	if info, parseErr := ParseLockInfo(holder); parseErr == nil && info.IsDeadLocalHolder() {
-		log.Debug("detected dead local holder (pid %d), attempting removal", info.PID)
-		if removed, err := removeLockHeldBy(conn, lockDir, holder, 0); removed {
-			log.Debug("lock on %s stolen from dead local process (holder: %s)", conn.Name, info.Describe())
-			warn(fmt.Sprintf("Warning: removing lock on %s held by dead local process (%s)", conn.Name, info.Describe()))
+	stale := cfg.Stale
+	info, parseErr := ParseLockInfo(holder)
+	ended := parseErr == nil && info.Ended()
+	if ended {
+		log.Debug("the holder has ended (pid %d), attempting removal", info.PID)
+		if removed, _, err := removeLockHeldBy(conn, lockDir, holder, 0, checkJobs); removed {
+			log.Debug("lock on %s taken from an ended run (holder: %s)", conn.Name, info.Describe())
+			if !info.Stopping { // else it's a normal end, only later
+				warn("Warning: removing lock on %s held by dead local process (%s)", conn.Name, info.Describe())
+			}
 			return true
 		} else if err != nil {
-			log.Debug("failed to remove the dead holder's lock: %v", err)
+			log.Debug("failed to remove the ended holder's lock: %v", err)
+		}
+		if stale <= 0 || stale > leftoverLimit {
+			stale = leftoverLimit
 		}
 	}
 
-	if !isLockStale(conn.Client, infoFile, cfg.Stale) {
+	if !isLockStale(conn.Client, infoFile, stale) {
 		return false
 	}
 	log.Debug("detected stale lock, attempting removal")
-	removed, err := removeLockHeldBy(conn, lockDir, holder, cfg.Stale)
+	removed, stopped, err := removeLockHeldBy(conn, lockDir, holder, stale, stopJobs)
 	if err != nil {
 		log.Debug("failed to remove stale lock: %v", err)
 	}
 	if !removed {
 		return false
 	}
-	log.Debug("stale lock on %s stolen (holder: %s)", conn.Name, holderName(holder))
-	warn(fmt.Sprintf("Warning: stealing stale lock on %s (holder: %s)", conn.Name, holderName(holder)))
+	log.Debug("stale lock on %s stolen (holder: %s, stopped its command: %t)", conn.Name, holderName(holder), stopped)
+	switch {
+	case stopped && ended:
+		warn("Warning: stopped '%s' on %s, which ran on for over %s after its run ended (%s)", info.Command, conn.Name, stale, info)
+	case stopped:
+		warn("Warning: stealing stale lock on %s and stopping its command, no sign of life for over %s (holder: %s)", conn.Name, stale, holderName(holder))
+	case !ended || !info.Stopping:
+		warn("Warning: stealing stale lock on %s (holder: %s)", conn.Name, holderName(holder))
+	}
 	return true
 }
 
@@ -316,6 +361,9 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 // resuming is set for a run taking the host back after a Yield. Any other
 // run also gives the lock straight back when a run of its directory is
 // waiting to resume (see resumeGuard).
+//
+// Over SSH, the commands this run starts from then on are on record in the lock
+// directory (see sshutil.JobDir), for a run that has to take it over later.
 func takeFreeLock(ctx context.Context, conn *host.Connection, cfg config.LockConfig, info *LockInfo, resuming bool, log logger.Logger) (bool, error) {
 	lockDir := LockDir(cfg)
 	infoFile := filepath.Join(lockDir, "info.json")
@@ -335,9 +383,14 @@ func takeFreeLock(ctx context.Context, conn *host.Connection, cfg config.LockCon
 			"This is unexpected - please report this bug!")
 	}
 
+	jobs := sshutil.JobDir{Path: lockDir, Key: sshutil.NewJobKey(), Refused: notHolderError(conn.Name)}
+	recorder, records := conn.Client.(sshutil.JobRecorder)
 	guard := ""
+	if records {
+		guard = fmt.Sprintf("%s || exit %d\n", jobs.CreateKey(), exitLockFailed)
+	}
 	if !resuming {
-		guard = resumeGuard(cfg, lockDir, info.Dir)
+		guard += resumeGuard(cfg, lockDir, info.Dir)
 	}
 	claimed, claimErr := claimLock(conn, infoFile, infoJSON, guard)
 	if claimErr != nil {
@@ -354,6 +407,9 @@ func takeFreeLock(ctx context.Context, conn *host.Connection, cfg config.LockCon
 		return false, nil
 	}
 	log.Debug("lock acquired successfully: %s", lockDir)
+	if records {
+		recorder.RecordJobs(jobs)
+	}
 	return true, nil
 }
 
@@ -476,11 +532,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 		log.Debug("TryAcquire: lock is held by another process")
 		return nil, ErrLocked
 	}
-	return &Lock{
-		Dir:  lockDir,
-		Info: info,
-		conn: conn,
-	}, nil
+	return newLock(conn, lockDir, info, options), nil
 }
 
 // IsLocked checks if a lock is currently held without trying to acquire it.
@@ -513,15 +565,38 @@ func IsLocked(conn *host.Connection, cfg config.LockConfig) bool {
 	return true
 }
 
-// IsHeld is IsLocked, except that a lock held by a process on this machine
-// that is no longer running counts as free: Acquire would steal it at once
+// IsHeld is IsLocked, except that the lock of a run that has ended counts as
+// free once none of its commands runs any more: Acquire would take it at once
 // (see stealAbandonedLock), so it isn't holding anything up. It only reads.
 func IsHeld(conn *host.Connection, cfg config.LockConfig) bool {
 	if !IsLocked(conn, cfg) {
 		return false
 	}
 	info := GetLockInfo(conn, cfg)
-	return info == nil || !info.IsDeadLocalHolder()
+	if info == nil || !info.Ended() {
+		return true
+	}
+	_, _, exitCode, err := conn.Client.Exec(sshutil.CheckJobs(fmt.Sprintf("%q", LockDir(cfg))))
+	return err != nil || exitCode == sshutil.JobsRunning
+}
+
+// Find looks for a lock on conn's host, stale or not, and describes its holder.
+// It's for 'rr unlock': a stale lock can be in the way too, when what its run
+// left on the host can't be stopped. It returns an ErrSSH error when it can't
+// look.
+func Find(conn *host.Connection, cfg config.LockConfig) (holder string, found bool, err error) {
+	if err := host.ValidateConnectionForLock(conn); err != nil {
+		return "", false, err
+	}
+	lockDir := LockDir(cfg)
+	_, _, exitCode, err := conn.Client.Exec(fmt.Sprintf("test -d %q", lockDir))
+	if err != nil {
+		return "", false, lockCommandError(err)
+	}
+	if exitCode != 0 {
+		return "", false, nil
+	}
+	return describeLockHolder(conn.Client, filepath.Join(lockDir, "info.json")), true, nil
 }
 
 // GetLockHolder returns information about the current lock holder, if any.
@@ -576,8 +651,9 @@ func SetHeartbeatIntervalForTesting(d time.Duration) func() {
 
 // StartHeartbeat spawns a goroutine that touches the info.json file every 30
 // seconds to prove the lock holder is still alive. Stale detection uses the
-// file's mtime, so regular touches keep the lock from being stolen.
-// Idempotent: no-op if already running.
+// file's mtime, so regular touches keep the lock from being stolen. It goes on
+// after failures: a host whose SSH sessions are all in use turns one away, and
+// has room again later. Idempotent: no-op if already running.
 func (l *Lock) StartHeartbeat() {
 	if l == nil || l.conn == nil || l.conn.Client == nil {
 		return
@@ -601,21 +677,13 @@ func (l *Lock) StartHeartbeat() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
-		consecutiveFailures := 0
 		for {
 			select {
 			case <-stopCh:
 				return
 			case <-ticker.C:
 				if err := l.touchInfo(); err != nil {
-					consecutiveFailures++
-					debugf("heartbeat touch failed (%d consecutive): %v", consecutiveFailures, err)
-					if consecutiveFailures >= 3 {
-						debugf("heartbeat stopping after %d consecutive failures", consecutiveFailures)
-						return
-					}
-				} else {
-					consecutiveFailures = 0
+					debugf("heartbeat touch failed: %v", err)
 				}
 			}
 		}
@@ -662,9 +730,14 @@ func (l *Lock) StopHeartbeat() {
 //
 // If the lock isn't this run's any more, it's left alone and Release returns
 // nil: another run stole it as stale (this machine slept), or someone ran
-// 'rr unlock'. That goes for a lock dir without a readable info.json too. It
-// may be another run that's between its mkdir and its claim, while this run
-// never leaves its own that way. An unreadable file goes stale by itself.
+// 'rr unlock'. Lost then says so. That goes for a lock dir without a readable
+// info.json too. It may be another run that's between its mkdir and its claim,
+// while this run never leaves its own that way. An unreadable file goes stale by
+// itself.
+//
+// If a command that was canceled is still cleaning up on the host, the lock
+// stays, marked as Stopping, until it's done or another run has waited for it
+// long enough (see stealAbandonedLock).
 //
 // It returns an ErrSSH error when a command can't run on the host, and an
 // ErrLockFailed error when the lock can't be removed. A later call then tries
@@ -689,25 +762,113 @@ func (l *Lock) Release() error {
 	if err != nil {
 		return err
 	}
-	if held {
+	recorder, records := l.conn.Client.(sshutil.JobRecorder)
+	leftRunning := false
+	if held && records {
+		if leftRunning, err = recorder.LeftRunning(); err != nil {
+			return lockCommandError(err)
+		}
+	}
+	switch {
+	case !held:
+	case leftRunning:
+		l.Info.Stopping = true
+		if err := l.writeInfo(); errors.IsCode(err, errors.ErrLock) {
+			held = false // it changed hands just now
+			break
+		} else if err != nil {
+			return err
+		}
+		l.warnf("Warning: '%s' is still shutting down on %s. The next run there waits until it's done, for up to %s", l.Info.Command, l.conn.Name, leftoverLimit)
+	default:
 		// It can still change hands before the removal gets there.
-		held, err = removeLockHeldBy(l.conn, l.Dir, current, 0)
+		held, _, err = removeLockHeldBy(l.conn, l.Dir, current, 0, ignoreJobs)
 		if err != nil {
 			return err
 		}
 	}
 	if !held {
-		debugf("the lock on %s isn't this run's any more, leaving it alone", l.conn.Name)
+		l.setLost(nil)
+	}
+	if records {
+		recorder.RecordJobs(sshutil.JobDir{})
 	}
 	l.released = true
 	return nil
+}
+
+// Lost reports whether this run lost the lock while it was using the host:
+// another run took it over because this one was silent for too long, or someone
+// removed it. A command that ran then was stopped by the other run, or shared
+// the host with it. Until the lock is released it asks the host, unless the
+// connection is dead: that has no answer, and waiting for one takes minutes.
+func (l *Lock) Lost() bool {
+	if l == nil || l.conn == nil || l.conn.Client == nil {
+		return false
+	}
+	l.infoMu.Lock()
+	defer l.infoMu.Unlock()
+	if !l.lost && !l.released && l.conn.Alive() {
+		if _, held, err := l.stillOurs(); err == nil && !held {
+			l.setLost(nil)
+		}
+	}
+	return l.lost
+}
+
+// OrLost is err, what came of something this run did on the host. If the run lost
+// the lock meanwhile it's LostError instead: that's what made it fail then. nil
+// stays nil.
+func (l *Lock) OrLost(err error) error {
+	if err == nil || errors.IsCode(err, errors.ErrLock) || !l.Lost() {
+		return err
+	}
+	return LostError(l.conn.Name)
+}
+
+// setLost notes that the lock isn't ours any more, and warns about it once.
+// holder is who has it now, nil when that isn't known. The caller holds infoMu.
+func (l *Lock) setLost(holder *LockInfo) {
+	if l.lost {
+		return
+	}
+	l.lost = true
+	if holder != nil {
+		l.warnf("Warning: this run lost the lock on %s to %s", l.conn.Name, holder.Describe())
+		return
+	}
+	l.warnf("Warning: this run lost the lock on %s. Another run took it over, or someone removed it with rr unlock", l.conn.Name)
+}
+
+func (l *Lock) warnf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	debugf("%s", msg)
+	if l.warn != nil {
+		l.warn(msg)
+	}
+}
+
+// LostError is what's wrong with a run that lost its lock on hostName while it
+// was using the host.
+func LostError(hostName string) error {
+	return errors.New(errors.ErrLock,
+		fmt.Sprintf("Another run took over %s while this one was using it", hostName),
+		"What ran there was stopped or shared the host, so don't trust its result. Run it again. This happens when the machine running rr sleeps or hangs for longer than lock.stale, or after 'rr unlock'.")
+}
+
+// notHolderError is for something this run can't do on hostName any more.
+func notHolderError(hostName string) error {
+	return errors.New(errors.ErrLock,
+		fmt.Sprintf("This run doesn't hold the lock on %s any more", hostName),
+		"Another run may be using the host. This happens when this machine sleeps for longer than lock.stale, or after 'rr unlock'. Run the command again.")
 }
 
 // stillOurs reads the lock's info.json, returns it as it is on the host, and
 // reports whether it names this run.
 // What a run changes in its own info (Command, the job) doesn't matter to
 // sameHolder. A missing or unparseable file is a no. The caller holds infoMu,
-// so this run isn't halfway through writing the file itself.
+// so this run isn't halfway through writing the file itself. A file that names
+// another run means the lock is lost.
 //
 // It returns an ErrSSH error when the command can't run, which says nothing
 // about the lock.
@@ -728,7 +889,11 @@ func (l *Lock) stillOurs() ([]byte, bool, error) {
 		debugf("unreadable lock info on %s: %v", l.conn.Name, err)
 		return nil, false, nil
 	}
-	return stdout, l.Info != nil && sameHolder(l.Info, current), nil
+	if l.Info == nil || !sameHolder(l.Info, current) {
+		l.setLost(current)
+		return stdout, false, nil
+	}
+	return stdout, true, nil
 }
 
 // mtimeOf is shell that prints when file was last written, in Unix seconds, or
@@ -790,9 +955,7 @@ func (l *Lock) writeInfo() error {
 		return err
 	}
 	if !held {
-		return errors.New(errors.ErrLock,
-			fmt.Sprintf("This run doesn't hold the lock on %s any more", l.conn.Name),
-			"Another run may be using the host at the same time. This happens when this machine sleeps for longer than lock.stale.")
+		return notHolderError(l.conn.Name)
 	}
 	infoFile := filepath.Join(l.Dir, "info.json")
 	infoJSON, err := l.Info.Marshal()

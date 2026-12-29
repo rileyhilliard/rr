@@ -164,7 +164,7 @@ func TestWatchCommand_SharedGroup(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	watcher := exec.CommandContext(ctx, "/bin/sh", "-c", watchCommand)
+	watcher := exec.CommandContext(ctx, "/bin/sh", "-c", watchCommand(""))
 	watcher.SysProcAttr = shared
 	watcher.Stdin = strings.NewReader(fmt.Sprintln(shell))
 	require.NoError(t, watcher.Start())
@@ -209,7 +209,7 @@ func TestPIDReporter_GuardStopsCommand(t *testing.T) {
 				stdout, stderr := &sharedBuffer{}, &sharedBuffer{}
 				reported := make(chan [2]int, 1)
 				reporter := newPIDReporter(stderr, func(shell, guard int) { reported <- [2]int{shell, guard} })
-				sshd := exec.Command("bash", "-c", `exec 3>&2 2>/dev/null; set -m; /bin/sh -c "$1" 2>&3 3>&- & exec 3>&-; set +m; wait`, "sshd", reporter.wrap(tt.command))
+				sshd := exec.Command("bash", "-c", `exec 3>&2 2>/dev/null; set -m; /bin/sh -c "$1" 2>&3 3>&- & exec 3>&-; set +m; wait`, "sshd", reporter.wrap(tt.command, nil))
 				sshd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 				sshd.Stdout, sshd.Stderr = stdout, reporter
 				sshd.WaitDelay = time.Millisecond // its children keep the pipes open
@@ -248,7 +248,7 @@ func TestPIDReporter_ConnectionGoneBeforeCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, r.Close())
 	defer w.Close()
-	shell := exec.Command("sh", "-c", reporter.wrap(fmt.Sprintf("echo ok > %q", started)))
+	shell := exec.Command("sh", "-c", reporter.wrap(fmt.Sprintf("echo ok > %q", started), nil))
 	shell.Stderr = w
 
 	assert.Error(t, shell.Run())
@@ -315,7 +315,7 @@ func TestWatchCommand_EndsOnlyGuards(t *testing.T) {
 			_, guard := startSession(t, "sh -c '"+guardMark+"$1; echo $$; sleep 60; :'; :")
 			other, _ := startSession(t, "echo $$; sleep 60; :")
 
-			watcher := exec.Command("/bin/sh", "-c", watchCommand)
+			watcher := exec.Command("/bin/sh", "-c", watchCommand(""))
 			watcher.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 			watcher.Stdin = strings.NewReader(fmt.Sprintf("guard%d\nguard%d\n", other, guard))
 			require.NoError(t, watcher.Run())
@@ -379,7 +379,7 @@ func TestWatchCommand(t *testing.T) {
 
 				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 				defer cancel()
-				watcher := exec.CommandContext(ctx, "/bin/sh", "-c", watchCommand)
+				watcher := exec.CommandContext(ctx, "/bin/sh", "-c", watchCommand(""))
 				watcher.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 				watcher.Stdin = strings.NewReader(fmt.Sprintf(tt.input, pid))
 				output, _ := watcher.CombinedOutput() // nobody is left to read its exit status

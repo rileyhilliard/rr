@@ -167,6 +167,14 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 	cmd = strings.TrimSuffix(cmd, " 2>&1")
 	cmd = strings.TrimSpace(cmd)
 
+	// A script of its own, without arguments: sh -c '<script>'
+	if script, ok := strings.CutPrefix(cmd, "sh -c '"); ok {
+		script, ok = strings.CutSuffix(script, "'")
+		if script = strings.ReplaceAll(script, `'\''`, "\x00"); ok && !strings.Contains(script, "'") {
+			return m.parseAndExecute(strings.ReplaceAll(script, "\x00", "'"))
+		}
+	}
+
 	// Handle the commands that take and update rr's lock
 	if match := lockMkdirPattern.FindStringSubmatch(cmd); match != nil {
 		return m.handleLockMkdir(match[1], match[2], match[3])

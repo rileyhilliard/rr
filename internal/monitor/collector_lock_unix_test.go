@@ -3,7 +3,10 @@
 package monitor
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -45,4 +48,35 @@ func TestCollector_parseLockSection_LiveLocalJobIsNotStale(t *testing.T) {
 	data, err = info.Marshal()
 	require.NoError(t, err)
 	assert.Nil(t, c.parseLockSection(stoppedBeating+string(data)), "without a job, age alone makes it stale")
+}
+
+// After a Ctrl+C the lock stays while the command cleans up, and until another
+// run wants the host. The monitor shows it for the first part only.
+func TestCollector_LockOfAStoppedRun(t *testing.T) {
+	command := exec.Command("sleep", "300")
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	require.NoError(t, command.Start())
+	t.Cleanup(func() { _ = command.Process.Kill() })
+
+	c := NewCollector(map[string]config.Host{"dev": {Local: true}})
+	c.SetLockConfig(config.LockConfig{Dir: filepath.Join(t.TempDir(), "it's a dir"), Stale: time.Hour})
+	require.NoError(t, os.MkdirAll(c.lockDir(), 0o755))
+	info, err := lock.NewLockInfo("make test")
+	require.NoError(t, err)
+	info.Stopping = true
+	data, err := info.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(c.lockDir(), "info.json"), data, 0o644))
+	record := fmt.Sprintf("%d %d\n", command.Process.Pid, time.Now().Unix())
+	require.NoError(t, os.WriteFile(filepath.Join(c.lockDir(), "job.1"), []byte(record), 0o644))
+
+	shown := func() *HostLockInfo {
+		_, out, err := c.runLocal(t.Context(), func(_ Platform, lockDir string) string { return buildLockSection(lockDir) })
+		require.NoError(t, err)
+		return c.parseLockSection(out)
+	}
+	require.NotNil(t, shown(), "still cleaning up")
+	require.NoError(t, command.Process.Kill())
+	_ = command.Wait()
+	assert.Nil(t, shown(), "done")
 }

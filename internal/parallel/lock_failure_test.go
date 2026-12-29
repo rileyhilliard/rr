@@ -253,6 +253,7 @@ func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
 			defer cancel()
 			result, err := NewOrchestrator(tasks, hosts, []string{"a", "b"}, resolved, cfg).Run(ctx)
 			require.NoError(t, err)
+			assert.False(t, result.Stopped, "nobody stopped the run")
 
 			ranTasks, err := os.ReadFile(ran)
 			require.NoError(t, err)

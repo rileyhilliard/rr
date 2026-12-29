@@ -143,6 +143,10 @@ type Result struct {
 	// HostReached is whether rr connected to any host, even if nothing ran
 	// there. It's false for a run with no hosts.
 	HostReached bool
+
+	// Stopped is whether the caller stopped the run (Ctrl+C) and tasks were
+	// cut off or left out because of it. Fail-fast doesn't count.
+	Stopped bool
 }
 
 // Success returns true if all tasks passed.
@@ -158,6 +162,7 @@ type TaskResult struct {
 	Host      string
 	Alias     string // SSH alias the host was reached through (empty if never connected)
 	Ran       bool   // The command started: false when setup failed or no host took the task
+	LockLost  bool   // Another run got the host while the command ran, or someone removed the lock
 	ExitCode  int
 	Duration  time.Duration // How long the command ran, without sync and setup
 	Error     error

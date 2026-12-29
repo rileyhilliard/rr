@@ -450,8 +450,10 @@ rr test --tail 20
 
 A command on a remote host stops with the `rr` that started it. If `rr` is killed (`kill -9`, a crash, a second Ctrl+C) or the connection drops while the command runs, the host sends the command and everything running under it SIGTERM, then SIGKILL 3 seconds later. A first Ctrl+C is different: `rr` interrupts the command and leaves it to finish its cleanup.
 
-- **A silent network drop takes longer.** If the network goes away without closing the connection (a laptop goes to sleep, a VPN drops), the host can't tell until its SSH server notices, which can take from minutes to hours. `ClientAliveInterval` in the host's `sshd_config` shortens that.
-- **Background processes of a finished command are left alone**, as in `rr run "server >server.log 2>&1 </dev/null &"`. While the command runs, everything still under its shell is stopped, `setsid` or not; only a process that has left the shell's process tree (`setsid -f`, a double fork) is spared.
+Either way the host stays locked until the command is gone, so the next run doesn't start beside it. If another run is waiting, a cleanup gets about 90 seconds after the Ctrl+C. Then the waiting run stops it and takes the host.
+
+- **A silent network drop takes longer.** If the network goes away without closing the connection (a laptop goes to sleep, a VPN drops), the host can't tell until its SSH server notices, which can take from minutes to hours. `ClientAliveInterval` in the host's `sshd_config` shortens that. A run that wants the host doesn't wait that long: after `lock.stale` it stops the command and takes over (see [How locking works](#how-locking-works)).
+- **Background processes of a finished command are left alone**, as in `rr run "server >server.log 2>&1 </dev/null &"`. While the command runs, everything still under its shell is stopped, `setsid` or not; only a process that has left the shell's process tree (`setsid -f`, a double fork) is spared. After a `--tty` command the host can't tell them from the command itself, so if `rr` is killed before its run ends, the next run stops them.
 - **To keep a command running without `rr`**, start it in `tmux`, or with `nohup <command> >out.log 2>&1 </dev/null &`. Without the redirects the job holds the run's output open, and the run doesn't finish.
 - **It's best effort.** It takes `ps` and `awk` on the host to find background jobs that have a process group of their own, and one SSH session next to the command's. If the host has no session to spare (`MaxSessions`), the command runs without this; `RR_DEBUG=1` says when. Tools installed by `rr provision` finish installing either way.
 
@@ -616,7 +618,7 @@ lock:
 | `enabled` | bool | `true` | Whether to use distributed locking. |
 | `timeout` | duration | `5m` | How long to wait for a lock on a single host. |
 | `wait_timeout` | duration | `5m` | How long to round-robin when all hosts are locked. |
-| `stale` | duration | `90s` | When to consider a lock abandoned, measured from the holder's last heartbeat. |
+| `stale` | duration | `90s` | When to consider a lock abandoned, measured from the holder's last heartbeat. At least `1m`, since the heartbeat comes every 30s. `0` means never. |
 | `dir` | string | `/tmp/rr-locks` | Directory for lock files on remote. If the host can't write there, the run fails with `LOCK_FAILED`, or skips that host with a warning when it has others to try. |
 
 ### How locking works
@@ -624,14 +626,26 @@ lock:
 1. Before running a command, `rr` atomically creates a `rr.lock/` directory inside the lock `dir` on the remote, with an `info.json` describing the holder. There is one lock per host and lock `dir`: projects share a lock only when they use the same host and the same `lock.dir`.
 2. While it holds the lock, `rr` touches `info.json` every 30s as a heartbeat
 3. If another instance holds the lock, `rr` waits up to `timeout`, retrying every 2 seconds. It reports the holder once when the wait starts (a `lock` `waiting` event, or the spinner text with `--pretty`). Ctrl+C or SIGTERM stops the wait: nothing runs, and `rr` exits 130 with `INTERRUPTED`
-4. If the holder's heartbeat is older than `stale`, by the host's clock, the lock is considered abandoned and taken over with a warning
-5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken immediately without waiting for `stale`. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
+4. If the holder's heartbeat is older than `stale`, by the host's clock, the lock is considered abandoned and taken over with a warning. If the holder's command still runs on the host, it's stopped first (SIGTERM, then SIGKILL after 3 seconds)
+5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken without waiting for `stale`, as soon as nothing it started runs on the host any more. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
 6. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. `rr pull` on its own doesn't take the lock
 7. A parallel or sharded run holds a host only while it has something to run there, and lets waiting runs in after each subtask. See [Sharing hosts between runs](#sharing-hosts-between-runs)
 
-Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place after 20 seconds. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
+Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place at once for other runs on its machine, and after 20 seconds for the rest. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
 
 `rr ps` shows who holds each host and which runs are waiting for it, in order. It only reads, so it's safe to run at any time. `rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock.
+
+### When a run loses its lock
+
+A laptop that sleeps for longer than `stale` stops sending heartbeats, so another run can take its host. When the laptop wakes up, its `rr` finds out and can't start anything on that host any more:
+
+- It emits a `lock` `warn` event, and the result has `lock_lost: true`. A parallel run lists the subtasks this happened to in `lock_lost_tasks`, including ones that passed.
+- If the command failed, `details.error` is `LOCK_HELD`, because the other run most likely stopped it. Run it again.
+- In a parallel run, the host takes no more subtasks, and the ones it hasn't started move to the remaining hosts. The subtask that was running there keeps its result: it can still pass, and if it fails, its error is `LOCK_HELD`.
+
+`rr unlock` on a host that's in use has the same effect, except that it doesn't stop the command that's running there.
+
+This works for commands on SSH hosts, and needs a `ps` there that prints elapsed time (`etime`). Without one, the next run waits for a command it knows about but never stops it, and after `stale` it starts anyway. Runs of rr 0.31.3 and older don't take part, so update rr on every machine that shares a host.
 
 ### Sharing hosts between runs
 

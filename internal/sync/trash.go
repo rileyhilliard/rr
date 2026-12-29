@@ -76,7 +76,7 @@ func moveToTrash(conn *host.Connection, parent, currentDir, name string) error {
 	}
 	_, err := runScript(conn, moveToTrashScript, parent, name)
 	if err != nil {
-		return errors.WrapWithCode(err, errors.ErrSync,
+		return scriptError(err,
 			fmt.Sprintf("Couldn't remove %s/%s", parent, name),
 			"Check who owns it on the host. Files a container wrote as root have to be deleted as root.")
 	}
@@ -87,7 +87,7 @@ func moveToTrash(conn *host.Connection, parent, currentDir, name string) error {
 // waiting for it.
 func emptyTrash(conn *host.Connection, parent string) error {
 	if _, err := runScript(conn, emptyTrashScript, parent); err != nil {
-		return errors.WrapWithCode(err, errors.ErrSync,
+		return scriptError(err,
 			fmt.Sprintf("Couldn't start emptying the trash in %s", parent),
 			"Check the SSH connection. The next sync to this host tries again.")
 	}
@@ -155,7 +155,7 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 	for _, arg := range args {
 		command += " " + util.ShellQuote(arg)
 	}
-	stdout, stderr, exitCode, err := conn.Client.Exec(command)
+	stdout, stderr, exitCode, err := execRecorded(conn, command)
 	if err != nil {
 		return "", err
 	}
@@ -163,4 +163,13 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 		return "", fmt.Errorf("remote exit code %d: %s", exitCode, strings.TrimSpace(string(stderr)))
 	}
 	return string(stdout), nil
+}
+
+// scriptError is runScript's err as an ErrSync error. One that says this run
+// lost the host stays as it is, for callers to tell apart.
+func scriptError(err error, message, suggestion string) error {
+	if errors.IsCode(err, errors.ErrLock) {
+		return err
+	}
+	return errors.WrapWithCode(err, errors.ErrSync, message, suggestion)
 }

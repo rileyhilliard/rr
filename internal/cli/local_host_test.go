@@ -265,8 +265,18 @@ func TestUnlockHost_LocalHost(t *testing.T) {
 	outcome := unlockHost("dev", hostCfg, lockCfg, false)
 	assert.Equal(t, "released", outcome.Status, outcome.Error)
 	assert.Contains(t, outcome.Holder, "rr test")
-	_, statErr := os.Stat(filepath.Join(lockCfg.Dir, "rr.lock"))
-	assert.True(t, os.IsNotExist(statErr))
+	lockDir := filepath.Join(lockCfg.Dir, "rr.lock")
+	assert.NoDirExists(t, lockDir)
+
+	// A stale lock is still in the way if its command can't be stopped.
+	_, err = lock.TryAcquire(host.NewLocalHostConnection("dev", hostCfg), lockCfg, "rr lint")
+	require.NoError(t, err)
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(lockDir, "info.json"), old, old))
+	outcome = unlockHost("dev", hostCfg, lockCfg, false)
+	assert.Equal(t, "released", outcome.Status, outcome.Error)
+	assert.Contains(t, outcome.Holder, "rr lint")
+	assert.NoDirExists(t, lockDir)
 }
 
 func TestCheckHosts_LocalHost(t *testing.T) {

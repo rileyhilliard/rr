@@ -68,7 +68,7 @@ func PullInPlace(ctx context.Context, srcDir string, opts PullOptions, progress 
 		args = append(args, nestedDestExcludes(sources, dest)...)
 		args = append(args, sources...)
 		args = append(args, filepath.Clean(dest)+string(filepath.Separator))
-		if err := runRsyncPullContext(ctx, rsyncPath, args, "local", progress); err != nil {
+		if err := runRsyncPullContext(ctx, rsyncPath, args, "local", progress, neverRefused); err != nil {
 			if ctx.Err() != nil {
 				return copied, pullInterruptedError(ctx.Err(), src, "Copy them from there, or run the command again.")
 			}

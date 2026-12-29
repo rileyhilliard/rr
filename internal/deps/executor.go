@@ -234,7 +234,13 @@ func (e *Executor) executeStage(ctx context.Context, stage Stage) (*StageResult,
 	return result, nil
 }
 
-// executeParallel runs all tasks in the stage concurrently.
+// maxSSHTasks is how many tasks run at once over an SSH connection. sshd allows
+// 10 sessions on one unless its MaxSessions says otherwise. The other two are for
+// the lock's heartbeat, and for what stops the tasks if the connection drops.
+const maxSSHTasks = 8
+
+// executeParallel runs all tasks in the stage concurrently, on an SSH host up to
+// maxSSHTasks of them.
 func (e *Executor) executeParallel(ctx context.Context, stage Stage) (*StageResult, error) {
 	result := &StageResult{
 		Stage:       stage,
@@ -249,10 +255,17 @@ func (e *Executor) executeParallel(ctx context.Context, stage Stage) (*StageResu
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	slots := make(chan struct{}, len(stage.Tasks))
+	if !e.conn.InPlace() {
+		slots = make(chan struct{}, maxSSHTasks)
+	}
+
 	for _, taskName := range stage.Tasks {
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 
 			// Check if we should abort
 			select {
