@@ -100,12 +100,14 @@ func TestStaleLock_WithUnreadableInfo(t *testing.T) {
 			}
 			require.NoError(t, os.Chmod(filepath.Join(LockDir(cfg), "info.json"), 0))
 
-			second, err := TryAcquire(conn, cfg, "second")
+			var warning string
+			second, err := TryAcquire(conn, cfg, "second", WithWarnFunc(func(msg string) { warning = msg }))
 			if !stale {
 				require.ErrorIs(t, err, ErrLocked)
 				return
 			}
 			require.NoError(t, err)
+			assert.Contains(t, warning, "holder: unknown")
 			require.NoError(t, second.Release())
 		})
 	}

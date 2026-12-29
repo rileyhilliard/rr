@@ -1084,6 +1084,9 @@ func readLockHolder(client sshutil.SSHClient, infoFile string) string {
 // holderName describes the holder that an info file with this content names,
 // or gives the content itself when it doesn't parse.
 func holderName(content []byte) string {
+	if len(content) == 0 {
+		return "unknown"
+	}
 	info, err := ParseLockInfo(content)
 	if err != nil {
 		return strings.TrimSpace(string(content))
