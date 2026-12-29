@@ -360,6 +360,30 @@ func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
 	assert.Equal(t, []string{"moves@b", "pinned@c!", "quick@b"}, ranOn(result))
 }
 
+// A connection can die without closing, and whatever asks the host something
+// then hangs. A subtask that times out meanwhile is reported all the same.
+func TestLockedHost_ReportsATimeoutOnADeadConnection(t *testing.T) {
+	f := newLockFleet(t, time.Hour, "a")
+	started := filepath.Join(t.TempDir(), "started")
+	f.dead["a"] = func() bool { _, err := os.Stat(started); return err == nil }
+	reported := make(chan struct{})
+	f.refuse["a"] = func(cmd string) bool {
+		if !f.dead["a"]() || !strings.HasPrefix(cmd, "cat ") {
+			return false
+		}
+		select {
+		case <-reported:
+		case <-time.After(5 * time.Second):
+			t.Error("the result waits for the host")
+		}
+		return true
+	}
+	result := f.run(context.Background(), Config{OnTaskDone: func(TaskResult) { close(reported) }}, []string{"a"},
+		TaskInfo{Name: "hangs", Command: "touch '" + started + "'; sleep 10", Timeout: 300 * time.Millisecond})
+	require.Len(t, result.TaskResults, 1)
+	assert.Equal(t, config.TimeoutExitCode, result.TaskResults[0].ExitCode)
+}
+
 func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {
 	t.Run("every host locked", func(t *testing.T) {
 		f := newLockFleet(t, 100*time.Millisecond, "a", "b")

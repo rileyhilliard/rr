@@ -252,7 +252,12 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 			w.leaveWithTask(ctx, task, LockLost, result.Error)
 			return false
 		}
-		if result.LockLost = w.hostLock.Lost(); result.LockLost && result.ExitCode != 0 && result.Error == nil {
+		// After an error the connection may be dead without having closed, and
+		// asking the host about the lock would hold the result up for minutes.
+		if result.Error == nil || w.conn.Alive() {
+			result.LockLost = w.hostLock.Lost()
+		}
+		if result.LockLost && result.ExitCode != 0 && result.Error == nil {
 			result.Error = lock.LostError(w.hostName)
 		}
 	}
