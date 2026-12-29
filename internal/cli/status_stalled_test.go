@@ -17,6 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/host"
 )
 
 // Keep the subprocess's total budget at two seconds, including the dial.
@@ -138,6 +141,26 @@ func TestStatus_HungHost(t *testing.T) {
 	require.Equal(t, 0, ps.code, ps.stderr)
 	assert.Empty(t, ps.stderr)
 	assert.Equal(t, want, psHostStates(t, ps.stdout))
+}
+
+// The alias probes and the lock question have to agree on how long a host
+// gets. Otherwise a slow host can be free with every alias failed, and rr
+// status wouldn't select a host that rr run would use.
+func TestCheckStatus_AliasProbesUseTheConfiguredTimeout(t *testing.T) {
+	writePsGlobalConfig(t, "version: 1\n") // for its SSH key: without one, rr fails before it dials
+	hosts := map[string]config.Host{"silent": {SSH: []string{fmt.Sprintf("127.0.0.1:%d", statusServer(t, "silent"))}}}
+	resolved := &config.ResolvedConfig{
+		Global:  &config.GlobalConfig{Defaults: config.GlobalDefaults{ProbeTimeout: 200 * time.Millisecond}},
+		Project: config.DefaultConfig(),
+	}
+	start := time.Now()
+	results := checkStatus([]string{"silent"}, hosts, resolved)
+	assert.Less(t, time.Since(start), host.DefaultProbeTimeout/2)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Aliases, 1)
+	var probe *host.ProbeError
+	require.ErrorAs(t, results[0].Aliases[0].Error, &probe)
+	assert.Equal(t, host.ProbeFailTimeout, probe.Reason)
 }
 
 func TestStatus_BusyHosts(t *testing.T) {

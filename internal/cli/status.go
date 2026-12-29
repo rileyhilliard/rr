@@ -187,9 +187,13 @@ type probeResult struct {
 // checkStatus asks about locks while the alias probes run. Both return
 // results in preference order, regardless of which hosts answered first.
 func checkStatus(order []string, hosts map[string]config.Host, resolved *config.ResolvedConfig) []probeResult {
+	timeout := resolved.Global.Defaults.ProbeTimeout
+	if timeout <= 0 {
+		timeout = host.DefaultProbeTimeout
+	}
 	probes := make(chan []probeResult, 1)
-	go func() { probes <- probeAllHosts(order, hosts) }()
-	answers := askHosts(order, hosts, resolved.Project.Lock, resolved.Global.Defaults.ProbeTimeout)
+	go func() { probes <- probeAllHosts(order, hosts, timeout) }()
+	answers := askHosts(order, hosts, resolved.Project.Lock, timeout)
 	results := <-probes
 	for i := range results {
 		results[i].Answer = answers[i]
@@ -199,11 +203,9 @@ func checkStatus(order []string, hosts map[string]config.Host, resolved *config.
 
 // probeAllHosts probes the hosts in order, in parallel, and returns their
 // results in that order.
-func probeAllHosts(order []string, hosts map[string]config.Host) []probeResult {
+func probeAllHosts(order []string, hosts map[string]config.Host, timeout time.Duration) []probeResult {
 	results := make([]probeResult, len(order))
 	var wg gosync.WaitGroup
-
-	timeout := host.DefaultProbeTimeout
 
 	for i, name := range order {
 		wg.Add(1)
