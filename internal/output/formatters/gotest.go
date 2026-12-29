@@ -40,6 +40,7 @@ type GoTestFormatter struct {
 	// State tracking
 	tests       []GoTestResult
 	packages    []GoPackageResult
+	filtered    bool
 	currentTest string
 	currentPkg  string
 	// Test whose log lines come next. go test -v names it in === RUN, PAUSE,
@@ -74,6 +75,31 @@ func NewGoTestFormatter() *GoTestFormatter {
 	}
 }
 
+// ReadCommand checks only the go test call so flags on a pipe's other
+// commands don't affect the result.
+func (f *GoTestFormatter) ReadCommand(command, _ string) {
+	f.filtered = false
+	for _, call := range commandsIn(command, nil)[goRunner] {
+		fields := strings.Fields(call)
+		for i, field := range fields {
+			name, pattern, inline := strings.Cut(strings.Trim(field, `'"`), "=")
+			if name != "-run" && name != "-test.run" {
+				continue
+			}
+			if !inline && i+1 < len(fields) {
+				pattern = fields[i+1]
+			}
+			pattern = strings.Trim(pattern, `'"`)
+			f.filtered = pattern != "" && pattern != "^$"
+		}
+	}
+}
+
+// Filtered reports whether go test selected tests by name.
+func (f *GoTestFormatter) Filtered() bool {
+	return f.filtered
+}
+
 // Name returns "gotest".
 func (f *GoTestFormatter) Name() string {
 	return "gotest"
@@ -92,7 +118,7 @@ var (
 	// --- SKIP: TestName (0.00s)
 	skipPattern = regexp.MustCompile(`^--- SKIP: (\S+) \(([^)]+)\)`)
 	// ok      github.com/example/pkg    0.005s
-	pkgOkPattern = regexp.MustCompile(`^ok\s+(\S+)\s+(\S+)`)
+	pkgOkPattern = regexp.MustCompile(`^ok\s+(\S+)\s+(\S+)(?:\s+\[([^\]]+)\])?`)
 	// FAIL    github.com/example/pkg    0.005s
 	pkgFailPattern = regexp.MustCompile(`^FAIL\s+(\S+)\s+(\S+)`)
 	// ?       github.com/example/pkg    [no test files]
@@ -199,6 +225,7 @@ func (f *GoTestFormatter) ProcessLine(line string) string {
 		f.packages = append(f.packages, GoPackageResult{
 			Name:     pkgName,
 			Status:   "ok",
+			Message:  matches[3],
 			Duration: duration,
 		})
 		f.currentPkg = ""
@@ -364,6 +391,7 @@ func (f *GoTestFormatter) GetPackages() []GoPackageResult {
 
 // Reset clears the formatter's state.
 func (f *GoTestFormatter) Reset() {
+	f.filtered = false
 	f.tests = make([]GoTestResult, 0)
 	f.packages = make([]GoPackageResult, 0)
 	f.currentTest = ""
@@ -445,16 +473,19 @@ func appendNonEmpty(lines []string, line string) []string {
 
 // RanNothing implements output.NoTestsReporter.
 //
-// True only when go test reported packages and every one of them had no test
-// files. Deliberately narrow: `go test -run NoSuchTest` leaves the package
-// status "ok" (not "?") and exits 0, which is a normal dev-loop invocation
-// rather than a defect, so it is not reported here.
+// A typo in -run still prints "ok" and exits zero, so check each package
+// for Go's explicit no-match marker. Without a filter the same marker can
+// mean the package has no active tests. Packages without test files count
+// as empty either way.
 func (f *GoTestFormatter) RanNothing() bool {
 	if len(f.tests) > 0 || len(f.packages) == 0 {
 		return false
 	}
 	for _, p := range f.packages {
-		if p.Status != "?" {
+		if p.Status == "?" {
+			continue
+		}
+		if !f.filtered || p.Status != "ok" || p.Message != "no tests to run" {
 			return false
 		}
 	}
