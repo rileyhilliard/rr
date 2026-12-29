@@ -276,7 +276,7 @@ func TestStalledHost_LockWaiting(t *testing.T) {
 				case "pinned":
 					err = lockPhase(ctx, WorkflowOptions{Host: "mini"})
 				case "sync":
-					_, err = acquireSyncLock(ctx.Conn, cfg)
+					_, err = acquireSyncLock(ctx.Conn, cfg, nil)
 				case "prune":
 					outcome := pruneConnectedHost(ctx.Conn, "", cfg, rrsync.PruneOptions{})
 					assert.Equal(t, "failed", outcome.Status)
