@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,24 +30,26 @@ func listen(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	var wg sync.WaitGroup
 	ended := make(chan struct{})
 	t.Cleanup(func() {
 		close(ended)
 		ln.Close()
+		wg.Wait()
 	})
-	go func() {
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go serve(c)
-			go func() {
+			wg.Go(func() { serve(c) })
+			wg.Go(func() {
 				<-ended
 				c.Close()
-			}()
+			})
 		}
-	}()
+	})
 	return ln.Addr().String()
 }
 
@@ -56,21 +60,53 @@ func silentServer(t *testing.T) string {
 	return listen(t, func(net.Conn) {})
 }
 
-// workingServer is an SSH server that accepts any key.
-func workingServer(t *testing.T) string {
+// aliasServer counts accepted sockets and authentication attempts separately.
+// A test can delay the host key or hold a login until another alias answers.
+type aliasServer struct {
+	addr        string
+	connections atomic.Int32
+	logins      atomic.Int32
+	closed      atomic.Int32
+}
+
+func startAliasServer(t *testing.T, beforeKey <-chan struct{}, login func() error) *aliasServer {
 	t.Helper()
+	server := &aliasServer{}
 	signer, err := ssh.NewSignerFromKey(newKey(t))
 	require.NoError(t, err)
-	serverConfig := &ssh.ServerConfig{
-		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil },
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+			server.logins.Add(1)
+			if login != nil {
+				return nil, login()
+			}
+			return nil, nil
+		},
 	}
-	serverConfig.AddHostKey(signer)
-	return listen(t, func(c net.Conn) {
-		_, _, reqs, err := ssh.NewServerConn(c, serverConfig)
+	cfg.AddHostKey(signer)
+	server.addr = listen(t, func(c net.Conn) {
+		server.connections.Add(1)
+		defer server.closed.Add(1)
+		defer c.Close()
+		if beforeKey != nil {
+			select {
+			case <-beforeKey:
+			case <-t.Context().Done():
+				return
+			}
+		}
+		_, _, reqs, err := ssh.NewServerConn(c, cfg)
 		if err == nil {
 			ssh.DiscardRequests(reqs)
 		}
 	})
+	return server
+}
+
+func (s *aliasServer) waitForClose(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool { return s.closed.Load() == 1 },
+		3*time.Second, 5*time.Millisecond, "connection to %s still open", s.addr)
 }
 
 func newKey(t *testing.T) ed25519.PrivateKey {
@@ -132,7 +168,7 @@ func TestDialAliases_SilentServerTimesOut(t *testing.T) {
 
 func TestDialAliases_WorkingAliasWinsOverASilentOne(t *testing.T) {
 	withSSHHome(t)
-	silent, working := silentServer(t), workingServer(t)
+	silent, working := silentServer(t), startAliasServer(t, nil, nil).addr
 
 	var win *DialResult
 	var err error

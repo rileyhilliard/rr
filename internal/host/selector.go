@@ -321,8 +321,7 @@ func (s *Selector) resolveHost(preferred string) (string, config.Host, error) {
 }
 
 // trySSHAliases attempts to connect using the host's SSH aliases.
-// All aliases are dialed in parallel with earlier aliases preferred (see
-// DialAliases), so a dead first alias no longer stacks serial timeouts.
+// DialAliases gives each address a head start before trying the next one.
 // Returns the winning connection, or an aggregated error if all fail.
 func (s *Selector) trySSHAliases(hostName string, host config.Host) (*Connection, error) {
 	result, err := DialAliases(hostName, host.SSH, DialOptions{

@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"io/fs"
@@ -112,9 +113,13 @@ func Probe(sshAlias string, timeout time.Duration) (time.Duration, error) {
 // measure latency, close the connection, then the caller would dial again.
 // Returns the connected client, latency, and any error.
 func ProbeAndConnect(sshAlias string, timeout time.Duration) (*sshutil.Client, time.Duration, error) {
+	return probeAndConnectWhen(context.Background(), sshAlias, timeout, nil)
+}
+
+func probeAndConnectWhen(ctx context.Context, sshAlias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
 	start := time.Now()
 
-	client, err := sshutil.Dial(sshAlias, timeout)
+	client, err := sshutil.DialWhenContext(ctx, sshAlias, timeout, mayLogIn)
 	if err != nil {
 		return nil, 0, categorizeProbeError(sshAlias, err)
 	}
