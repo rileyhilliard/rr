@@ -221,28 +221,31 @@ jobs:
             echo "Integration tests failed. Showing failures:"
             echo ""
 
+            # 2>&1 mixes other lines in ("go: downloading ..."), which jq can't read
+            jq -Rc 'fromjson?' integration-results.json > integration-events.json
+
             # Get list of failed tests and their output
-            FAILED_TESTS=$(jq -r 'select(.Action=="fail" and .Test != null) | .Test' integration-results.json | sort -u)
+            FAILED_TESTS=$(jq -r 'select(.Action=="fail" and .Test != null) | .Test' integration-events.json | sort -u)
             if [ -n "$FAILED_TESTS" ]; then
               for test in $FAILED_TESTS; do
                 echo "=== FAIL: $test ==="
-                jq -rs --arg t "$test" '[.[] | select(.Test==$t and .Action=="output")] | map(.Output) | join("")' integration-results.json
+                jq -rs --arg t "$test" '[.[] | select(.Test==$t and .Action=="output")] | map(.Output) | join("")' integration-events.json
                 echo ""
               done
             fi
 
             # Show failed packages (build failures or package-level failures)
-            FAILED_PKGS=$(jq -r 'select(.Action=="fail" and .Test == null) | .Package' integration-results.json | sort -u)
+            FAILED_PKGS=$(jq -r 'select(.Action=="fail" and .Test == null) | .Package' integration-events.json | sort -u)
             if [ -n "$FAILED_PKGS" ]; then
               echo "=== Failed packages ==="
               for pkg in $FAILED_PKGS; do
                 echo "--- $pkg ---"
-                jq -rs --arg p "$pkg" '[.[] | select(.Package==$p and .Action=="output")] | map(.Output) | join("")' integration-results.json
+                jq -rs --arg p "$pkg" '[.[] | select(.Package==$p and .Action=="output")] | map(.Output) | join("")' integration-events.json
               done
             fi
 
             # Show build failures (compilation errors)
-            BUILD_FAILURES=$(jq -r 'select(.Action=="build-output") | .Output' integration-results.json)
+            BUILD_FAILURES=$(jq -r 'select(.Action=="build-output") | .Output' integration-events.json)
             if [ -n "$BUILD_FAILURES" ]; then
               echo "=== Build errors ==="
               echo "$BUILD_FAILURES"
@@ -251,7 +254,7 @@ jobs:
             # Fallback: if nothing was shown above, show all fail actions
             if [ -z "$FAILED_TESTS" ] && [ -z "$FAILED_PKGS" ] && [ -z "$BUILD_FAILURES" ]; then
               echo "=== Raw failure output ==="
-              jq -c 'select(.Action=="fail" or .Action=="build-fail")' integration-results.json
+              jq -c 'select(.Action=="fail" or .Action=="build-fail")' integration-events.json
             fi
 
             exit 1
