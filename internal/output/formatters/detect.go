@@ -23,6 +23,8 @@ type TestSummary struct {
 	// Distinguishes "ran nothing" from "nothing failed" - without it, a
 	// broken path filter looks identical to a clean suite.
 	NoTests bool `json:"no_tests,omitempty"`
+	// Incomplete means another run may be missing from the counts.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // intentionalZeroFlags are runner flags whose whole purpose is to produce zero
@@ -81,12 +83,8 @@ func hasAnyFlag(command string, flags []string) bool {
 // summarize reads aggregate counts from a formatter that has already
 // processed the output. ok is false when the output contained no
 // recognizable test results.
-func summarize(formatter output.Formatter, command string) (TestSummary, bool) {
-	provider, ok := formatter.(output.TestSummaryProvider)
-	if !ok {
-		return TestSummary{}, false
-	}
-	passed, failed, skipped, errs := provider.GetTestCounts()
+func (r runResults) summarize(formatter output.Formatter, command string) (TestSummary, bool) {
+	passed, failed, skipped, errs := r.passed, r.failed, r.skipped, r.errors
 	filtered := hasNameFilterFlag(command)
 	if aware, ok := formatter.(commandAwareFormatter); ok {
 		filtered = aware.Filtered()
