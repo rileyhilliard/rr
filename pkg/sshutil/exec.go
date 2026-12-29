@@ -22,11 +22,15 @@ import (
 // Returns stdout, stderr, exit code, and any error.
 // Exit code is -1 if the command couldn't be executed at all.
 func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
-	session, err := c.openSession(context.Background())
+	return c.exec(context.Background(), cmd)
+}
+
+// exec honors ctx while opening the session. Once started, the command runs
+// to completion.
+func (c *Client) exec(ctx context.Context, cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	session, err := c.openSession(ctx)
 	if err != nil {
-		return nil, nil, -1, errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't create an SSH session",
-			"The connection might have dropped. Try reconnecting.")
+		return nil, nil, -1, sessionOpenError(err)
 	}
 	defer session.Close()
 
@@ -48,6 +52,18 @@ func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err erro
 	}
 
 	return stdoutBuf.Bytes(), stderrBuf.Bytes(), exitCode, nil
+}
+
+// sessionOpenError distinguishes a slow host from a dropped connection.
+func sessionOpenError(err error) error {
+	if stderrors.Is(err, ErrNoAnswer) {
+		return errors.WrapWithCode(err, errors.ErrSSH,
+			fmt.Sprintf("The host didn't open a session within %s", sessionOpenLimit),
+			"The host accepts SSH connections but may be hung or overloaded. Try again later.")
+	}
+	return errors.WrapWithCode(err, errors.ErrSSH,
+		"Couldn't create an SSH session",
+		"The connection might have dropped. Try reconnecting.")
 }
 
 // ExecStream runs a command and streams output to the provided writers.
@@ -84,9 +100,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
 		}
-		return -1, errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't create an SSH session",
-			"The connection might have dropped. Try reconnecting.")
+		return -1, sessionOpenError(err)
 	}
 	defer session.Close()
 
@@ -311,9 +325,11 @@ func (c *Client) killGroups(groups []int) {
 // execWithin runs a short command and returns its stdout, or "" when it fails
 // or the host takes longer than limit to answer.
 func (c *Client) execWithin(limit time.Duration, cmd string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
 	out := make(chan string, 1)
 	go func() {
-		stdout, _, _, err := c.Exec(cmd)
+		stdout, _, _, err := c.exec(ctx, cmd)
 		if err != nil {
 			stdout = nil
 		}
@@ -322,7 +338,7 @@ func (c *Client) execWithin(limit time.Duration, cmd string) string {
 	select {
 	case stdout := <-out:
 		return stdout
-	case <-time.After(limit):
+	case <-ctx.Done():
 		return ""
 	}
 }
