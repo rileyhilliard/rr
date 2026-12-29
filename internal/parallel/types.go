@@ -11,6 +11,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/load"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
@@ -48,6 +49,7 @@ const (
 
 // Config holds configuration for parallel execution.
 type Config struct {
+	LocalReason string        // Why rr chose this machine, even when a configured local host supplies the lock.
 	StartTime   time.Time     // Invocation start, or zero to start at Run.
 	MaxParallel int           // Max concurrent tasks (0 = unlimited)
 	FailFast    bool          // Stop on first failure
@@ -165,6 +167,7 @@ func (r *Result) Success() bool {
 
 // TaskResult holds the result of a single task execution.
 type TaskResult struct {
+	Load      *load.Summary
 	TaskName  string
 	TaskIndex int    // Position in task list (for duplicate name handling)
 	Command   string // Original command (for formatter detection)

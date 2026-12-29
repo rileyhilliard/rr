@@ -13,6 +13,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/load"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
@@ -26,6 +27,7 @@ import (
 type hostWorker struct {
 	orchestrator *Orchestrator
 	durations    PhaseDurations
+	sampler      load.Sampler
 	hostName     string
 	host         config.Host
 	conn         *host.Connection
@@ -62,6 +64,7 @@ func (w *hostWorker) ensureConnection() error {
 	if err != nil {
 		return err
 	}
+	conn.LocalReason = w.orchestrator.config.LocalReason
 	w.conn = conn
 	w.orchestrator.markReached()
 	return nil
@@ -393,9 +396,11 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, both)
 	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, both)
 	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
+	stopLoad := w.sampler.Start(execCtx, w.conn)
 	result := w.newResult(task)
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
 	result.EndTime = time.Now()
+	result.Load = stopLoad()
 	result.Duration = result.EndTime.Sub(result.StartTime)
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode, err = config.TimeoutExitCode, w.orchestrator.config.timeoutError(task, err)
