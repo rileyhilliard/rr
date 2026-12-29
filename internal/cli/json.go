@@ -99,6 +99,7 @@ const (
 	ErrCodeCommandFailed     = "COMMAND_FAILED"
 	ErrCodeDependencyMissing = "DEPENDENCY_MISSING"
 	ErrCodeInterrupted       = "INTERRUPTED"
+	ErrCodeRateLimited       = "RATE_LIMITED"
 	ErrCodeUnknown           = "UNKNOWN"
 )
 
@@ -200,6 +201,7 @@ var internalToPublicCode = map[string]string{
 	errors.ErrLockFailed:     ErrCodeLockFailed,
 	errors.ErrExec:           ErrCodeCommandFailed,
 	errors.ErrInterrupted:    ErrCodeInterrupted,
+	errors.ErrRateLimited:    ErrCodeRateLimited,
 }
 
 // mapErrorCode maps an internal error code to its public code, or UNKNOWN.

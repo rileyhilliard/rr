@@ -21,10 +21,20 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// cpuJiffies stores CPU jiffies for delta calculation.
-type cpuJiffies struct {
-	total int64
-	idle  int64
+// CPUJiffies are a CPU's time counters since boot. How busy it was between two
+// readings is what they grew by.
+type CPUJiffies struct {
+	Total int64
+	Idle  int64
+}
+
+// BusyPercent is how busy the CPU was since prev, or 0 when no time passed.
+func (j CPUJiffies) BusyPercent(prev CPUJiffies) float64 {
+	total := j.Total - prev.Total
+	if total <= 0 {
+		return 0
+	}
+	return max(0, float64(total-(j.Idle-prev.Idle))/float64(total)*100)
 }
 
 // diskSample stores cumulative disk I/O byte counters for rate calculation.
@@ -39,8 +49,8 @@ type Collector struct {
 	hosts           map[string]config.Host
 	pool            *Pool
 	timeout         time.Duration
-	prevJiffies     map[string]cpuJiffies   // Previous aggregate CPU jiffies per host for delta calculation
-	prevCoreJiffies map[string][]cpuJiffies // Previous per-core CPU jiffies per host for delta calculation
+	prevJiffies     map[string]CPUJiffies   // Previous aggregate CPU jiffies per host for delta calculation
+	prevCoreJiffies map[string][]CPUJiffies // Previous per-core CPU jiffies per host for delta calculation
 	prevDisk        map[string]diskSample   // Previous disk I/O counters per host for rate calculation
 	mu              sync.Mutex              // Protects prevJiffies, prevCoreJiffies, and prevDisk
 
@@ -61,8 +71,8 @@ func NewCollector(hosts map[string]config.Host) *Collector {
 		hosts:           hosts,
 		pool:            NewPool(hosts, 10*time.Second),
 		timeout:         30 * time.Second,
-		prevJiffies:     make(map[string]cpuJiffies),
-		prevCoreJiffies: make(map[string][]cpuJiffies),
+		prevJiffies:     make(map[string]CPUJiffies),
+		prevCoreJiffies: make(map[string][]CPUJiffies),
 		prevDisk:        make(map[string]diskSample),
 		localPlatform:   platformOf(runtime.GOOS),
 		buildMetrics:    BuildMetricsCommand,
@@ -528,7 +538,7 @@ func (c *Collector) parseLinuxOutput(alias string, metrics *HostMetrics, section
 
 	if len(sections) >= 3 {
 		procMeminfo := strings.TrimSpace(sections[2])
-		ram, err := parseLinuxMemory(procMeminfo)
+		ram, err := ParseLinuxMemory(procMeminfo)
 		if err == nil && ram != nil {
 			metrics.RAM = *ram
 		}
@@ -587,7 +597,7 @@ func (c *Collector) parseLinuxOutput(alias string, metrics *HostMetrics, section
 func (c *Collector) parseDarwinOutput(metrics *HostMetrics, sections []string) *HostMetrics {
 	if len(sections) >= 1 {
 		topOutput := strings.TrimSpace(sections[0])
-		cpu, err := parseDarwinCPU(topOutput)
+		cpu, err := ParseDarwinCPU(topOutput)
 		if err == nil && cpu != nil {
 			metrics.CPU = *cpu
 		}
@@ -595,7 +605,7 @@ func (c *Collector) parseDarwinOutput(metrics *HostMetrics, sections []string) *
 
 	if len(sections) >= 2 {
 		vmStatOutput := strings.TrimSpace(sections[1])
-		ram, err := parseDarwinMemory(vmStatOutput)
+		ram, err := ParseDarwinMemory(vmStatOutput)
 		if err == nil && ram != nil {
 			metrics.RAM = *ram
 		}
@@ -665,65 +675,22 @@ func (c *Collector) Hosts() []string {
 // parseLinuxCPUWithDelta calculates CPU usage from delta between two readings.
 // This gives instantaneous CPU usage rather than average-since-boot.
 func (c *Collector) parseLinuxCPUWithDelta(alias, procStat, procLoadavg string) (*CPUMetrics, error) {
-	metrics := &CPUMetrics{}
-
-	scanner := bufio.NewScanner(strings.NewReader(procStat))
-	coreCount := 0
-	var totalJiffies, idleJiffies int64
-	var coreJiffies []cpuJiffies
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		if strings.HasPrefix(line, "cpu") && len(line) > 3 && line[3] >= '0' && line[3] <= '9' {
-			coreCount++
-			if j, ok := parseCPUJiffies(strings.Fields(line)); ok {
-				coreJiffies = append(coreJiffies, j)
-			}
-			continue
-		}
-
-		if strings.HasPrefix(line, "cpu ") {
-			fields := strings.Fields(line)
-			if len(fields) < 5 {
-				return nil, fmt.Errorf("invalid /proc/stat cpu line: %s", line)
-			}
-
-			for i := 1; i < len(fields); i++ {
-				val, err := strconv.ParseInt(fields[i], 10, 64)
-				if err != nil {
-					return nil, fmt.Errorf("failed to parse cpu field %d: %w", i, err)
-				}
-				totalJiffies += val
-
-				// idle is field 4 (index 4), iowait is field 5 (index 5)
-				if i == 4 || i == 5 {
-					idleJiffies += val
-				}
-			}
-		}
+	all, cores, err := ParseLinuxCPU(procStat)
+	if err != nil {
+		return nil, err
 	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error scanning /proc/stat: %w", err)
-	}
-
-	metrics.Cores = coreCount
+	metrics := &CPUMetrics{Cores: len(cores)}
 
 	// Calculate CPU percentage from delta between this reading and previous
 	c.mu.Lock()
 	prev, hasPrev := c.prevJiffies[alias]
-	c.prevJiffies[alias] = cpuJiffies{total: totalJiffies, idle: idleJiffies}
+	c.prevJiffies[alias] = all
 	prevCores := c.prevCoreJiffies[alias]
-	c.prevCoreJiffies[alias] = coreJiffies
+	c.prevCoreJiffies[alias] = cores
 	c.mu.Unlock()
 
-	if hasPrev && totalJiffies > prev.total {
-		totalDelta := totalJiffies - prev.total
-		idleDelta := idleJiffies - prev.idle
-		if totalDelta > 0 {
-			metrics.Percent = float64(totalDelta-idleDelta) / float64(totalDelta) * 100
-		}
+	if hasPrev && all.Total > prev.Total {
+		metrics.Percent = all.BusyPercent(prev)
 	} else {
 		// No baseline yet: Percent would misleadingly read 0 until the next poll.
 		metrics.FirstSample = true
@@ -732,19 +699,10 @@ func (c *Collector) parseLinuxCPUWithDelta(alias, procStat, procLoadavg string) 
 	// Per-core percentages from deltas. If the core count changed between
 	// samples (e.g. host swap behind an alias), skip this round; the freshly
 	// stored counters produce rates again on the next poll.
-	if len(coreJiffies) > 0 && len(prevCores) == len(coreJiffies) {
-		perCore := make([]float64, len(coreJiffies))
-		for i, cur := range coreJiffies {
-			totalDelta := cur.total - prevCores[i].total
-			if totalDelta <= 0 {
-				continue
-			}
-			idleDelta := cur.idle - prevCores[i].idle
-			pct := float64(totalDelta-idleDelta) / float64(totalDelta) * 100
-			if pct < 0 {
-				pct = 0
-			}
-			perCore[i] = pct
+	if len(cores) > 0 && len(prevCores) == len(cores) {
+		perCore := make([]float64, len(cores))
+		for i, core := range cores {
+			perCore[i] = core.BusyPercent(prevCores[i])
 		}
 		metrics.PerCore = perCore
 	}
@@ -767,22 +725,50 @@ func (c *Collector) parseLinuxCPUWithDelta(alias, procStat, procLoadavg string) 
 	return metrics, nil
 }
 
+// ParseLinuxCPU reads the counters of all CPUs together and of each core from
+// /proc/stat. Output cut off before those lines leaves them zero, which isn't
+// an error: the caller sees that no time passed.
+func ParseLinuxCPU(procStat string) (all CPUJiffies, cores []CPUJiffies, err error) {
+	scanner := bufio.NewScanner(strings.NewReader(procStat))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "cpu") {
+			continue
+		}
+		counters, ok := parseCPUJiffies(strings.Fields(line))
+		switch {
+		case !strings.HasPrefix(line, "cpu "):
+			if ok {
+				cores = append(cores, counters)
+			}
+		case !ok:
+			return CPUJiffies{}, nil, fmt.Errorf("invalid /proc/stat cpu line: %s", line)
+		default:
+			all = counters
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return CPUJiffies{}, nil, fmt.Errorf("error scanning /proc/stat: %w", err)
+	}
+	return all, cores, nil
+}
+
 // parseCPUJiffies parses total and idle jiffies from a /proc/stat cpu line's fields.
 // fields[0] is the "cpuN" label; the rest are jiffy counters.
-func parseCPUJiffies(fields []string) (cpuJiffies, bool) {
+func parseCPUJiffies(fields []string) (CPUJiffies, bool) {
 	if len(fields) < 5 {
-		return cpuJiffies{}, false
+		return CPUJiffies{}, false
 	}
-	var j cpuJiffies
+	var j CPUJiffies
 	for i := 1; i < len(fields); i++ {
 		val, err := strconv.ParseInt(fields[i], 10, 64)
 		if err != nil {
-			return cpuJiffies{}, false
+			return CPUJiffies{}, false
 		}
-		j.total += val
+		j.Total += val
 		// idle is field 4, iowait is field 5 (same convention as the aggregate line)
 		if i == 4 || i == 5 {
-			j.idle += val
+			j.Idle += val
 		}
 	}
 	return j, true
@@ -975,8 +961,8 @@ func parseDarwinSystemInfo(section string, now time.Time) SystemInfo {
 	return info
 }
 
-// parseLinuxMemory parses memory metrics from /proc/meminfo output.
-func parseLinuxMemory(procMeminfo string) (*RAMMetrics, error) {
+// ParseLinuxMemory parses memory metrics from /proc/meminfo output.
+func ParseLinuxMemory(procMeminfo string) (*RAMMetrics, error) {
 	metrics := &RAMMetrics{}
 	scanner := bufio.NewScanner(strings.NewReader(procMeminfo))
 
@@ -1347,10 +1333,10 @@ func extractAppleGPUStatInt(stats string, re *regexp.Regexp) int64 {
 	return -1
 }
 
-// parseDarwinCPU parses CPU metrics from macOS top command output. top prints
+// ParseDarwinCPU parses CPU metrics from macOS top command output. top prints
 // one block per sample and the last one wins, because the first includes top's
 // own start-up.
-func parseDarwinCPU(topOutput string) (*CPUMetrics, error) {
+func ParseDarwinCPU(topOutput string) (*CPUMetrics, error) {
 	metrics := &CPUMetrics{}
 	scanner := bufio.NewScanner(strings.NewReader(topOutput))
 
@@ -1415,8 +1401,8 @@ func parseDarwinLoadAvg(line string) [3]float64 {
 	return loadAvg
 }
 
-// parseDarwinMemory parses memory metrics from macOS vm_stat and sysctl hw.memsize output.
-func parseDarwinMemory(vmStatOutput string) (*RAMMetrics, error) {
+// ParseDarwinMemory parses memory metrics from macOS vm_stat and sysctl hw.memsize output.
+func ParseDarwinMemory(vmStatOutput string) (*RAMMetrics, error) {
 	metrics := &RAMMetrics{}
 	scanner := bufio.NewScanner(strings.NewReader(vmStatOutput))
 

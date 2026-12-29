@@ -132,6 +132,9 @@ func psCommand(opts PsOptions) error {
 		return err
 	}
 
+	if err := checkLooks("rr ps", order, hosts); err != nil {
+		return err
+	}
 	answers := askHosts(order, hosts, resolved.Project.Lock, resolved.Global.Defaults.ProbeTimeout)
 	failure := noHostAnsweredError(answers)
 	if MachineMode() {

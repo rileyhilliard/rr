@@ -259,7 +259,7 @@ Cached:          4567890 kB`,
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := parseLinuxMemory(tt.procMeminfo)
+			result, err := ParseLinuxMemory(tt.procMeminfo)
 			if tt.wantErr {
 				assert.Error(t, err)
 				return
@@ -412,7 +412,7 @@ SharedLibs: 1172M resident, 161M data, 403M linkedit.`,
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := parseDarwinCPU(tt.topOutput)
+			result, err := ParseDarwinCPU(tt.topOutput)
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			assert.InDelta(t, tt.wantPercent, result.Percent, 0.1)
@@ -486,7 +486,7 @@ Pages occupied by compressor:             89012.
 File-backed pages:                       456789.
 Pages purgeable:                          23456.`
 
-	result, err := parseDarwinMemory(vmStatOutput)
+	result, err := ParseDarwinMemory(vmStatOutput)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	assert.Greater(t, result.TotalBytes, int64(0))

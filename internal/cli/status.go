@@ -132,6 +132,9 @@ func statusCommand() error {
 		return err
 	}
 
+	if err := checkLooks("rr status", order, hosts); err != nil {
+		return err
+	}
 	results := checkStatus(order, hosts, resolved)
 	selected := findSelectedHost(results)
 
