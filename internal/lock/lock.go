@@ -271,9 +271,11 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 	}
 
 	// Whatever is decided below is about this holder. removeLockHeldBy leaves
-	// the lock alone if someone else has it by then.
+	// the lock alone if someone else has it by then. A file that can't be read
+	// has an age all the same, and a lock someone just took is never stale.
 	holder, err := readRawLockInfo(conn.Client, infoFile)
-	if err != nil {
+	if err != nil && !errors.IsCode(err, errors.ErrLockFailed) {
+		log.Debug("couldn't look at the lock's holder: %v", err)
 		return false
 	}
 
@@ -849,8 +851,9 @@ func LockDir(cfg config.LockConfig) string {
 // Primary check: file mtime via stat. With heartbeat enabled, the holder
 // touches info.json every 30s, so mtime reflects when the holder was last
 // alive. The host works out both times, since this machine's clock can differ
-// from its by more than the threshold. Falls back to the Started timestamp in info.json for backwards
-// compatibility with locks created before heartbeat support.
+// from its by more than the threshold. Falls back to the Started timestamp in
+// info.json for backwards compatibility with locks created before heartbeat
+// support.
 //
 // We err on the side of "not stale" when we can't read the file - better to
 // wait for a lock that might be legitimate than to break into an active one.

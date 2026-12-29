@@ -36,7 +36,8 @@ const removalGuardTTL = time.Minute
 //
 // It returns an ErrSSH error when the command can't run, and an ErrLockFailed
 // error when the host can't remove the lock or another run is at it. The lock
-// is then as it was.
+// is then as it was. After the rename the lock is free, so files that can't be
+// deleted then only show up in the debug log.
 func removeLockHeldBy(conn *host.Connection, lockDir string, holder []byte, staleAfter time.Duration) (bool, error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix) // never fails (see crypto/rand)

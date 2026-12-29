@@ -84,6 +84,33 @@ func TestStaleLock_LeftAloneWhenItCameBackToLife(t *testing.T) {
 	}
 }
 
+// Another user's info file can be unreadable. Its age still tells whether the
+// lock is abandoned.
+func TestStaleLock_WithUnreadableInfo(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	for _, stale := range []bool{true, false} {
+		t.Run(fmt.Sprintf("stale=%t", stale), func(t *testing.T) {
+			cfg, conn := freeLocalLock(t, time.Second)
+			_, err := TryAcquire(conn, cfg, "first")
+			require.NoError(t, err)
+			if stale {
+				makeStale(t, cfg)
+			}
+			require.NoError(t, os.Chmod(filepath.Join(LockDir(cfg), "info.json"), 0))
+
+			second, err := TryAcquire(conn, cfg, "second")
+			if !stale {
+				require.ErrorIs(t, err, ErrLocked)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, second.Release())
+		})
+	}
+}
+
 // Another run can take the lock over between a release's look at the holder
 // and its removal.
 func TestRelease_LeavesALockAloneThatWasJustTakenOver(t *testing.T) {
