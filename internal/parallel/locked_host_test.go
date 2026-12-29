@@ -296,16 +296,38 @@ func TestLockedHost_PinnedSubtaskWaitsForIt(t *testing.T) {
 	assert.Equal(t, []string{"any@b", "pinned@a"}, ranOn(result))
 }
 
-func TestLockedHost_TimeoutLeavesQueueToOthers(t *testing.T) {
+// A host that's locked for longer than lock.timeout still helps out once it's
+// free, as long as the run goes on elsewhere. It used to leave for good.
+func TestLockedHost_JoinsAfterTimeoutWhileOthersWork(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	f := newLockFleet(t, timeout, "a", "b")
+	held := f.hold("a")
+
+	// b's subtask ends only once a has run the other one.
+	onA, onB := filepath.Join(t.TempDir(), "ran-on-a"), filepath.Join(t.TempDir(), "started-on-b")
+	f.when(func() bool { _, err := os.Stat(onB); return err == nil && f.waiting("a")() }, func() {
+		time.Sleep(5 * timeout)
+		_ = held.Release()
+	})
+	either := `case "$PWD" in ` + f.hosts["a"].Dir + `) touch '` + onA + `';; *) touch '` + onB + `'; while [ ! -e '` + onA + `' ]; do sleep 0.02; done;; esac`
+	result := f.run(context.Background(), Config{}, []string{"a", "b"},
+		TaskInfo{Name: "one", Command: either}, TaskInfo{Name: "two", Command: either})
+
+	assert.Equal(t, 2, result.Passed)
+	assert.ElementsMatch(t, []string{"a", "b"}, result.HostsUsed)
+	assert.Empty(t, f.warnings, "a never left the run")
+}
+
+// The timeout counts again once nobody else is left to work: here the last
+// subtask is pinned to the locked host.
+func TestLockedHost_TimesOutOnceTheOthersAreDone(t *testing.T) {
 	f := newLockFleet(t, 100*time.Millisecond, "a", "b")
 	f.hold("a")
-
-	// b is still busy when a gives up, with subtasks queued.
 	result := f.run(context.Background(), Config{}, []string{"a", "b"},
-		TaskInfo{Name: "one", Command: "sleep 1"}, TaskInfo{Name: "two", Command: "true"}, TaskInfo{Name: "three", Command: "true"})
+		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "sleep 1.2"})
 
-	assert.Equal(t, []string{"one@b", "three@b", "two@b"}, ranOn(result))
-	assert.Contains(t, f.warnings["a"], "Lock timeout after 100ms", "the dropped host is reported")
+	assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
+	assert.Contains(t, f.warnings["a"], "Lock timeout after 1s", "says how long it really waited")
 }
 
 func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {
@@ -401,6 +423,8 @@ func TestLockedHost_FailFastCountsOnlyPendingTasks(t *testing.T) {
 
 	assert.Equal(t, 3, resultFor(t, result, "fail").ExitCode)
 	assert.True(t, resultFor(t, result, "busy").Ran)
+	assert.ErrorContains(t, resultFor(t, result, "busy").Error, "stopped because another one failed")
+	assert.False(t, result.Stopped, "fail_fast isn't the user stopping the run")
 	assert.Equal(t, 2, result.Failed)
 	assert.Equal(t, 1, result.Skipped)
 }

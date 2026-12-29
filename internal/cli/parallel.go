@@ -397,7 +397,7 @@ func interruptedBeforeRunning(ctx context.Context, result *parallel.Result) erro
 		return nil
 	}
 	for i := range result.TaskResults {
-		if !errors.IsCode(result.TaskResults[i].Error, errors.ErrInterrupted) {
+		if result.TaskResults[i].Ran || !errors.IsCode(result.TaskResults[i].Error, errors.ErrInterrupted) {
 			return nil
 		}
 	}
@@ -422,7 +422,10 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 	noTests := tasksWithoutTests(result, outcomes)
 	hidden := tasksHidingFailure(result, outcomes)
 	exitCode := 0
-	if !result.Success() {
+	switch {
+	case result.Stopped:
+		exitCode = 130 // as when Ctrl+C stops a single run
+	case !result.Success():
 		exitCode = 1
 	}
 
@@ -455,6 +458,11 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 		}
 		if logDir != "" {
 			details["log_dir"] = logDir
+		}
+		if result.Stopped {
+			details["error"] = ErrorToJSON(errors.New(errors.ErrInterrupted,
+				"rr was stopped (Ctrl+C or SIGTERM) before the run was done",
+				"Run the command again when you want it to finish."))
 		}
 		if localReason != "" {
 			details["local_reason"] = localReason

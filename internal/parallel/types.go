@@ -143,6 +143,10 @@ type Result struct {
 	// HostReached is whether rr connected to any host, even if nothing ran
 	// there. It's false for a run with no hosts.
 	HostReached bool
+
+	// Stopped is whether the caller stopped the run (Ctrl+C) and tasks were
+	// cut off or left out because of it. Fail-fast doesn't count.
+	Stopped bool
 }
 
 // Success returns true if all tasks passed.

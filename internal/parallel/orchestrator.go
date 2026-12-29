@@ -41,6 +41,7 @@ type Orchestrator struct {
 	resultsMu   sync.Mutex
 	results     []TaskResult
 	hostReached bool
+	atWork      map[string]bool // hosts that got their lock and haven't left the run
 	// handedBack has the index of each task reported as moving to another
 	// host. It gets a result even when fail-fast stops the run first.
 	handedBack map[int]bool
@@ -69,6 +70,7 @@ func NewOrchestrator(tasks []TaskInfo, hosts map[string]config.Host, hostOrder [
 		// Run replaces it with one for the configured mode.
 		outputMgr:  NewOutputManager(OutputNone, false),
 		results:    make([]TaskResult, 0, len(tasks)),
+		atWork:     make(map[string]bool),
 		handedBack: make(map[int]bool),
 	}
 }
@@ -100,7 +102,9 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 	} else {
 		o.runOnHosts(ctx)
 	}
-	return o.buildResult(time.Since(startTime)), nil
+	result := o.buildResult(time.Since(startTime))
+	result.Stopped = o.callerCtx.Err() != nil && !result.Success()
+	return result, nil
 }
 
 // runOnHosts runs the tasks on the run's hosts, one worker per host.
@@ -205,6 +209,30 @@ func (o *Orchestrator) markReached() {
 	o.hostReached = true
 }
 
+// setAtWork notes whether a host takes part in the run: it got its lock and
+// hasn't left yet.
+func (o *Orchestrator) setAtWork(hostName string, atWork bool) {
+	o.resultsMu.Lock()
+	defer o.resultsMu.Unlock()
+	if atWork {
+		o.atWork[hostName] = true
+	} else {
+		delete(o.atWork, hostName)
+	}
+}
+
+// othersAtWork reports whether the run goes on without hostName.
+func (o *Orchestrator) othersAtWork(hostName string) bool {
+	o.resultsMu.Lock()
+	defer o.resultsMu.Unlock()
+	for other := range o.atWork {
+		if other != hostName {
+			return true
+		}
+	}
+	return false
+}
+
 // reportUnavailable tells the user a host left the run because of cause. A
 // connection that turns out to be dead is the reason, whatever step it broke.
 // task is the one that moves to another host because of it, nil when there is
@@ -258,6 +286,23 @@ func (o *Orchestrator) buildResult(duration time.Duration) *Result {
 		}
 	}
 	return result
+}
+
+// stopError is the error of a task that the end of the run's context cut off,
+// given what its command returned. Any other error is returned as it is.
+func stopError(ctx context.Context, task TaskInfo, err error) error {
+	switch {
+	case !stderrors.Is(err, context.Canceled):
+		return err
+	case stoppedByFailFast(ctx):
+		return errors.WrapWithCode(err, errors.ErrExec,
+			fmt.Sprintf("Task '%s' was stopped because another one failed and fail_fast is on", task.Name),
+			"Fix the task that failed, or turn fail_fast off to let the others finish.")
+	default:
+		return errors.WrapWithCode(err, errors.ErrInterrupted,
+			fmt.Sprintf("Stopped while '%s' was running", task.Name),
+			"Run the command again when you want it to finish.")
+	}
 }
 
 // notRunResult is the failure recorded for a task no host ran. stopped is the

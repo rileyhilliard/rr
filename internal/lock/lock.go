@@ -26,6 +26,7 @@ type acquireOptions struct {
 	ctx      context.Context
 	ticket   *Ticket
 	returns  bool
+	patience func() bool
 }
 
 // WithWarnFunc sets a callback for user-visible warnings during lock acquisition
@@ -44,6 +45,15 @@ func WithWarnFunc(fn func(msg string)) AcquireOption {
 func WithWaitFunc(fn func(holder *LockInfo)) AcquireOption {
 	return func(o *acquireOptions) {
 		o.waitFunc = fn
+	}
+}
+
+// WithPatience makes Acquire wait on, in its place in line, for as long as fn
+// returns true once the timeout is over. It's for a run that has something else
+// to do meanwhile.
+func WithPatience(fn func() bool) AcquireOption {
+	return func(o *acquireOptions) {
+		o.patience = fn
 	}
 }
 
@@ -130,6 +140,7 @@ type Lock struct {
 //   - WithWaitFunc(fn): Report the holder once, when the wait starts
 //   - WithContext(ctx): Stop waiting when ctx is done
 //   - WithReturn(): Wait longer than timeout, for a run that had the host before
+//   - WithPatience(fn): Wait on after timeout while fn returns true
 func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) (*Lock, error) {
 	// Apply options
 	options := &acquireOptions{
@@ -199,7 +210,8 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 	startTime := time.Now()
 	iteration := 0
 	waiting := false
-	var joined *Ticket // ours to give up, unlike a ticket the caller passed
+	var waited time.Duration // how long options.patience drew the wait out, 0 for not
+	var joined *Ticket       // ours to give up, unlike a ticket the caller passed
 	defer func() { joined.Leave() }()
 
 	for {
@@ -209,12 +221,14 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 		}
 		// Check if we've exceeded the timeout
 		elapsed := time.Since(startTime)
-		if elapsed > limit {
+		if elapsed > limit && options.patience != nil && options.patience() {
+			waited = elapsed.Truncate(time.Second)
+		} else if elapsed > limit {
 			// Try to read who holds the lock for a better error message
 			holder := describeLockHolder(conn.Client, infoFile)
 			log.Debug("timeout after %d iterations, elapsed=%s, holder=%s", iteration, elapsed, holder)
 			return errors.New(errors.ErrLock,
-				fmt.Sprintf("Lock timeout after %s - another run is using %s", limit, conn.Name),
+				fmt.Sprintf("Lock timeout after %s - another run is using %s", max(limit, waited), conn.Name),
 				fmt.Sprintf("Lock holder: %s. Wait for it to finish or run 'rr unlock %s' if it's stuck.", holder, conn.Name))
 		}
 

@@ -26,6 +26,7 @@ const slotSettleTime = 50 * time.Millisecond
 // host fails, or ctx ends. The host is locked only while it has tasks to run.
 func (w *hostWorker) run(ctx context.Context) {
 	defer w.close()
+	defer w.orchestrator.setAtWork(w.hostName, false)
 	if ctx.Err() != nil || !w.connected(ctx) {
 		return
 	}

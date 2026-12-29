@@ -164,6 +164,62 @@ tasks:
 	assert.True(t, os.IsNotExist(statErr), "no subtask ran")
 }
 
+// Ctrl+C while subtasks run stops the run with exit 130, and the result and the
+// subtask's event say it was interrupted. It used to be exit 1 with
+// "UNKNOWN: context canceled", which reads like a failure to retry.
+func TestParallelRuns_InterruptedSubtaskExits130(t *testing.T) {
+	for name, args := range map[string][]string{
+		"parallel task":      {"pair", "--local", "--no-logs"},
+		"rr run --repeat":    {"run", "--local", "--repeat", "2", "echo $$ > started; exec sleep 60"},
+		"rr <task> --repeat": {"one", "--local", "--repeat", "2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			projectDir, lockDir := writeLocalHostConfigs(t)
+			started := filepath.Join(projectDir, "started")
+			project := `version: 1
+hosts: [dev]
+lock:
+  dir: ` + filepath.Dir(lockDir) + `
+tasks:
+  pair:
+    parallel: [one, two]
+  one:
+    run: echo $$ > '` + started + `'; exec sleep 60
+  two:
+    run: echo $$ > '` + started + `'; exec sleep 60
+`
+			require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".rr.yaml"), []byte(project), 0o644))
+
+			p := startRR(t, projectDir, args...)
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(started)
+				return err == nil
+			}, 10*time.Second, 20*time.Millisecond, "a subtask runs")
+			require.NoError(t, p.cmd.Process.Signal(syscall.SIGINT))
+
+			err := p.wait(t, 15*time.Second)
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, p.stderr.String())
+			assert.Equal(t, 130, exitErr.ExitCode(), p.stderr.String())
+
+			events := parseEvents(t, p.stderr.String())
+			result := resultEvent(t, events)
+			require.NotNil(t, result.ExitCode)
+			assert.Equal(t, 130, *result.ExitCode)
+			assert.Equal(t, "failed", result.Status)
+			assert.Equal(t, ErrCodeInterrupted, result.Details["error"].(map[string]interface{})["code"])
+			var stopped []string
+			for _, event := range eventsWith(events, "exec", "failed") {
+				if event.ExitCode != nil && *event.ExitCode == 130 {
+					stopped = append(stopped, event.Error)
+				}
+			}
+			require.Len(t, stopped, 1, "one subtask ran")
+			assert.Regexp(t, `^Stopped while '[a-z]+(-\d)?' was running$`, stopped[0])
+		})
+	}
+}
+
 // A stopped parallel run is INTERRUPTED only when no subtask had started. If any subtask ran or failed another way, the run's
 // result is reported as usual, since "nothing ran" would be false.
 func TestInterruptedBeforeRunning(t *testing.T) {

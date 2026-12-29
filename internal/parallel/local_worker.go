@@ -59,7 +59,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 	result.ExitCode = exitCode
 	if err != nil {
 		// Couldn't run, timed out, or cancelled (exit code from the stop).
-		result.Error = err
+		result.Error = stopError(ctx, task, err)
 		if stderrors.Is(err, context.DeadlineExceeded) {
 			result.ExitCode = config.TimeoutExitCode
 			result.Error = w.orchestrator.config.timeoutError(task, err)

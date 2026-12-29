@@ -92,9 +92,10 @@ func (w *hostWorker) lockConfig() config.LockConfig {
 	return config.DefaultConfig().Lock
 }
 
-// acquireLock takes the host's lock, waiting for it until ctx ends if another
-// run holds it, so other rr processes can't use the host while its tasks run.
-// onWait is called once if it has to wait.
+// acquireLock takes the host's lock, so other rr processes can't use the host
+// while its tasks run. If another run holds it, it waits until ctx ends or
+// lock.timeout is over. The timeout doesn't count while other hosts of this
+// run are at work. onWait is called once if it has to wait.
 func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 	lockCfg := w.lockConfig()
 	if !lockCfg.Enabled || w.conn.IsLocal {
@@ -112,6 +113,9 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 			onWait()
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
+		// While other hosts work, waiting on costs the run nothing, and this
+		// host can still take over what's left.
+		lock.WithPatience(func() bool { return w.orchestrator.othersAtWork(w.hostName) }),
 	}
 	if w.hadLock {
 		opts = append(opts, lock.WithReturn())
@@ -123,6 +127,7 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 	}
 	hostLock.StartHeartbeat()
 	w.hostLock, w.hadLock = hostLock, true
+	w.orchestrator.setAtWork(w.hostName, true)
 	w.recordLocalJobs(hostLock)
 	return nil
 }
@@ -354,6 +359,8 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode, err = config.TimeoutExitCode, w.orchestrator.config.timeoutError(task, err)
+	} else {
+		err = stopError(ctx, task, err)
 	}
 	result.Ran = true
 	result.ExitCode = exitCode
