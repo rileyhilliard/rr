@@ -329,37 +329,17 @@ func TestRound2(t *testing.T) {
 
 // --- Flag validation ---
 
-func TestMonitorCmd_JSONRequiresOnce(t *testing.T) {
-	tests := []struct {
-		name    string
-		args    []string
-		wantErr bool
-	}{
-		{name: "--json alone is rejected", args: []string{"--json"}, wantErr: true},
-		{name: "--json with --once is accepted", args: []string{"--json", "--once"}, wantErr: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Cleanup(resetMonitorFlags)
-			resetMonitorFlags()
-			require.NoError(t, monitorCmd.ParseFlags(tt.args))
-
-			err := validateMonitorFlags()
-			if !tt.wantErr {
-				require.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "--json only works with --once")
-			assert.Contains(t, err.Error(), "rr monitor --once --json",
-				"the error must suggest the working invocation")
-		})
+func TestMonitorCmd_JSONModes(t *testing.T) {
+	t.Cleanup(resetMonitorFlags)
+	for _, args := range [][]string{{"--json"}, {"--json", "--once"}} {
+		resetMonitorFlags()
+		require.NoError(t, monitorCmd.ParseFlags(args))
+		require.NoError(t, validateMonitorFlags(false, false))
 	}
 }
 
 func TestMonitorCmd_FlagsRegistered(t *testing.T) {
-	for _, name := range []string{"once", "json", "hosts", "interval"} {
+	for _, name := range []string{"once", "json", "hosts", "interval", "for"} {
 		assert.NotNil(t, monitorCmd.Flags().Lookup(name), "monitor should have --%s", name)
 	}
 }
@@ -375,7 +355,11 @@ func resetMonitorFlags() {
 	monitorOnceFlag = false
 	monitorJSONFlag = false
 	monitorHostsFlag = ""
-	monitorIntervalFlag = "1s"
+	monitorIntervalFlag = ""
+	monitorForFlag = "30m"
+	for _, name := range []string{"once", "json", "hosts", "interval", "for"} {
+		monitorCmd.Flags().Lookup(name).Changed = false
+	}
 }
 
 // jsonKeys returns the key order of hosts[idx] as it appears in the encoded

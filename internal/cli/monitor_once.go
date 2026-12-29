@@ -107,17 +107,6 @@ type MonitorSystemInfo struct {
 	UptimeSeconds float64 `json:"uptime_seconds,omitempty"`
 }
 
-// validateMonitorFlags rejects flag combinations the monitor command can't
-// honor. The live dashboard is a TUI, so there is nothing to serialize.
-func validateMonitorFlags() error {
-	if monitorJSONFlag && !monitorOnceFlag {
-		return errors.New(errors.ErrConfig,
-			"--json only works with --once",
-			"Run 'rr monitor --once --json' for a one-shot snapshot; the live dashboard has no JSON form.")
-	}
-	return nil
-}
-
 // monitorOnceCommand collects a single delta-accurate snapshot from every
 // in-scope host in parallel and prints it, then exits. It fails only when
 // every host failed: a partially reachable fleet is still a useful answer.
