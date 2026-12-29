@@ -27,10 +27,18 @@ import (
 // machine that share one lock.dir setting still have separate locks.
 type rootedClient struct {
 	*host.LocalClient
-	root   string
-	onExit func()                // called when a subtask's command has ended
-	dead   func() bool           // whether the connection has died, nil for never
-	refuse func(cmd string) bool // whether a command fails instead of running, nil for never
+	root    string
+	onClose func()                // called when rr closes the connection
+	onExit  func()                // called when a subtask's command has ended
+	dead    func() bool           // whether the connection has died, nil for never
+	refuse  func(cmd string) bool // whether a command fails instead of running, nil for never
+}
+
+func (c *rootedClient) Close() error {
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return c.LocalClient.Close()
 }
 
 func (c *rootedClient) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
@@ -58,6 +66,7 @@ type lockFleet struct {
 	roots   map[string]string
 	hosts   map[string]config.Host
 	down    map[string]bool
+	onClose map[string]func()
 	dialing map[string]func()                // runs before the host's dial answers
 	dead    map[string]func() bool           // whether the host's connection has died
 	noSync  map[string]bool                  // hosts rsync can't reach
@@ -72,6 +81,8 @@ type lockFleet struct {
 	requeues map[string]string // host -> subtask it handed on
 	reasons  map[string]RequeueReason
 	causes   map[string]error // host -> why
+
+	warningCount int // warnings can repeat for one host
 }
 
 func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFleet {
@@ -85,6 +96,7 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 		roots:    map[string]string{},
 		hosts:    map[string]config.Host{},
 		down:     map[string]bool{},
+		onClose:  map[string]func(){},
 		dialing:  map[string]func(){},
 		dead:     map[string]func() bool{},
 		noSync:   map[string]bool{},
@@ -114,11 +126,18 @@ func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error
 		conn.Host.Local = false // so it's synced to over SSH
 		conn.Alias = "rr-test-no-such-host.invalid"
 	}
-	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], dead: f.dead[name], refuse: f.refuse[name], onExit: func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.finished++
-	}}
+	conn.Client = &rootedClient{
+		LocalClient: host.NewLocalClient(),
+		root:        f.roots[name],
+		onClose:     f.onClose[name],
+		dead:        f.dead[name],
+		refuse:      f.refuse[name],
+		onExit: func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.finished++
+		},
+	}
 	return conn, nil
 }
 
@@ -186,6 +205,7 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 	cfg.OnLockWarn = func(name, msg string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.warningCount++
 		f.warnings[name] = msg
 	}
 	cfg.OnRequeue = func(task, name string, reason RequeueReason, cause error) {
