@@ -210,3 +210,45 @@ func captureStderr(t *testing.T, fn func()) string {
 	out, _ := io.ReadAll(r)
 	return string(out)
 }
+
+// A waiting run that was killed can't leave the queue. On its own machine the
+// others see that it's gone, and don't wait for its ticket to expire.
+func TestQueue_KilledWaiterLosesItsPlace(t *testing.T) {
+	sleeper := exec.Command("sleep", "60")
+	require.NoError(t, sleeper.Start())
+	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
+	here, elsewhere := machineHash(), dirHash("another machine")
+
+	tests := []struct {
+		name    string
+		pid     int
+		machine string
+		gone    bool
+	}{
+		{"killed", deadPid(t), here, true},
+		{"still waiting", sleeper.Process.Pid, here, false},
+		{"on another machine", deadPid(t), elsewhere, false},
+		{"from an rr that didn't say where", deadPid(t), "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, conn := freeLocalLock(t, time.Second)
+			name := fmt.Sprintf("1000000000-%d-0a1b2c3d%s-w%s", tt.pid, tt.machine, dirHash(otherDir))
+			writeTicket(t, cfg, name, "")
+
+			waiting, err := ListQueue(conn, cfg)
+			require.NoError(t, err)
+			next, err := TryAcquire(conn, cfg, "next")
+			if tt.gone {
+				assert.Empty(t, waiting)
+				require.NoError(t, err)
+				require.NoError(t, next.Release())
+				assert.Empty(t, queued(t, cfg))
+				return
+			}
+			assert.Len(t, waiting, 1)
+			require.ErrorIs(t, err, ErrLocked)
+			assert.Equal(t, []string{name}, queued(t, cfg))
+		})
+	}
+}

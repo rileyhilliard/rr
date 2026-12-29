@@ -249,7 +249,7 @@ func TestJoinQueue_TicketSaysWhoWaitsAndWhere(t *testing.T) {
 	ticket := JoinQueue(connIn(repoDir+"/"), cfg, "rr test")
 
 	// 644870f4 is printf /srv/rr/repo | shasum -a 256, cut to 8 digits.
-	assert.Regexp(t, `^\d{10}-`+strconv.Itoa(os.Getpid())+`-[0-9a-f]{8}-w644870f4$`, ticket.name)
+	assert.Regexp(t, `^\d{10}-`+strconv.Itoa(os.Getpid())+`-[0-9a-f]{8}`+machineHash()+`-w644870f4$`, ticket.name)
 	data, err := os.ReadFile(filepath.Join(queueDir(cfg), ticket.name))
 	require.NoError(t, err)
 	var content map[string]any

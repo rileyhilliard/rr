@@ -29,9 +29,10 @@ const ticketTTL = 20 * time.Second
 
 // Ticket is a waiting run's place in line for a host's lock: a file in
 // rr.queue/, next to rr.lock/, holding the run's QueuedRun as JSON. Its name
-// is <epoch>-<pid>-<rand>-<w|r><dirhash>, so names sort by arrival and one ls
-// says whose turn it is (see contenders). w waits for a first turn, r takes
-// the host back after a Yield.
+// is <epoch>-<pid>-<rand><machine>-<w|r><dirhash>, so names sort by arrival and
+// one ls says whose turn it is (see contenders). machine is a hash of the run's
+// machine token, left out without one. w waits for a first turn, r takes the
+// host back after a Yield.
 //
 // The queue decides order, never ownership. rr.lock/ still picks the holder,
 // so a run that skips the queue (an older rr, or a host where the queue dir
@@ -90,7 +91,17 @@ func ticketNameTail(run QueuedRun) string {
 	if run.Resuming {
 		kind = "r"
 	}
-	return fmt.Sprintf("%d-%s-%s%s", run.PID, hex.EncodeToString(suffix), kind, dirHash(run.Dir))
+	return fmt.Sprintf("%d-%s%s-%s%s", run.PID, hex.EncodeToString(suffix), machineHash(), kind, dirHash(run.Dir))
+}
+
+// machineHash is how a ticket's name says which machine its run is on, "" when
+// this machine has no token.
+func machineHash() string {
+	token := machineToken()
+	if token == "" {
+		return ""
+	}
+	return dirHash(token)
 }
 
 // Leave gives up the ticket's place. Idempotent, and safe on a nil ticket.
@@ -148,6 +159,7 @@ type ticketPlace struct {
 	epoch    int64 // host time it joined, in Unix seconds
 	pid      int
 	resuming bool
+	ended    bool   // its run was on this machine and isn't running any more
 	dirHash  string // "" when the name doesn't say, as in tickets from before rr recorded it
 }
 
@@ -167,6 +179,9 @@ func parseTicketName(name string) (place ticketPlace, ok bool) {
 		return ticketPlace{}, false
 	}
 	place = ticketPlace{name: name, epoch: epoch, pid: pid}
+	if machine := machineHash(); machine != "" && len(parts[2]) == 2*len(machine) && strings.HasSuffix(parts[2], machine) {
+		place.ended = !processAlive(pid)
+	}
 	if len(parts) == 4 && ticketOwnerPart.MatchString(parts[3]) {
 		place.resuming = parts[3][0] == 'r'
 		place.dirHash = parts[3][1:]
@@ -214,7 +229,8 @@ func resumingDirs(live []ticketPlace) map[string]bool {
 }
 
 // liveTickets refreshes own (if it has a place) and returns the live tickets
-// in line order, deleting expired ones, all in one round trip.
+// in line order, deleting expired ones, all in one round trip. Tickets of runs
+// on this machine that were killed don't have to expire first.
 func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]ticketPlace, error) {
 	cmd := fmt.Sprintf("q=%q\n", queueDir(cfg))
 	if own != nil && own.name != "" {
@@ -230,9 +246,20 @@ func liveTickets(conn *host.Connection, cfg config.LockConfig, own *Ticket) ([]t
 	}
 
 	var live []ticketPlace
+	var ended []string
 	for _, name := range strings.Split(string(stdout), "\n") {
-		if place, ok := parseTicketName(name); ok {
+		place, ok := parseTicketName(name)
+		switch {
+		case !ok:
+		case place.ended:
+			ended = append(ended, `"$q"/`+util.ShellQuote(name))
+		default:
 			live = append(live, place)
+		}
+	}
+	if len(ended) > 0 {
+		if _, _, _, err := conn.Client.Exec(fmt.Sprintf("q=%q; rm -f %s", queueDir(cfg), strings.Join(ended, " "))); err != nil {
+			debugf("couldn't remove the tickets of dead runs on %s: %v", conn.Name, err)
 		}
 	}
 	sort.Slice(live, func(i, j int) bool { return live[i].name < live[j].name })
@@ -297,7 +324,7 @@ func runDir(conn *host.Connection) string {
 }
 
 // dirHash is how a ticket's name carries dir: the first 8 hex digits of its
-// SHA-256.
+// SHA-256. machineHash does the same with the machine token.
 func dirHash(dir string) string {
 	sum := sha256.Sum256([]byte(dir))
 	return hex.EncodeToString(sum[:4])
