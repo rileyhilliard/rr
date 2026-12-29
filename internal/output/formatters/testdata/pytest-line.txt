@@ -1,0 +1,22 @@
+======================================= test session starts ========================================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /repo
+plugins: cov-7.1.0, rerunfailures-16.7, xdist-3.9.0
+collected 3 items
+
+two/test_fail.py FFF                                                                         [100%]
+
+============================================= FAILURES =============================================
+E   assert 1 == 2
+--------------------------------------- Captured stdout call ---------------------------------------
+noise
+/repo/two/test_fail.py:5: assert 1 == 2
+E   AssertionError: helper says no
+/repo/two/helper.py:1: AssertionError: helper says no
+E   ValueError: call failed
+/repo/two/test_fail.py:10: ValueError: call failed
+===================================== short test summary info ======================================
+FAILED two/test_fail.py::test_a - assert 1 == 2
+FAILED two/test_fail.py::TestC::test_b[a - b] - AssertionError: helper says no
+FAILED two/test_fail.py::test_c - ValueError: call failed
+======================================== 3 failed in 0.01s =========================================

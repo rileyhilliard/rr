@@ -419,7 +419,7 @@ rr run "pytest tests/ | tail -20"    # exit code comes from tail, not pytest
 
 `rr` won't rewrite your command's semantics, since `cmd | grep -q pattern` tolerates upstream failure on purpose. Two things help:
 
-- When a piped run collects zero tests, or tests failed but the exit code is 0, `rr` warns and sets `details.piped_exit_code`. With failed tests the result's `status` is `failed` and lists them, but `rr` still exits 0.
+- When a piped run collects zero tests, or tests failed but the exit code is 0, `rr` warns and sets `details.piped_exit_code`. With failed tests the result's `status` is `failed` and lists them, but `rr` still exits 0. A command that handles the failure itself (`|| true`) or only pipes text (`cat report.txt | tail`) isn't flagged, and neither is a task with `depends:`, whose output `rr` doesn't parse.
 - To propagate the failure from `rr run` and `rr exec`, enable `pipefail` through the host's `shell` field:
 
   ```yaml

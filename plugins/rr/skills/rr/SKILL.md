@@ -246,7 +246,7 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 
 ## Pitfalls
 
-- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. When the runner's output shows failed tests anyway, the result has `status: failed`, `piped_exit_code` and the `failures`, but rr still exits 0.
+- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. When the runner's output shows failed tests anyway, the result has `status: failed`, `piped_exit_code` and the `failures`, but rr still exits 0. Tasks with `depends:` don't get this check.
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-run`, or paths.
 - **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails. With `local_fallback: always` it runs locally instead: right away, or after that wait when one of the holders was started from this machine (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.

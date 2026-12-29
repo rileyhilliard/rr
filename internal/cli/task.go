@@ -1287,7 +1287,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
-	reportTasks(&parallelCfg, logWriter, len(tasks))
+	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
@@ -1303,6 +1303,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	if err != nil {
 		return errorExitCode(err), err
 	}
+	reportUnstarted()
 
 	return renderParallelResult(result, resolved.ProjectRoot, logWriter, taskName+"-repeat", target.reason, true), nil
 }

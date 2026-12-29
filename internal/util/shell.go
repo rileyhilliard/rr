@@ -1,7 +1,10 @@
 // Package util provides common utility functions used across the codebase.
 package util
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // ShellQuote wraps a string in single quotes, escaping any existing single quotes.
 // This is safe for use in shell commands where the string should be treated literally.
@@ -169,39 +172,127 @@ func IsCompoundCommand(cmd string) bool {
 	return false
 }
 
-// HasPipe reports whether cmd pipes output between commands outside quotes.
-// This matters for exit codes: without `set -o pipefail` the shell reports only
-// the last stage's status, so a runner that failed upstream still exits 0.
-// `||` is not a pipe, so consecutive bars are skipped.
-func HasPipe(cmd string) bool {
-	inSingle := false
-	inDouble := false
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		switch {
-		case inSingle:
-			if c == '\'' {
-				inSingle = false
+// outputReaders are commands that only print or filter text. Test output they
+// feed into a pipe is from an earlier run, so no runner's exit code is lost.
+var outputReaders = map[string]bool{
+	"awk": true, "cat": true, "curl": true, "echo": true, "find": true, "gh": true, "git": true, "grep": true,
+	"head": true, "jq": true, "less": true, "ls": true, "printf": true, "rg": true, "sed": true, "tail": true, "zcat": true,
+}
+
+// PipeHidesExitCode reports whether a command that failed in cmd can go
+// unnoticed because its output is piped: without `set -o pipefail` the shell
+// reports only the last stage's status. It's false when cmd deals with a
+// failure itself (`|| true`), and when all it pipes is text. A runner can be
+// behind any other name ("make test"), so those count.
+func PipeHidesExitCode(cmd string) bool {
+	if strings.Contains(cmd, "pipefail") {
+		return false
+	}
+	stages := splitShellList(cmd)
+	for i, stage := range stages {
+		if stage.next != "|" || stage.onlyReads() {
+			continue
+		}
+		tolerated := false
+		for _, later := range stages[i:] {
+			if later.next == "||" {
+				tolerated = true
 			}
-		case c == '\\':
-			i++ // skip escaped character
-		case inDouble:
-			if c == '"' {
-				inDouble = false
+			if later.next == ";" {
+				break
 			}
-		case c == '\'':
-			inSingle = true
-		case c == '"':
-			inDouble = true
-		case c == '|':
-			if i+1 < len(cmd) && cmd[i+1] == '|' {
-				i++ // `||` is logical OR, not a pipe
-				continue
-			}
+		}
+		if !tolerated {
 			return true
 		}
 	}
 	return false
+}
+
+// shellStage is one command of a shell list and the operator after it: "|",
+// "||", "&&", or ";" for anything that starts a new list.
+type shellStage struct {
+	text string
+	next string
+}
+
+// onlyReads reports whether the stage runs one of outputReaders.
+func (s shellStage) onlyReads() bool {
+	if strings.HasSuffix(strings.TrimSpace(s.text), ")") {
+		return false // the end of a subshell, which can have run anything
+	}
+	for _, word := range strings.Fields(s.text) {
+		if name, _, ok := strings.Cut(word, "="); ok && !strings.ContainsAny(name, "/'\"") {
+			continue // an env var for the command
+		}
+		return outputReaders[path.Base(word)]
+	}
+	return false
+}
+
+// splitShellList splits cmd at the control operators outside quotes, comments
+// and $(...).
+func splitShellList(cmd string) []shellStage {
+	var stages []shellStage
+	start := 0
+	var quote byte
+	substitutions := 0 // open parentheses since a $(
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		switch {
+		case quote == '\'':
+			if c == quote {
+				quote = 0
+			}
+		case c == '\\':
+			i++ // skip escaped character
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+		case c == '(' && (substitutions > 0 || (i > 0 && cmd[i-1] == '$')):
+			substitutions++
+		case c == ')' && substitutions > 0:
+			substitutions--
+		case substitutions > 0:
+		case c == '#' && (i == 0 || strings.IndexByte(" \t\n;", cmd[i-1]) >= 0):
+			for i+1 < len(cmd) && cmd[i+1] != '\n' {
+				i++
+			}
+		default:
+			if op, width := shellOperator(cmd, i); op != "" {
+				stages = append(stages, shellStage{text: cmd[start:i], next: op})
+				start = i + width
+				i = start - 1
+			}
+		}
+	}
+	return append(stages, shellStage{text: cmd[start:], next: ";"})
+}
+
+// shellOperator returns the control operator at cmd[i] as shellStage.next has
+// it, and its width. It's "" when there's none.
+func shellOperator(cmd string, i int) (op string, width int) {
+	var before, after byte
+	if i > 0 {
+		before = cmd[i-1]
+	}
+	if i+1 < len(cmd) {
+		after = cmd[i+1]
+	}
+	switch c := cmd[i]; {
+	case (c == '|' || c == '&') && after == c:
+		return cmd[i : i+2], 2
+	case c == '|' && before != '>': // `>|` overwrites a file
+		return "|", 1
+	case c == ';' || c == '\n':
+		return ";", 1
+	case c == '&' && before != '<' && before != '>' && before != '|' && after != '>': // `2>&1`, `|&`, `&>`
+		return ";", 1
+	}
+	return "", 0
 }
 
 // ShellQuotePreserveTilde quotes a path for shell execution while preserving tilde expansion.

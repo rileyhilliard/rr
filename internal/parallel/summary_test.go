@@ -490,3 +490,15 @@ func TestRenderSummary(t *testing.T) {
 		_ = result // avoid unused variable warning
 	})
 }
+
+// A subtask whose failed tests a pipe hid isn't shown as passed.
+func TestRenderSummaryTo_HiddenFailure(t *testing.T) {
+	log := []byte("FAILED tests/a.py::test_x - assert 1 == 2\n1 failed in 0.10s\n")
+	result := &Result{Passed: 1, TaskResults: []TaskResult{{TaskName: "piped", Host: "dev", Command: "pytest | tail -2", Output: log}}}
+	outcome := formatters.ParseRunOutcome("pytest | tail -2", "", log)
+
+	var buf bytes.Buffer
+	RenderSummaryTo(&buf, result, []formatters.Outcome{outcome}, DefaultSummaryConfig())
+	assert.Contains(t, buf.String(), "tests failed, exit code 0")
+	assert.Contains(t, buf.String(), "test_x")
+}

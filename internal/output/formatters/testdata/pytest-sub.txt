@@ -1,0 +1,50 @@
+======================================= test session starts ========================================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /repo
+plugins: cov-7.1.0, rerunfailures-16.7, xdist-3.9.0
+collected 2 items
+
+two/test_sub.py uuF.                                                                        [100%]
+
+============================================= FAILURES =============================================
+________________________________________ test_s [msg] (i=0) ________________________________________
+
+subtests = <_pytest.subtests.Subtests object at 0x108d20a40>
+
+    def test_s(subtests):
+        for i in range(2):
+>           with subtests.test("msg", i=i): assert i == 5
+                                            ^^^^^^^^^^^^^
+E           assert 0 == 5
+
+two/test_sub.py:4: AssertionError
+________________________________________ test_s [msg] (i=1) ________________________________________
+
+subtests = <_pytest.subtests.Subtests object at 0x108d20a40>
+
+    def test_s(subtests):
+        for i in range(2):
+>           with subtests.test("msg", i=i): assert i == 5
+                                            ^^^^^^^^^^^^^
+E           assert 1 == 5
+
+two/test_sub.py:4: AssertionError
+______________________________________________ test_s ______________________________________________
+contains 2 failed subtests
+_________________________________________ U.test_sub (i=0) _________________________________________
+
+self = <two.test_sub.U testMethod=test_sub>
+
+    def test_sub(self):
+        for i in range(2):
+>           with self.subTest(i=i): self.assertEqual(i, 1)
+                                    ^^^^^^^^^^^^^^^^^^^^^^
+E           AssertionError: 0 != 1
+
+two/test_sub.py:8: AssertionError
+===================================== short test summary info ======================================
+SUBFAILED[msg] (i=0) two/test_sub.py::test_s - assert 0 == 5
+SUBFAILED[msg] (i=1) two/test_sub.py::test_s - assert 1 == 5
+FAILED two/test_sub.py::test_s - contains 2 failed subtests
+SUBFAILED(i=0) two/test_sub.py::U::test_sub - AssertionError: 0 != 1
+=================================== 4 failed, 1 passed in 0.02s ====================================

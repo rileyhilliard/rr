@@ -84,9 +84,9 @@ type Config struct {
 	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
 
 	// OpenLog, if set, returns where a task's output goes line by line while
-	// its command runs, so a long task can be followed. It's called each time
-	// the command starts, which can be again on another host. The writer gets
-	// stdout and stderr mixed, from several goroutines, and nil turns it off.
+	// its command runs, so a long task can be followed. It's called once per
+	// task that starts. The writer gets stdout and stderr mixed, from several
+	// goroutines, and nil turns it off.
 	OpenLog func(task TaskInfo) io.WriteCloser
 
 	// OnTaskDone, if set, is called with each result as soon as there is one,

@@ -41,13 +41,12 @@ type PytestFormatter struct {
 	skippedStyle lipgloss.Style
 	errorStyle   lipgloss.Style
 
-	// State tracking
-	results        []PytestResult
+	// State tracking. A log can have several pytest runs in a row.
+	finished       []*pytestRun
+	run            *pytestRun // the one being read
 	section        pytestSection
 	currentFailure *pytestFailureBuilder
-	reports        []pytestReport // the failures and errors with a block of their own
-	summaryEntries []pytestSummaryEntry
-	summaryLine    string
+	nested         bool // reading a whole pytest run that a test printed
 
 	// noTestsRan is set by pytest's explicit "no tests ran" summary.
 	noTestsRan bool
@@ -57,43 +56,6 @@ type PytestFormatter struct {
 	sawCollected bool
 }
 
-// pytestSection is the part of pytest's report being read.
-type pytestSection int
-
-const (
-	pytestOther        pytestSection = iota
-	pytestFailures                   // "=== FAILURES ===" or "=== ERRORS ===": one block per test
-	pytestShortSummary               // "=== short test summary info ===": one line per test
-)
-
-// pytestFailureBuilder accumulates one test's block in the failures section.
-type pytestFailureBuilder struct {
-	pytestReport
-	inCaptured bool // reading what the test printed, not the traceback
-}
-
-// pytestReport is one test's block in the failures or errors section.
-type pytestReport struct {
-	header  string // the test as the block's header names it: "TestClass.test_x[1]"
-	isError bool   // a setup, teardown or collection error, not a failed test
-	frames  []pytestFrame
-	message []string // the "E" lines, without the E
-}
-
-// pytestFrame is a traceback entry's location.
-type pytestFrame struct {
-	file string
-	line int
-}
-
-// pytestSummaryEntry is a FAILED or ERROR line of the short test summary.
-type pytestSummaryEntry struct {
-	isError bool
-	file    string
-	test    string // "TestClass::test_x[1]", empty for a file that didn't load
-	message string // cut off by pytest to fit the terminal's width
-}
-
 // NewPytestFormatter creates a new pytest output formatter.
 func NewPytestFormatter() *PytestFormatter {
 	return &PytestFormatter{
@@ -101,7 +63,7 @@ func NewPytestFormatter() *PytestFormatter {
 		failedStyle:  lipgloss.NewStyle().Foreground(ui.ColorError),
 		skippedStyle: lipgloss.NewStyle().Foreground(ui.ColorWarning),
 		errorStyle:   lipgloss.NewStyle().Foreground(ui.ColorError),
-		results:      make([]PytestResult, 0),
+		run:          &pytestRun{},
 	}
 }
 
@@ -137,8 +99,13 @@ var (
 	pytestErrorHeaderPattern   = regexp.MustCompile(`^ERROR (?:at (?:setup|teardown) of|collecting) (.+)$`)
 
 	// Matches a traceback entry's location: "tests/test_example.py:5: AssertionError",
-	// or "tests/test_example.py:5: in test_fail" with --tb=short.
-	pytestTracebackLocationPattern = regexp.MustCompile(`^(\S+\.\w+):(\d+):(?:\s.*)?$`)
+	// or "tests/test_example.py:5: in test_fail" with --tb=short. With --tb=line
+	// it's all a failure has: "/abs/tests/test_example.py:5: assert 1 == 2".
+	pytestTracebackLocationPattern = regexp.MustCompile(`^(\S[^:]*\.\w+):(\d+):(?:\s(.*))?$`)
+
+	// Python's own traceback, with --tb=native.
+	pytestNativeTracebackPattern = regexp.MustCompile(`^Traceback \(most recent call last\):$`)
+	pytestNativeFramePattern     = regexp.MustCompile(`^\s+File "(.+)", line (\d+)`)
 
 	// Matches the error's lines: "E       AssertionError: Math is broken"
 	pytestErrorLinePattern = regexp.MustCompile(`^E(\s.*)?$`)
@@ -149,20 +116,29 @@ var (
 	// Matches a line of the short summary: "FAILED tests/a.py::test_x - assert 1 == 2"
 	pytestSummaryEntryPattern = regexp.MustCompile(`^(FAILED|ERROR) (.+)$`)
 
-	// Matches summary line: 1 failed, 1 passed, 1 skipped in 0.03s. A run of a
-	// minute or more adds the time in hours: "in 81.42s (0:01:21)".
-	pytestSummaryPattern = regexp.MustCompile(`=+\s*(\d+\s+\w+(?:,\s*\d+\s+\w+)*)\s+in\s+[\d.]+s(?: \([^)]*\))?\s*=+`)
+	// Matches a failed subtest there, which has its description first:
+	// "SUBFAILED[msg] (i=0) tests/a.py::test_x - assert 1 == 2"
+	pytestSubtestEntryPattern = regexp.MustCompile(`^SUBFAILED(.+?) (\S+\.\w+::.+)$`)
 
-	// Quiet mode (-q/-qq) drops the ==== decoration and prints the bare
-	// summary alone on a line: "5 passed in 4.20s".
-	pytestBareSummaryPattern = regexp.MustCompile(`^\d+\s+\w+(?:,\s*\d+\s+\w+)*\s+in\s+[\d.]+s(?: \([^)]*\))?$`)
+	// Matches a line of the short summary well enough to know it without the
+	// section's title, which "| tail -4" and "| grep FAILED" cut off.
+	pytestLooseEntryPattern = regexp.MustCompile(`^(?:(?:FAILED|ERROR) \S+\.py(?:::| - |$)|SUBFAILED.+ \S+\.py::)`)
+
+	// Matches the line with the run's counts: "1 failed, 1 passed in 0.03s". A
+	// run of a minute or more adds the time in hours: "in 81.42s (0:01:21)".
+	// Quiet mode (-q) drops the ==== around it.
+	pytestCountsPattern = regexp.MustCompile(`^(?:=+ )?\d+ \w+(?: \w+)?(?:, \d+ \w+(?: \w+)?)* in [\d.]+s(?: \([^)]*\))?(?: =+)?$`)
+
+	// Matches a count every such line has one of, so that a test printing
+	// "10 rows in 0.5s" doesn't look like the end of a run.
+	pytestKnownCountPattern = regexp.MustCompile(`\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?|rerun)\b`)
 
 	// Extracts "<count> <word>" pairs from a summary line.
 	pytestCountPairPattern = regexp.MustCompile(`(\d+)\s+(\w+)`)
 
 	// Matches pytest's zero-result summary, decorated or bare: pytest prints
-	// "no tests ran in 0.05s" with no leading count, so neither summary
-	// pattern above matches it and the counters silently stay at zero.
+	// "no tests ran in 0.05s" with no leading count, so the pattern above
+	// doesn't match it and the counters silently stay at zero.
 	pytestNoTestsRanPattern = regexp.MustCompile(`(?:^|=\s*)no tests ran in [\d.]+s`)
 
 	// Matches the collection count: "collected 0 items" / "collected 12 items".
@@ -172,32 +148,37 @@ var (
 
 	// Matches a section's title: "====== FAILURES ======"
 	pytestSectionPattern = regexp.MustCompile(`^=+ (.+?) =+$`)
+
+	// Matches the titles that can follow the failures. Their blocks look like
+	// failures: "=== PASSES ===" (-rP) has one per passed test.
+	pytestAfterFailuresPattern = regexp.MustCompile(`^(?:PASSES|XPASSES|XFAILURES|tests coverage|warnings summary.*|slowest .*durations|rerun test summary info)$`)
 )
 
 // ProcessLine transforms a single line of pytest output.
 func (f *PytestFormatter) ProcessLine(line string) string {
 	trimmed := strings.TrimSpace(line)
+	endsRun := isPytestCounts(trimmed) || pytestNoTestsRanPattern.MatchString(trimmed)
 
-	if match := pytestSectionPattern.FindStringSubmatch(trimmed); match != nil {
+	if f.nested {
+		f.nested = !endsRun
+		return line
+	}
+	if endsRun {
+		f.endRun(trimmed)
+	} else if match := pytestSectionPattern.FindStringSubmatch(trimmed); match != nil {
 		if f.startSection(match[1]) {
 			return line
 		}
 	}
 
-	// Check for summary line (decorated, or bare in -q/-qq mode). The
-	// last one is pytest's own, whatever the tests printed before it.
-	if pytestSummaryPattern.MatchString(trimmed) || pytestBareSummaryPattern.MatchString(trimmed) {
-		f.summaryLine = trimmed
-	}
-
-	switch f.section {
-	case pytestFailures:
-		return f.processFailureLine(line, trimmed)
-	case pytestShortSummary:
-		if match := pytestSummaryEntryPattern.FindStringSubmatch(trimmed); match != nil {
-			f.summaryEntries = append(f.summaryEntries, parsePytestSummaryEntry(match[1] == "ERROR", match[2]))
+	if f.section == pytestShortSummary || (!f.inCaptured() && !f.run.summarized && pytestLooseEntryPattern.MatchString(line)) {
+		if entry, ok := parsePytestSummaryLine(trimmed); ok {
+			f.run.entries = append(f.run.entries, entry)
 			return f.failedStyle.Render(line)
 		}
+	}
+	if f.section == pytestFailures {
+		return f.processFailureLine(line, trimmed)
 	}
 
 	// Parse test result lines
@@ -214,7 +195,7 @@ func (f *PytestFormatter) ProcessLine(line string) string {
 			testName = parts[len(parts)-1]
 		}
 
-		f.results = append(f.results, PytestResult{
+		f.run.results = append(f.run.results, PytestResult{
 			Name:   testName,
 			File:   file,
 			Status: status,
@@ -233,11 +214,6 @@ func (f *PytestFormatter) ProcessLine(line string) string {
 		}
 	}
 
-	// "no tests ran" is pytest's explicit zero-result signal.
-	if pytestNoTestsRanPattern.MatchString(trimmed) {
-		f.noTestsRan = true
-	}
-
 	// Record the collection count so an intentional collect-only run (which
 	// collects tests but runs none) isn't mistaken for one that matched nothing.
 	if m := pytestCollectedPattern.FindStringSubmatch(trimmed); m != nil {
@@ -251,24 +227,84 @@ func (f *PytestFormatter) ProcessLine(line string) string {
 	return line
 }
 
+// isPytestCounts reports whether line is the one that ends a run with its counts.
+func isPytestCounts(line string) bool {
+	return pytestCountsPattern.MatchString(line) && pytestKnownCountPattern.MatchString(line)
+}
+
+// inCaptured reports whether a failed test's own output is being read. It can
+// look like anything, pytest's report included.
+func (f *PytestFormatter) inCaptured() bool {
+	return f.currentFailure != nil && f.currentFailure.inCaptured
+}
+
+// startRun begins another pytest run in the same log.
+func (f *PytestFormatter) startRun() {
+	f.run.done = f.run.counts != ""
+	f.finishCurrentFailure()
+	f.finished = append(f.finished, f.run)
+	f.run = &pytestRun{}
+	f.section = pytestOther
+}
+
+// endRun takes the line with a run's counts. In a failed test's output it's
+// only pytest's own if nothing else of the run follows: without a short
+// summary (-rN), that output is the last thing before the counts.
+func (f *PytestFormatter) endRun(counts string) {
+	if f.run.done {
+		f.startRun()
+	}
+	f.run.counts = counts
+	if f.inCaptured() {
+		return
+	}
+	f.run.done = true
+	f.noTestsRan = f.noTestsRan || pytestNoTestsRanPattern.MatchString(counts)
+	f.finishCurrentFailure()
+	f.section = pytestOther
+}
+
 // startSection moves to the section with this title. It returns false for a
-// title it doesn't know: the test's own output can look like one, so that ends
-// the block being read but not the section.
+// title it doesn't know, which can be a plugin's or something a test printed.
 func (f *PytestFormatter) startSection(title string) bool {
-	switch title {
-	case "FAILURES", "ERRORS":
-		f.finishCurrentFailure()
-		f.section = pytestFailures
-	case "short test summary info":
-		f.finishCurrentFailure()
-		f.section = pytestShortSummary
-	default:
-		if f.section == pytestFailures {
-			f.finishCurrentFailure()
+	next := pytestOther
+	switch {
+	case title == "test session starts":
+		if f.inCaptured() && f.run.counts == "" {
+			f.nested = true
 		} else {
+			if !f.run.empty() {
+				f.startRun()
+			}
+			f.run.started = true
+		}
+		return true
+	case title == "FAILURES" || title == "ERRORS":
+		next = pytestFailures
+	case title == "short test summary info":
+		next = pytestShortSummary
+	case pytestAfterFailuresPattern.MatchString(title):
+	default:
+		if f.section != pytestFailures {
 			f.section = pytestOther
+		} else if !f.inCaptured() {
+			f.finishCurrentFailure()
 		}
 		return false
+	}
+
+	if f.run.done && f.run.started {
+		// Another run would have its own start line. This one goes on, so a
+		// test printed the counts.
+		f.run.done, f.run.counts = false, ""
+	} else if f.run.done {
+		f.startRun()
+	}
+	f.finishCurrentFailure()
+	f.section = next
+	if next == pytestShortSummary {
+		// The last one is pytest's own, whatever the tests printed before it.
+		f.run.summarized, f.run.entries = true, nil
 	}
 	return true
 }
@@ -277,181 +313,77 @@ func (f *PytestFormatter) startSection(title string) bool {
 func (f *PytestFormatter) processFailureLine(line, trimmed string) string {
 	if match := pytestFailureHeaderPattern.FindStringSubmatch(trimmed); match != nil {
 		f.finishCurrentFailure()
-		f.currentFailure = &pytestFailureBuilder{pytestReport: pytestReport{header: match[1]}}
-		if match := pytestErrorHeaderPattern.FindStringSubmatch(match[1]); match != nil {
-			f.currentFailure.header, f.currentFailure.isError = match[1], true
-		}
+		f.currentFailure = newPytestFailureBuilder(match[1])
 		return f.failedStyle.Render(line)
 	}
 
 	current := f.currentFailure
-	if current == nil || current.inCaptured {
+	if current == nil {
+		// --tb=line has no headers, only a line per failure.
+		if match := pytestTracebackLocationPattern.FindStringSubmatch(line); match != nil {
+			f.run.lines = append(f.run.lines, pytestReport{frames: pytestFrames(nil, match), message: match[3:4]})
+			return f.failedStyle.Render(line)
+		}
+		return line
+	}
+	if current.inCaptured {
 		return line
 	}
 	if pytestCapturedPattern.MatchString(trimmed) {
 		current.inCaptured = true
 		return line
 	}
-
-	if match := pytestTracebackLocationPattern.FindStringSubmatch(line); match != nil {
-		if lineNum, err := strconv.Atoi(match[2]); err == nil {
-			current.frames = append(current.frames, pytestFrame{file: match[1], line: lineNum})
-		}
-		return f.failedStyle.Render(line)
-	}
-
 	if match := pytestErrorLinePattern.FindStringSubmatch(line); match != nil {
 		current.message = append(current.message, match[1])
 		return f.errorStyle.Render(line)
 	}
+	if match := pytestTracebackLocationPattern.FindStringSubmatch(line); match != nil {
+		current.frames = pytestFrames(current.frames, match)
+		return f.failedStyle.Render(line)
+	}
 
+	if pytestNativeTracebackPattern.MatchString(line) {
+		// Of chained exceptions, the last is the one that failed the test.
+		current.native, current.message = true, nil
+	} else if current.native {
+		if match := pytestNativeFramePattern.FindStringSubmatch(line); match != nil {
+			current.frames = pytestFrames(current.frames, match)
+		} else if line != "" && (indentOf(line) == 0 || len(current.message) > 0) {
+			current.message = append(current.message, line)
+		}
+	}
 	return line
 }
 
 // finishCurrentFailure saves the current failure being built.
 func (f *PytestFormatter) finishCurrentFailure() {
+	if f.currentFailure == nil {
+		return
+	}
+	f.run.reports = append(f.run.reports, f.currentFailure.pytestReport)
+	f.currentFailure = nil
+	if !f.run.done {
+		f.run.counts = "" // the test printed them: more of the run follows
+	}
+}
+
+// runs returns every pytest run in the log so far.
+func (f *PytestFormatter) runs() []*pytestRun {
+	run := *f.run
 	if f.currentFailure != nil {
-		f.reports = append(f.reports, f.currentFailure.pytestReport)
-		f.currentFailure = nil
+		run.reports = append(run.reports[:len(run.reports):len(run.reports)], f.currentFailure.pytestReport)
 	}
+	return append(f.finished[:len(f.finished):len(f.finished)], &run)
 }
 
-// parsePytestSummaryEntry reads what follows FAILED or ERROR in the short
-// test summary: "file::test - message".
-func parsePytestSummaryEntry(isError bool, text string) pytestSummaryEntry {
-	id, message := text, ""
-	for from := 0; ; {
-		at := strings.Index(text[from:], " - ")
-		if at < 0 {
-			break
-		}
-		at += from
-		// A parameter can have a " - " of its own: "test_x[a - b] - message".
-		if !strings.Contains(text[:at], "[") || strings.HasSuffix(text[:at], "]") {
-			id, message = text[:at], text[at+len(" - "):]
-			break
-		}
-		from = at + 1
-	}
-	file, test, _ := strings.Cut(id, "::")
-	return pytestSummaryEntry{isError: isError, file: file, test: test, message: message}
-}
-
-// describes reports whether the entry is about the report's test. Headers
-// don't say which file a test is in, so two files can have the same one.
-func (e *pytestSummaryEntry) describes(r *pytestReport) bool {
-	if e.isError != r.isError {
-		return false
-	}
-	if e.test == "" {
-		return r.header == e.file
-	}
-	return pytestTestID(r.header) == e.test
-}
-
-// pytestTestID turns a block header's "TestClass.test_x[1.5]" into the form
-// pytest takes on the command line, "TestClass::test_x[1.5]".
-func pytestTestID(header string) string {
-	name, params := header, ""
-	if at := strings.IndexByte(header, '['); at >= 0 {
-		name, params = header[:at], header[at:]
-	}
-	if strings.ContainsAny(name, "/ ") {
-		return header // a file that didn't load, or not a plain test name
-	}
-	return strings.ReplaceAll(name, ".", "::") + params
-}
-
-// failure describes the report's test. entry is its line in the short
-// summary, nil when there's none.
-func (r *pytestReport) failure(entry *pytestSummaryEntry) PytestFailure {
-	failure := PytestFailure{TestName: pytestTestID(r.header), Message: dedentMessage(r.message)}
-	if len(r.frames) > 0 {
-		failure.File, failure.Line = r.frames[0].file, r.frames[0].line
-	}
-	if entry == nil {
-		return failure
-	}
-	// The deepest entry in the test's own file is the line that failed. An
-	// error in a fixture may have none there, and keeps the first.
-	for _, frame := range r.frames {
-		if frame.file == entry.file {
-			failure.File, failure.Line = frame.file, frame.line
-		}
-	}
-	if failure.File == "" {
-		failure.File = entry.file
-	}
-	if failure.Message == "" {
-		failure.Message = entry.message
-	}
-	return failure
-}
-
-// dedentMessage joins the lines of an error message, without the indentation
-// they share with the first.
-func dedentMessage(lines []string) string {
-	if len(lines) == 0 {
-		return ""
-	}
-	indent := lines[0][:indentOf(lines[0])]
-	kept := make([]string, len(lines))
-	for i, line := range lines {
-		if rest, ok := strings.CutPrefix(line, indent); ok {
-			line = rest
-		}
-		kept[i] = line
-	}
-	return joinMessage(kept)
-}
-
-// failures lists every failed test and error. The blocks have the details and
-// the short summary has the file, and with --tb=no it's all there is.
+// failures lists every failed test and error.
 func (f *PytestFormatter) failures() []PytestFailure {
-	f.finishCurrentFailure()
-
-	entries := make([]*pytestSummaryEntry, len(f.reports)) // each report's own
-	var rest []PytestFailure
-	for i := range f.summaryEntries {
-		entry := &f.summaryEntries[i]
-		at := f.reportFor(entry, entries)
-		if at >= 0 {
-			entries[at] = entry
-			continue
-		}
-		name := entry.test
-		if name == "" {
-			name = entry.file
-		}
-		rest = append(rest, PytestFailure{TestName: name, File: entry.file, Message: entry.message})
+	var failures []PytestFailure
+	for _, run := range f.runs() {
+		found, _ := run.failures()
+		failures = append(failures, found...)
 	}
-
-	failures := make([]PytestFailure, 0, len(f.reports)+len(rest))
-	for i := range f.reports {
-		failures = append(failures, f.reports[i].failure(entries[i]))
-	}
-	return append(failures, rest...)
-}
-
-// reportFor returns the index of the report that entry is about, or -1. Of
-// several tests with the same name it takes one whose traceback is in entry's
-// file, else the first. taken has the reports that already have an entry.
-func (f *PytestFormatter) reportFor(entry *pytestSummaryEntry, taken []*pytestSummaryEntry) int {
-	found := -1
-	for i := range f.reports {
-		if taken[i] != nil || !entry.describes(&f.reports[i]) {
-			continue
-		}
-		for _, frame := range f.reports[i].frames {
-			if frame.file == entry.file {
-				return i
-			}
-		}
-		if found < 0 {
-			found = i
-		}
-	}
-	return found
+	return failures
 }
 
 // Summary generates a final summary after command completion.
@@ -460,7 +392,8 @@ func (f *PytestFormatter) Summary(exitCode int) string {
 
 	// Count results
 	var passed, failed, skipped, errors int
-	for _, r := range f.results {
+	results := f.GetResults()
+	for _, r := range results {
 		switch r.Status {
 		case "PASSED":
 			passed++
@@ -474,7 +407,7 @@ func (f *PytestFormatter) Summary(exitCode int) string {
 	}
 
 	// If we have no results but command failed, return generic message
-	if len(f.results) == 0 && exitCode != 0 {
+	if len(results) == 0 && exitCode != 0 {
 		return f.failedStyle.Render("pytest failed with exit code " + strconv.Itoa(exitCode))
 	}
 
@@ -514,7 +447,7 @@ func (f *PytestFormatter) Summary(exitCode int) string {
 func (f *PytestFormatter) GetSummary() *PytestSummary {
 	summary := &PytestSummary{Failures: f.failures()}
 
-	for _, r := range f.results {
+	for _, r := range f.GetResults() {
 		switch r.Status {
 		case "PASSED":
 			summary.Passed++
@@ -532,19 +465,20 @@ func (f *PytestFormatter) GetSummary() *PytestSummary {
 
 // GetResults returns all parsed test results.
 func (f *PytestFormatter) GetResults() []PytestResult {
-	results := make([]PytestResult, len(f.results))
-	copy(results, f.results)
+	results := []PytestResult{}
+	for _, run := range f.runs() {
+		results = append(results, run.results...)
+	}
 	return results
 }
 
 // Reset clears all accumulated state.
 func (f *PytestFormatter) Reset() {
-	f.results = f.results[:0]
+	f.finished = nil
+	f.run = &pytestRun{}
 	f.section = pytestOther
 	f.currentFailure = nil
-	f.reports = nil
-	f.summaryEntries = nil
-	f.summaryLine = ""
+	f.nested = false
 	f.noTestsRan = false
 	f.collected = 0
 	f.sawCollected = false
@@ -556,7 +490,7 @@ func (f *PytestFormatter) Reset() {
 // or it reported collecting zero items. A "collected N>0 items" line means
 // tests were found, so an intentional --collect-only run reports false.
 func (f *PytestFormatter) RanNothing() bool {
-	if len(f.results) > 0 {
+	if len(f.GetResults()) > 0 {
 		return false
 	}
 	if passed, failed, skipped, errs := f.GetTestCounts(); passed+failed+skipped+errs > 0 {
@@ -585,23 +519,11 @@ func (f *PytestFormatter) GetTestFailures() []output.TestFailure {
 }
 
 // GetTestCounts implements output.TestSummaryProvider.
-// The final summary line has pytest's own counts. The per-test lines of a
-// verbose run are the fallback, for a run that was cut off before it.
+// The counts of several runs are added up.
 func (f *PytestFormatter) GetTestCounts() (passed, failed, skipped, errors int) {
-	if f.summaryLine != "" {
-		return parseSummaryCounts(f.summaryLine)
-	}
-	for _, r := range f.results {
-		switch r.Status {
-		case "PASSED":
-			passed++
-		case "FAILED":
-			failed++
-		case "SKIPPED":
-			skipped++
-		case "ERROR":
-			errors++
-		}
+	for _, run := range f.runs() {
+		p, fa, s, e := run.counted()
+		passed, failed, skipped, errors = passed+p, failed+fa, skipped+s, errors+e
 	}
 	return
 }

@@ -1,0 +1,55 @@
+======================================= test session starts ========================================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /repo
+plugins: cov-7.1.0, rerunfailures-16.7, xdist-3.9.0
+collected 4 items
+
+two/test_fail.py FFF                                                                         [ 75%]
+two/test_pass.py .                                                                           [100%]
+
+============================================= FAILURES =============================================
+______________________________________________ test_a ______________________________________________
+
+    def test_a():
+        print("noise")
+>       assert 1 == 2
+E       assert 1 == 2
+
+two/test_fail.py:5: AssertionError
+--------------------------------------- Captured stdout call ---------------------------------------
+noise
+_______________________________________ TestC.test_b[a - b] ________________________________________
+
+self = <two.test_fail.TestC object at 0x1094733b0>, x = 'a - b'
+
+    @pytest.mark.parametrize("x", ["a - b"])
+    def test_b(self, x):
+>       check(x)
+
+two/test_fail.py:9: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = 'a - b'
+
+>   def check(x): assert x == "q", "helper says no"
+                         ^^^^^^^^
+E   AssertionError: helper says no
+
+two/helper.py:1: AssertionError
+______________________________________________ test_c ______________________________________________
+
+>   def test_c(): raise ValueError("call failed")
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ValueError: call failed
+
+two/test_fail.py:10: ValueError
+============================================== PASSES ==============================================
+_____________________________________________ test_ok ______________________________________________
+--------------------------------------- Captured stdout call ---------------------------------------
+fine
+===================================== short test summary info ======================================
+PASSED two/test_pass.py::test_ok
+FAILED two/test_fail.py::test_a - assert 1 == 2
+FAILED two/test_fail.py::TestC::test_b[a - b] - AssertionError: helper says no
+FAILED two/test_fail.py::test_c - ValueError: call failed
+=================================== 3 failed, 1 passed in 0.02s ====================================

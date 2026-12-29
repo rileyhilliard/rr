@@ -131,7 +131,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		}
 	}
 
-	reportTasks(&parallelCfg, logWriter, len(tasks))
+	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
 
 	// Run cleanup on old logs before execution
 	if parallelCfg.SaveLogs {
@@ -160,6 +160,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		}
 		return singleRunInstead(opts)
 	}
+	reportUnstarted()
 
 	// Every subtask passed but the files aren't all here, so this is neither a
 	// success nor a failed subtask. A single run ends the same way.
@@ -293,7 +294,9 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 // reportTasks makes a run report each subtask while the others still run:
 // its log fills as it writes, and in structured mode an event says when it
 // ended. Agents follow long runs with these. logWriter is nil without logs.
-func reportTasks(cfg *parallel.Config, logWriter *logs.LogWriter, total int) {
+// Subtasks that never started are held back for reportUnstarted, since a
+// sharded run that reached no host runs the suite another way.
+func reportTasks(cfg *parallel.Config, logWriter *logs.LogWriter, total int, projectRoot string) (reportUnstarted func()) {
 	var firstStart sync.Once
 	cfg.OpenLog = func(task parallel.TaskInfo) io.WriteCloser {
 		firstStart.Do(func() { subtasksStartedEvent(logWriter, total) })
@@ -306,7 +309,8 @@ func reportTasks(cfg *parallel.Config, logWriter *logs.LogWriter, total int) {
 		}
 		return f
 	}
-	cfg.OnTaskDone = func(result parallel.TaskResult) {
+
+	report := func(result parallel.TaskResult) {
 		logPath := ""
 		if logWriter != nil {
 			// While it ran, stdout and stderr landed in the log as they came.
@@ -315,7 +319,26 @@ func reportTasks(cfg *parallel.Config, logWriter *logs.LogWriter, total int) {
 				logPath = logs.TaskLogPath(logWriter.Dir(), result.TaskName, result.TaskIndex)
 			}
 		}
-		subtaskDoneEvent(result, logPath)
+		subtaskDoneEvent(result, logPath, projectRoot)
+	}
+	var mu sync.Mutex
+	var unstarted []parallel.TaskResult
+	cfg.OnTaskDone = func(result parallel.TaskResult) {
+		if result.Ran {
+			report(result)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		unstarted = append(unstarted, result)
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for i := range unstarted {
+			report(unstarted[i])
+		}
+		unstarted = nil
 	}
 }
 
@@ -334,7 +357,7 @@ func subtasksStartedEvent(logWriter *logs.LogWriter, total int) {
 
 // subtaskDoneEvent emits the exec/complete or exec/failed event of a subtask.
 // The run's result has the details, so this names the log only on a failure.
-func subtaskDoneEvent(result parallel.TaskResult, logPath string) {
+func subtaskDoneEvent(result parallel.TaskResult, logPath, projectRoot string) {
 	if PrettyMode() {
 		return
 	}
@@ -347,7 +370,11 @@ func subtaskDoneEvent(result parallel.TaskResult, logPath string) {
 		ExitCode: &result.ExitCode,
 		Details:  map[string]interface{}{"task": result.TaskName},
 	}
-	if !result.Success() {
+	hidden := result.Success() && formatters.ParseRunOutcome(result.Command, projectRoot, result.Output).HidesFailure(result.ExitCode)
+	if hidden {
+		event.Details["piped_exit_code"] = true
+	}
+	if !result.Success() || hidden {
 		event.Status = "failed"
 		if result.Error != nil {
 			event.Error = ErrorToJSON(result.Error).Message

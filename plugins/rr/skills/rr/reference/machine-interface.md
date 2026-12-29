@@ -55,7 +55,7 @@ A parallel, sharded or `--repeat` run emits one `exec` `started` event when its 
 {"type":"phase","phase":"exec","status":"complete","host":"mini","duration_s":75.1,"exit_code":0,"details":{"task":"test"},"ts":"..."}
 ```
 
-A `failed` event also has `error` when rr stopped the subtask or it never started. The parsed test failures come with the result. Each subtask's log, `<subtask>_<index>.log` in `log_dir`, fills while the subtask runs, with stdout and stderr mixed. Once it ends, the log has all of stdout, then all of stderr.
+A `failed` event also has `error` when rr stopped the subtask or it never started, and `details.piped_exit_code` when tests failed behind a pipe and `exit_code` is 0. Subtasks that never started are reported at the end of the run. The parsed test failures come with the result. Each subtask's log, `<subtask>_<index>.log` in `log_dir`, fills while the subtask runs, with stdout and stderr mixed. Once it ends, the log has all of stdout, then all of stderr.
 
 ### Where the command runs
 
@@ -126,7 +126,7 @@ The `details` object on the result event can include:
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |
 | `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection |
 | `no_tests` | `true` when the runner reported collecting zero tests |
-| `piped_exit_code` | `true` when the command has a pipe and either no tests ran, or tests failed and `exit_code` is 0. The exit code comes from a later stage |
+| `piped_exit_code` | `true` when the command pipes the runner's output and either no tests ran, or tests failed and `exit_code` is 0. The exit code comes from a later stage. Not set when the command has `pipefail` or handles the failure itself (`\|\| true`), or for a task with `depends:` |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |
 | `local_reason` | `local_flag` or `local_mode` on a `--local` or local-mode run |
 | `fallback` | `{reason}` when rr ran locally because no host was reachable (`hosts_unreachable`), or `{reason, waited_s, holders}` when every host was locked (`all_hosts_locked`; no `waited_s` when it didn't wait) |

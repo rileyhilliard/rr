@@ -143,3 +143,42 @@ func TestRenderParallelResult_PipeHidesFailedTests(t *testing.T) {
 	require.Len(t, failures, 1)
 	assert.Equal(t, "piped", failures[0].(map[string]interface{})["task"])
 }
+
+// Someone following the events learns about hidden failures there too, not
+// only from the result.
+func TestRunParallelTask_EventForHiddenFailure(t *testing.T) {
+	withStructuredOutput(t)
+	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+	writeTasks(t, projectDir, lockCfg, `  piped:
+    run: 'sh -c "echo FAILED tests/a.py::test_x; echo 1 failed in 0.10s; exit 1; pytest" | tail -2'
+  all:
+    parallel: [piped]`)
+	t.Chdir(projectDir)
+
+	_, stderr := runCaptured(t, func() { _, _ = RunParallelTask(ParallelTaskOptions{TaskName: "all"}) })
+	failed := eventsWith(parseEvents(t, stderr), "exec", "failed")
+	require.Len(t, failed, 1, stderr)
+	assert.Equal(t, 0, *failed[0].ExitCode)
+	assert.Equal(t, true, failed[0].Details["piped_exit_code"])
+	assert.NotEmpty(t, failed[0].Details["log_file"])
+}
+
+// Shards that reach no host fall back to one local run of the suite. That
+// isn't a failure of each shard, so nothing says so.
+func TestRunTask_ShardedFallbackReportsNoFailedShards(t *testing.T) {
+	withStructuredOutput(t)
+	projectDir, _ := writeRoutingConfigs(t, false, "hosts: [box]\nlocal_fallback: true")
+	config, err := os.ReadFile(filepath.Join(projectDir, ".rr.yaml"))
+	require.NoError(t, err)
+	config = append(config, "  suite:\n    run: echo shard {shard} of {shards}\n    shards: 3\n"...)
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".rr.yaml"), config, 0o644))
+	t.Chdir(projectDir)
+
+	var code int
+	_, stderr := runCaptured(t, func() { code, err = RunParallelTask(ParallelTaskOptions{TaskName: "suite", Shards: 3}) })
+	require.NoError(t, err, stderr)
+	assert.Equal(t, 0, code)
+	events := parseEvents(t, stderr)
+	assert.Empty(t, eventsWith(events, "exec", "failed"), stderr)
+	assert.Equal(t, "success", resultEvent(t, events).Status)
+}

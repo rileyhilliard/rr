@@ -767,7 +767,7 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
-	reportTasks(&parallelCfg, logWriter, len(tasks))
+	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
@@ -786,6 +786,7 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 	if err != nil {
 		return errorExitCode(err), err
 	}
+	reportUnstarted()
 
 	warnMissingSubdir(result, subdir)
 
