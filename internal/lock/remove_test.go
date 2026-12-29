@@ -258,3 +258,31 @@ func TestRelease_WaitsForAnotherRemoval(t *testing.T) {
 	require.NoError(t, held.Release())
 	assert.Empty(t, lockEntries(t, cfg))
 }
+
+// A run that lost its lock must not keep the next holder's fresh: if that one
+// dies, its lock would never go stale.
+func TestHeartbeat_LeavesAnotherRunsLockAlone(t *testing.T) {
+	defer SetHeartbeatIntervalForTesting(10 * time.Millisecond)()
+	cfg, conn := freeLocalLock(t, time.Second)
+	held, err := TryAcquire(conn, cfg, "sleeper")
+	require.NoError(t, err)
+	info := filepath.Join(LockDir(cfg), "info.json")
+	own, err := os.ReadFile(info)
+	require.NoError(t, err)
+	age := func() time.Duration {
+		st, err := os.Stat(info)
+		require.NoError(t, err)
+		return time.Since(st.ModTime())
+	}
+
+	stealStale(t, connIn(otherDir), cfg, "thief")
+	makeStale(t, cfg)
+	held.StartHeartbeat()
+	defer held.StopHeartbeat()
+	require.Never(t, func() bool { return age() < time.Minute }, 300*time.Millisecond, 10*time.Millisecond, "refreshed the thief's lock")
+
+	// It's still going, for a lock that is its own.
+	require.NoError(t, os.WriteFile(info, own, 0o644))
+	makeStale(t, cfg)
+	require.Eventually(t, func() bool { return age() < time.Minute }, 5*time.Second, 10*time.Millisecond)
+}

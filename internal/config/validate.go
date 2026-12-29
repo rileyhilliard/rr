@@ -550,14 +550,20 @@ func unclosedExpansion(v string) string {
 	return ""
 }
 
+// InvalidationPath is where dir, one of an invalidation's dirs, is in the
+// project. A leading slash means the project root. Sync has to delete this path
+// and not dir itself: "a/../b" is somewhere else when a is a symlink.
+func InvalidationPath(dir string) string {
+	return path.Clean(strings.TrimLeft(dir, "/"))
+}
+
 // validateInvalidations rejects a dir that isn't inside the project. A sync
 // runs rm -rf on these on the host, so "" would delete the whole project and
 // "../other" the directory next to it.
 func validateInvalidations(invalidations []LockfileInvalidation) error {
 	for _, inv := range invalidations {
 		for _, dir := range inv.Dirs {
-			// A leading slash means the project root, as sync joins them.
-			clean := path.Clean(strings.TrimLeft(dir, "/"))
+			clean := InvalidationPath(dir)
 			if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 				return fmt.Errorf("the invalidation for '%s' lists '%s', which isn't a directory inside the project", inv.Lockfile, dir)
 			}

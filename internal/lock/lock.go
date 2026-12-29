@@ -593,7 +593,6 @@ func (l *Lock) StartHeartbeat() {
 	stopCh := l.heartbeatStop
 	doneCh := l.heartbeatDone
 	interval := heartbeatInterval
-	infoFile := filepath.Join(l.Dir, "info.json")
 
 	go func() {
 		defer close(doneCh)
@@ -606,12 +605,7 @@ func (l *Lock) StartHeartbeat() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				// -c: never create the file. It's only missing when the lock
-				// isn't ours any more, and an empty one would keep the next
-				// holder from claiming its new lock dir.
-				touchCmd := fmt.Sprintf("touch -c %q", infoFile)
-				_, _, _, err := l.conn.Client.Exec(touchCmd)
-				if err != nil {
+				if err := l.touchInfo(); err != nil {
 					consecutiveFailures++
 					debugf("heartbeat touch failed (%d consecutive): %v", consecutiveFailures, err)
 					if consecutiveFailures >= 3 {
@@ -624,6 +618,21 @@ func (l *Lock) StartHeartbeat() {
 			}
 		}
 	}()
+}
+
+// touchInfo is one heartbeat. It leaves another run's lock alone, or that would
+// stay fresh after its holder died. That's not a reason to stop: a read that
+// failed once looks the same.
+func (l *Lock) touchInfo() error {
+	l.infoMu.Lock()
+	defer l.infoMu.Unlock()
+	if _, held, err := l.stillOurs(); err != nil || !held {
+		return err
+	}
+	// -c: never create the file. If it went missing just now, an empty one would
+	// keep the next holder from claiming its new lock dir.
+	_, _, _, err := l.conn.Client.Exec(fmt.Sprintf("touch -c %q", filepath.Join(l.Dir, "info.json")))
+	return err
 }
 
 // StopHeartbeat stops the heartbeat goroutine. Idempotent and safe for

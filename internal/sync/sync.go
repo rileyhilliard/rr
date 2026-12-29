@@ -788,7 +788,7 @@ func invalidateStaleDirectories(conn *host.Connection, localDir string, invalida
 
 		// For each directory this lockfile controls, check the remote mtime
 		for _, dir := range inv.Dirs {
-			remotePath := remoteDir + "/" + strings.TrimSuffix(dir, "/")
+			remotePath := remoteDir + "/" + config.InvalidationPath(dir)
 
 			remoteMtime, exists, err := remoteDirMtime(conn, remotePath, dir, inv.Lockfile)
 			if err != nil {

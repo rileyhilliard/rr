@@ -39,11 +39,11 @@ var watchCommand = fmt.Sprintf("sh -c '%s' rr-watcher '%s'", oneLine(watchScript
 // watchScript takes watchedTargets as $1.
 const watchScript = `
 exec >/dev/null 2>&1;
-` + stopFunction + `
+` + stopFunction + endGuardFunction + `
 running=;
 while read -r line; do
 	case $line in
-	guard*) kill -KILL ${line#guard};;
+	guard*) end_guard ${line#guard};;
 	*) running=$line; since=$(date +%s);;
 	esac;
 done;
@@ -129,9 +129,19 @@ sshd=$(parent);
 // guardChecks is how often a guard looks, once a second, before it ends.
 const guardChecks = 60
 
-// guardMark is what a guard's script starts with, for leave to know it by. A ps
-// that cuts long arguments short still shows it.
+// guardMark is what a guard's script starts with, for end_guard to know it by. A
+// ps that cuts long arguments short still shows it.
 const guardMark = "pick="
+
+// endGuardFunction defines end_guard, which ends the guard with the pid $1. The
+// guard can have ended by itself and the pid be another process's by now, so
+// that has to be running the guard's script.
+const endGuardFunction = `
+end_guard() {
+	ps -A -o pid= -o args= | while read -r pid args; do
+		case "$pid $args" in "$1 "*` + guardMark + `*) kill -KILL $1;; esac;
+	done;
+};`
 
 func oneLine(script string) string {
 	return strings.Join(strings.Fields(script), " ")
@@ -363,17 +373,14 @@ func (w *watchedCommand) started(shell, guard int) {
 
 // leave ends the watching of a command that was canceled and is still cleaning
 // up, so that it can finish after rr has exited. The watcher may never have been
-// up to end the command's guard, so this does. By now the pid can be another
-// process's, so it's only killed while it runs the guard's script.
+// up to end the command's guard, so this does.
 func (w *watchedCommand) leave() {
 	w.end()
 	w.mu.Lock()
 	guard := w.guard
 	w.mu.Unlock()
 	if guard > 1 {
-		w.client.execWithin(interruptGrace, fmt.Sprintf(
-			`sh -c 'ps -A -o pid= -o args= | while read -r pid args; do case "$pid $args" in "%[1]d "*%[2]s*) kill -KILL %[1]d;; esac; done' 2>/dev/null`,
-			guard, guardMark))
+		w.client.execWithin(interruptGrace, fmt.Sprintf(`sh -c '%s end_guard %d' 2>/dev/null`, oneLine(endGuardFunction), guard))
 	}
 }
 

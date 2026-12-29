@@ -305,6 +305,26 @@ func TestGuard_EndsBeforeItsCommand(t *testing.T) {
 	}
 }
 
+// The watcher can take longer to start than a guard lasts, and the guard's pid can
+// be another process's by then.
+func TestWatchCommand_EndsOnlyGuards(t *testing.T) {
+	for _, shell := range hostShells(t) {
+		t.Run(filepath.Base(shell[0]), func(t *testing.T) {
+			bin := t.TempDir()
+			writeExecutable(t, filepath.Join(bin, "sh"), fmt.Sprintf("#!/bin/sh\nexec %s \"$@\"\n", strings.Join(shell, " ")))
+			_, guard := startSession(t, "sh -c '"+guardMark+"$1; echo $$; sleep 60; :'; :")
+			other, _ := startSession(t, "echo $$; sleep 60; :")
+
+			watcher := exec.Command("/bin/sh", "-c", watchCommand)
+			watcher.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+			watcher.Stdin = strings.NewReader(fmt.Sprintf("guard%d\nguard%d\n", other, guard))
+			require.NoError(t, watcher.Run())
+			assertRunning(t, "the guard", guard, false)
+			assertRunning(t, "the other process", other, true)
+		})
+	}
+}
+
 // A guard ends along with its command, and then its pid is up for grabs.
 func TestWatcher_ForgetsGuardOfFinishedCommand(t *testing.T) {
 	w := &watcher{}
