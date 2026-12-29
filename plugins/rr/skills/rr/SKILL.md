@@ -234,7 +234,7 @@ Useful `details` keys on the result event:
 
 Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` (subtasks run per host), `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, and `tests` with the parsed failures or an `output_tail`). Those counts are subtasks; `summary` has the tests, added up. Use `--stream` to see live output prefixed with `[host:task]`.
 
-You don't have to wait for the end of a long parallel run. Its `exec` `failed` events name each failed subtask's `log_file` right away, and the logs in the `exec` `started` event's `details.log_dir` (`<subtask>_<index>.log`) fill while the subtasks run.
+You don't have to wait for the end of a long parallel run. Its `exec` `failed` events name each failed subtask's `log_file` right away, and the logs in the `exec` `started` event's `details.log_dir` (`<subtask>_<index>.log`, with `-` for characters like `:` and `/`) fill while the subtasks run. With `--no-logs` neither field is there.
 
 ```bash
 rr test 2>/dev/null          # stdout only: drops phase events, the result event, AND the command's own stderr
@@ -246,7 +246,7 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 
 ## Pitfalls
 
-- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. When the runner's output shows failed tests anyway, the result has `status: failed`, `piped_exit_code` and the `failures`, but rr still exits 0. Tasks with `depends:` don't get this check.
+- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. When the runner's output shows failed tests anyway, the result has `status: failed`, `piped_exit_code` and the `failures` the output still names (`| tail -1` leaves only the count), but rr still exits 0. Tasks with `depends:` don't get this check.
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-run`, or paths.
 - **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails. With `local_fallback: always` it runs locally instead: right away, or after that wait when one of the holders was started from this machine (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.

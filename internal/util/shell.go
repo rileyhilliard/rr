@@ -3,6 +3,7 @@ package util
 
 import (
 	"path"
+	"regexp"
 	"strings"
 )
 
@@ -172,6 +173,10 @@ func IsCompoundCommand(cmd string) bool {
 	return false
 }
 
+// pipefailPattern matches turning pipefail on: "set -euo pipefail",
+// "bash -o pipefail -c", or zsh's "setopt pipefail".
+var pipefailPattern = regexp.MustCompile(`(?:^|\s)(?:-\w*o|setopt)\s+pipe_?fail\b`)
+
 // outputReaders are commands that only print or filter text. Test output they
 // feed into a pipe is from an earlier run, so no runner's exit code is lost.
 var outputReaders = map[string]bool{
@@ -185,7 +190,7 @@ var outputReaders = map[string]bool{
 // on purpose (`|| true`), and when all it pipes is text. A runner can be
 // behind any other name ("make test"), so those count.
 func PipeHidesExitCode(cmd string) bool {
-	if strings.Contains(cmd, "pipefail") {
+	if pipefailPattern.MatchString(cmd) {
 		return false
 	}
 	stages := splitShellList(cmd)
@@ -196,8 +201,9 @@ func PipeHidesExitCode(cmd string) bool {
 		dropped := false
 		for j := i; stages[j].next != ";"; j++ {
 			// Any other command after || waits for a failure that never comes.
-			if then := strings.TrimSpace(stages[j+1].text); stages[j].next == "||" && (then == "true" || then == ":") {
-				dropped = true
+			if then := strings.Fields(stages[j+1].text); stages[j].next == "||" && len(then) > 0 {
+				name := strings.TrimRight(then[0], ")")
+				dropped = dropped || name == "true" || name == ":"
 			}
 		}
 		if !dropped {
@@ -223,7 +229,10 @@ func (s shellStage) onlyReads() bool {
 		if name, _, ok := strings.Cut(word, "="); ok && !strings.ContainsAny(name, "/'\"") {
 			continue // an env var for the command
 		}
-		return outputReaders[path.Base(word)]
+		if word == "env" {
+			continue
+		}
+		return outputReaders[path.Base(strings.Trim(word, `"'`))]
 	}
 	return false
 }

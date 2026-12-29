@@ -430,7 +430,7 @@ rr run "pytest tests/ | tail -20"    # exit code comes from tail, not pytest
 
   Note `bash`, not `sh`: `dash` (Debian/Ubuntu's `/bin/sh`) doesn't support `pipefail`.
 
-  Tasks don't use `shell`. Start the task's command with `set -o pipefail;` instead, which works when the host's login shell is bash or zsh.
+  Tasks don't use `shell`. Start the task's command with `set -o pipefail;` instead, which works when the host's login shell is bash or zsh. With `--local`, a parallel or `--repeat` run uses `sh`, so where that's `dash` write `bash -o pipefail -c '...'` as the task's command.
 
 The same trap applies one level up, where no host config can reach it. Piping `rr` itself discards `rr`'s exit code:
 

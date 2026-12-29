@@ -46,6 +46,7 @@ type PytestFormatter struct {
 	finished       []*pytestRun
 	run            *pytestRun // the one being read
 	section        pytestSection
+	title          string // the section's
 	currentFailure *pytestFailureBuilder
 	nested         bool // reading a whole pytest run that a test printed
 
@@ -152,9 +153,8 @@ var (
 	// Matches a section's title: "====== FAILURES ======"
 	pytestSectionPattern = regexp.MustCompile(`^=+ (.+?) =+$`)
 
-	// Matches the titles that can follow the failures. Their blocks look like
-	// failures: "=== PASSES ===" (-rP) has one per passed test.
-	pytestAfterFailuresPattern = regexp.MustCompile(`^(?:PASSES|XPASSES|XFAILURES|tests coverage|warnings summary.*|slowest .*durations|rerun test summary info)$`)
+	// Matches the titles that can follow the failures.
+	pytestAfterFailuresPattern = regexp.MustCompile(`^(?:tests coverage|warnings summary.*|slowest .*durations|rerun test summary info)$`)
 )
 
 // ProcessLine transforms a single line of pytest output.
@@ -184,7 +184,7 @@ func (f *PytestFormatter) ProcessLine(line string) string {
 			return f.failedStyle.Render(line)
 		}
 	}
-	if f.section == pytestFailures {
+	if f.section == pytestFailures || f.section == pytestPasses {
 		return f.processFailureLine(line, trimmed)
 	}
 
@@ -202,6 +202,9 @@ func (f *PytestFormatter) ProcessLine(line string) string {
 			testName = parts[len(parts)-1]
 		}
 
+		if f.run.done {
+			f.startRun()
+		}
 		f.run.results = append(f.run.results, PytestResult{
 			Name:   testName,
 			File:   file,
@@ -287,13 +290,19 @@ func (f *PytestFormatter) startSection(title string) bool {
 		}
 		return true
 	case title == "FAILURES" || title == "ERRORS":
+		if f.inCaptured() && f.run.counts == "" && (title == f.title || title == "ERRORS") {
+			f.nested = true // ERRORS come first, and each title is there once
+			return true
+		}
 		next = pytestFailures
+	case title == "PASSES" || title == "XPASSES" || title == "XFAILURES":
+		next = pytestPasses
 	case title == "short test summary info":
 		next = pytestShortSummary
 	case pytestAfterFailuresPattern.MatchString(title):
 	default:
 		// It can also be part of a message in the short summary.
-		if f.section == pytestFailures && !f.inCaptured() {
+		if f.section != pytestShortSummary && !f.inCaptured() {
 			f.finishCurrentFailure()
 		}
 		return false
@@ -306,7 +315,7 @@ func (f *PytestFormatter) startSection(title string) bool {
 		f.startRun()
 	}
 	f.finishCurrentFailure()
-	f.section = next
+	f.section, f.title = next, title
 	if next == pytestShortSummary {
 		// Entries from before the title are something the tests printed.
 		f.run.summarized, f.run.entries = true, nil
@@ -314,7 +323,8 @@ func (f *PytestFormatter) startSection(title string) bool {
 	return true
 }
 
-// processFailureLine handles lines within the FAILURES and ERRORS sections.
+// processFailureLine handles lines within the FAILURES and ERRORS sections,
+// and within PASSES, whose blocks are read only to know what the tests printed.
 func (f *PytestFormatter) processFailureLine(line, trimmed string) string {
 	if match := pytestFailureHeaderPattern.FindStringSubmatch(trimmed); match != nil {
 		f.finishCurrentFailure()
@@ -365,7 +375,9 @@ func (f *PytestFormatter) finishCurrentFailure() {
 	if f.currentFailure == nil {
 		return
 	}
-	f.run.reports = append(f.run.reports, f.currentFailure.pytestReport)
+	if f.section == pytestFailures {
+		f.run.reports = append(f.run.reports, f.currentFailure.pytestReport)
+	}
 	f.currentFailure = nil
 	if !f.run.done {
 		f.run.counts = "" // the test printed them: more of the run follows
@@ -376,7 +388,7 @@ func (f *PytestFormatter) finishCurrentFailure() {
 // FAILED out" shows one twice, which counts once.
 func (f *PytestFormatter) runs() []*pytestRun {
 	run := *f.run
-	if f.currentFailure != nil {
+	if f.currentFailure != nil && f.section == pytestFailures {
 		run.reports = append(run.reports[:len(run.reports):len(run.reports)], f.currentFailure.pytestReport)
 	}
 	var runs []*pytestRun

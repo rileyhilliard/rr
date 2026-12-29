@@ -61,17 +61,17 @@ func TestRunParallelTask_ReportsSubtasksAsTheyEnd(t *testing.T) {
 
 	const timedOut = "Task 'hang' was stopped after its 300ms timeout"
 	assert.Equal(t, timedOut, hang.Error)
+	failures := map[string]map[string]interface{}{}
 	for _, f := range result.Details["failures"].([]interface{}) {
 		failure := f.(map[string]interface{})
-		if failure["task"] != "hang" {
-			continue
-		}
-		reason := failure["error"].(map[string]interface{})
-		assert.Equal(t, "COMMAND_FAILED", reason["code"])
-		assert.Equal(t, timedOut, reason["message"])
-		assert.NotEmpty(t, reason["suggestion"])
-		assert.Equal(t, 124.0, failure["exit_code"])
+		failures[failure["task"].(string)] = failure
 	}
+	require.Contains(t, failures, "hang")
+	reason := failures["hang"]["error"].(map[string]interface{})
+	assert.Equal(t, "COMMAND_FAILED", reason["code"])
+	assert.Equal(t, timedOut, reason["message"])
+	assert.NotEmpty(t, reason["suggestion"])
+	assert.Equal(t, 124.0, failures["hang"]["exit_code"])
 }
 
 // A subtask's log fills while it runs. The subtask itself waits for its first

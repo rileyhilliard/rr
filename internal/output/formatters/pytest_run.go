@@ -12,6 +12,7 @@ type pytestSection int
 const (
 	pytestOther        pytestSection = iota
 	pytestFailures                   // "=== FAILURES ===" or "=== ERRORS ===": one block per test
+	pytestPasses                     // "=== PASSES ===" (-rP): the same, for tests that didn't fail
 	pytestShortSummary               // "=== short test summary info ===": one line per test
 )
 
@@ -205,7 +206,7 @@ func (r *pytestRun) empty() bool {
 
 // repeats reports whether r is the end of the earlier run printed again.
 func (r *pytestRun) repeats(earlier *pytestRun) bool {
-	if r.started || len(r.results) > 0 || len(r.entries) == 0 {
+	if r.started || len(r.reports) > 0 || len(r.entries)+len(r.results) == 0 {
 		return false
 	}
 	if r.counts != "" && strings.Trim(r.counts, "= ") != strings.Trim(earlier.counts, "= ") {
@@ -215,6 +216,11 @@ func (r *pytestRun) repeats(earlier *pytestRun) bool {
 		if !slices.ContainsFunc(earlier.entries, func(e pytestSummaryEntry) bool {
 			return e.file == r.entries[i].file && e.test == r.entries[i].test
 		}) {
+			return false
+		}
+	}
+	for _, result := range r.results {
+		if !slices.Contains(earlier.results, result) {
 			return false
 		}
 	}

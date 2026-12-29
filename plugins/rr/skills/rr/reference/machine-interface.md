@@ -55,7 +55,7 @@ A parallel, sharded or `--repeat` run emits one `exec` `started` event when its 
 {"type":"phase","phase":"exec","status":"complete","host":"mini","duration_s":75.1,"exit_code":0,"details":{"task":"test"},"ts":"..."}
 ```
 
-A `failed` event also has `error` when rr stopped the subtask or it never started, and `details.piped_exit_code` when tests failed behind a pipe and `exit_code` is 0. Subtasks that never started are reported at the end of the run. The parsed test failures come with the result. Each subtask's log, `<subtask>_<index>.log` in `log_dir`, fills while the subtask runs, with stdout and stderr mixed. Once it ends, the log has all of stdout, then all of stderr.
+A `failed` event also has `error` when rr stopped the subtask or it never started, and `details.piped_exit_code` when tests failed behind a pipe and `exit_code` is 0. Subtasks that never started are reported at the end of the run, except the ones `fail_fast` skipped: those are only in the result's `skipped`. With `--no-logs` there's no `log_dir` or `log_file`. The parsed test failures come with the result. Each subtask's log, `<subtask>_<index>.log` in `log_dir` (with `-` for characters like `:` and `/`), fills while the subtask runs, with stdout and stderr mixed. Once it ends, the log has all of stdout, then all of stderr.
 
 ### Where the command runs
 
