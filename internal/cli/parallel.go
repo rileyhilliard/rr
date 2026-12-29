@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"slices"
@@ -130,6 +131,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		}
 	}
 
+	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
+
 	// Run cleanup on old logs before execution
 	if parallelCfg.SaveLogs {
 		// Cleanup is best-effort, don't fail if it doesn't work
@@ -157,6 +160,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		}
 		return singleRunInstead(opts)
 	}
+	reportUnstarted()
 
 	// Every subtask passed but the files aren't all here, so this is neither a
 	// success nor a failed subtask. A single run ends the same way.
@@ -287,6 +291,101 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 	cfg.OnYield = lockYieldedEvent
 }
 
+// reportTasks makes a run report each subtask while the others still run:
+// its log fills as it writes, and in structured mode an event says when it
+// ended. Agents follow long runs with these. logWriter is nil without logs.
+// Subtasks that never started are held back for reportUnstarted, since a
+// sharded run that reached no host runs the suite another way.
+func reportTasks(cfg *parallel.Config, logWriter *logs.LogWriter, total int, projectRoot string) (reportUnstarted func()) {
+	var firstStart sync.Once
+	cfg.OpenLog = func(task parallel.TaskInfo) io.WriteCloser {
+		firstStart.Do(func() { subtasksStartedEvent(logWriter, total) })
+		if logWriter == nil {
+			return nil
+		}
+		f, err := logWriter.OpenTask(task.Name, task.Index)
+		if err != nil {
+			return nil // writeTaskLogs warns when the log can't be saved
+		}
+		return f
+	}
+
+	report := func(result parallel.TaskResult) {
+		logPath := ""
+		if logWriter != nil {
+			// While it ran, stdout and stderr landed in the log as they came.
+			// Now it gets the version with each in one piece, which reads better.
+			if logWriter.WriteTask(result.TaskName, result.TaskIndex, result.Output) == nil {
+				logPath = logs.TaskLogPath(logWriter.Dir(), result.TaskName, result.TaskIndex)
+			}
+		}
+		subtaskDoneEvent(result, logPath, projectRoot)
+	}
+	var mu sync.Mutex
+	var unstarted []parallel.TaskResult
+	cfg.OnTaskDone = func(result parallel.TaskResult) {
+		if result.Ran {
+			report(result)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		unstarted = append(unstarted, result)
+	}
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for i := range unstarted {
+			report(unstarted[i])
+		}
+		unstarted = nil
+	}
+}
+
+// subtasksStartedEvent emits the exec/started event of a parallel run, once
+// its first subtask starts.
+func subtasksStartedEvent(logWriter *logs.LogWriter, total int) {
+	if PrettyMode() {
+		return
+	}
+	details := map[string]interface{}{"total": total}
+	if logWriter != nil {
+		details["log_dir"] = logWriter.Dir()
+	}
+	WritePhaseEvent(PhaseEvent{Type: "phase", Phase: "exec", Status: "started", Details: details})
+}
+
+// subtaskDoneEvent emits the exec/complete or exec/failed event of a subtask.
+// The run's result has the details, so this names the log only on a failure.
+func subtaskDoneEvent(result parallel.TaskResult, logPath, projectRoot string) {
+	if PrettyMode() {
+		return
+	}
+	event := PhaseEvent{
+		Type:     "phase",
+		Phase:    "exec",
+		Status:   "complete",
+		Host:     result.Host,
+		Duration: result.Duration.Seconds(),
+		ExitCode: &result.ExitCode,
+		Details:  map[string]interface{}{"task": result.TaskName},
+	}
+	hidden := result.Success() && formatters.ParseRunOutcome(result.Command, projectRoot, result.Output).HidesFailure(result.ExitCode)
+	if hidden {
+		event.Details["piped_exit_code"] = true
+	}
+	if !result.Success() || hidden {
+		event.Status = "failed"
+		if result.Error != nil {
+			event.Error = ErrorToJSON(result.Error).Message
+		}
+		if logPath != "" {
+			event.Details["log_file"] = logPath
+		}
+	}
+	WritePhaseEvent(event)
+}
+
 // interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
 // the run (ctx cancelled) before any subtask started, usually while every host
 // was locked: the run then fails the way a single run's interrupted lock wait
@@ -321,6 +420,7 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 
 	outcomes := parseTaskOutcomes(result, projectRoot)
 	noTests := tasksWithoutTests(result, outcomes)
+	hidden := tasksHidingFailure(result, outcomes)
 	exitCode := 0
 	if !result.Success() {
 		exitCode = 1
@@ -332,6 +432,12 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 			warnNoTests(map[string]interface{}{
 				"no_tests":       true,
 				"no_tests_tasks": noTests,
+			})
+		}
+		if len(hidden) > 0 {
+			warnHiddenFailure(map[string]interface{}{
+				"piped_exit_code":       true,
+				"piped_exit_code_tasks": hidden,
 			})
 		}
 	} else {
@@ -353,7 +459,7 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 		if localReason != "" {
 			details["local_reason"] = localReason
 		}
-		if result.Failed > 0 {
+		if result.Failed > 0 || len(hidden) > 0 {
 			details["failures"] = extractTaskFailures(result, outcomes, logDir)
 		}
 		// no_tests stays a bool here as it is for single runs - one key, one
@@ -363,9 +469,13 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 			details["no_tests"] = true
 			details["no_tests_tasks"] = noTests
 		}
+		if len(hidden) > 0 {
+			details["piped_exit_code"] = true
+			details["piped_exit_code_tasks"] = hidden
+		}
 		WritePhaseEvent(PhaseEvent{
 			Type:     "result",
-			Status:   map[bool]string{true: "success", false: "failed"}[result.Success()],
+			Status:   map[bool]string{true: "success", false: "failed"}[result.Success() && len(hidden) == 0],
 			ExitCode: &exitCode,
 			Details:  details,
 		})
@@ -415,13 +525,26 @@ func tasksWithoutTests(result *parallel.Result, outcomes []formatters.Outcome) [
 	return names
 }
 
+// tasksHidingFailure names the subtasks that count as passed because of their
+// exit code, but had failed tests behind a pipe.
+func tasksHidingFailure(result *parallel.Result, outcomes []formatters.Outcome) []string {
+	var names []string
+	for i := range result.TaskResults {
+		tr := &result.TaskResults[i]
+		if tr.Success() && outcomes[i].HidesFailure(tr.ExitCode) {
+			names = append(names, tr.TaskName)
+		}
+	}
+	return names
+}
+
 // extractTaskFailures builds structured failure info for machine-mode output.
 // When logDir is non-empty, each failure carries the path of its saved log.
 func extractTaskFailures(result *parallel.Result, outcomes []formatters.Outcome, logDir string) []map[string]interface{} {
 	var failures []map[string]interface{}
 	for i := range result.TaskResults {
 		tr := &result.TaskResults[i]
-		if tr.Success() {
+		if tr.Success() && !outcomes[i].HidesFailure(tr.ExitCode) {
 			continue
 		}
 		entry := map[string]interface{}{

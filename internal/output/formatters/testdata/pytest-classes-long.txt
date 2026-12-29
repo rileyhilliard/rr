@@ -1,0 +1,61 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.0.1, pluggy-1.6.0
+rootdir: /home/me/project
+plugins: cov-7.0.0, asyncio-1.3.0, respx-0.22.0, xdist-3.8.0, anyio-4.12.0, Faker-38.2.0, test-groups-1.2.1, hypothesis-6.148.7
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 4 items
+
+t/test_cls.py FFFF                                                       [100%]
+
+=================================== FAILURES ===================================
+_____________________________ TestOrder.test_total _____________________________
+
+self = <test_cls.TestOrder object at 0x79b2e0e68ec0>
+
+    def test_total(self):
+>       assert 6 == 7, "order total is wrong"
+E       AssertionError: order total is wrong
+E       assert 6 == 7
+
+t/test_cls.py:4: AssertionError
+________________________ TestGroup.TestInner.test_deep _________________________
+
+self = <test_cls.TestGroup.TestInner object at 0x79b2e0e69250>
+
+>   def test_deep(self): raise ValueError("deep")
+                         ^^^^^^^^^^^^^^^^^^^^^^^^
+E   ValueError: deep
+
+t/test_cls.py:7: ValueError
+_______________________________ test_names[a b] ________________________________
+
+name = 'a b'
+
+    @pytest.mark.parametrize("name", ["a b", "ü"])
+>   def test_names(name): assert name == "zz"
+                          ^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert 'a b' == 'zz'
+E     
+E     - zz
+E     + a b
+
+t/test_cls.py:9: AssertionError
+_______________________________ test_names[\xfc] _______________________________
+
+name = 'ü'
+
+    @pytest.mark.parametrize("name", ["a b", "ü"])
+>   def test_names(name): assert name == "zz"
+                          ^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert 'ü' == 'zz'
+E     
+E     - zz
+E     + ü
+
+t/test_cls.py:9: AssertionError
+=========================== short test summary info ============================
+FAILED t/test_cls.py::TestOrder::test_total - AssertionError: order total is ...
+FAILED t/test_cls.py::TestGroup::TestInner::test_deep - ValueError: deep
+FAILED t/test_cls.py::test_names[a b] - AssertionError: assert 'a b' == 'zz'
+FAILED t/test_cls.py::test_names[\xfc] - AssertionError: assert 'ü' == 'zz'
+============================== 4 failed in 0.11s ===============================

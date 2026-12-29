@@ -1,0 +1,16 @@
+
+==================================== ERRORS ====================================
+_______________ ERROR collecting scripts/tests/test_zz_seeded.py _______________
+ImportError while importing test module '/home/me/project/scripts/tests/test_zz_seeded.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+scripts/tests/test_zz_seeded.py:1: in <module>
+    import nope_mod
+E   ModuleNotFoundError: No module named 'nope_mod'
+=========================== short test summary info ============================
+ERROR scripts/tests/test_zz_seeded.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.13s

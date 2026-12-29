@@ -187,7 +187,7 @@ func TestIsCompoundCommand(t *testing.T) {
 	}
 }
 
-func TestHasPipe(t *testing.T) {
+func TestPipeHidesExitCode(t *testing.T) {
 	tests := []struct {
 		name     string
 		cmd      string
@@ -195,22 +195,51 @@ func TestHasPipe(t *testing.T) {
 	}{
 		{"plain command", "pytest tests/", false},
 		{"simple pipe", "pytest | tail -3", true},
+		{"no spaces", "pytest|tail -3", true},
+		{"stderr too", "pytest 2>&1 | tee log", true},
+		{"stderr too, short form", "pytest |& tee log", true},
 		{"multiple pipes", "pytest | grep FAIL | wc -l", true},
+		{"runner behind another name", "make test | tail", true},
+		{"runner fed by a pipe", "git ls-files | xargs pytest | tail", true},
+		{"env var in front", "CI=1 pytest | tail", true},
+		{"after another command", "cd sub && pytest | tail; echo done", true},
+		{"in a subshell", "(pytest; cat log) | tail", true},
+		{"second line of a script", "pip list\npytest | tail\n", true},
+		{"runner is the last stage", "git ls-files | xargs pytest", false},
 		{"logical or is not a pipe", "pytest || echo failed", false},
-		{"logical or then pipe", "pytest || echo failed | tee log", true},
+		{"or something else", "pytest | tail -20 || exit 1", true},
+		{"find that runs the tests", "find . -name 'test_*.py' -exec pytest {} + | tail", true},
+		{"failure tolerated", "pytest | tail || true", false},
+		{"failure tolerated after more commands", "pytest | tail && cat x || true", false},
+		{"only an earlier failure tolerated", "make lint || true; pytest | tail", true},
+		{"pipefail", "set -o pipefail; pytest | tail", false},
+		{"pipefail with other options", "set -euo pipefail\npytest | tail", false},
+		{"pipefail in a subshell", "(set -o pipefail; pytest | tail)", false},
+		{"pipefail around the pipe", "bash -o pipefail -c 'pytest | tail'", false},
+		{"pipefail of an inner shell", "bash -o pipefail -c 'pytest' | tail", true},
+		{"pipefail in a comment", "pytest | tail # set -o pipefail", true},
+		{"pipefail too late", "pytest | tail; set -o pipefail", true},
+		{"pipefail as an argument", "pytest -k pipefail | tail", true},
+		{"pipefail turned off", "set +o pipefail; pytest | tail", true},
+		{"failure tolerated, with a comment", "pytest | tail || true # flaky", false},
+		{"failure tolerated in a subshell", "(pytest | tail || true)", false},
+		{"text from an earlier run through env", "env LC_ALL=C cat pytest-report.txt | tail", false},
+		{"text from an earlier run", "cat pytest-report.txt | tail -5", false},
+		{"text piped after the runner", "pytest || true; /bin/cat out.txt | tail", false},
 		{"pipe in single quotes", "grep '|' file.txt", false},
 		{"pipe in double quotes", `awk -F"|" '{print $1}' f`, false},
-		{"escaped pipe", `echo a \| b`, false},
+		{"pipe in a substitution", "pytest $(ls (a) | grep x) > out", false},
+		{"pipe in a comment", "pytest # | tail", false},
+		{"escaped pipe", `pytest a \| b`, false},
 		{"and-chain without pipe", "cd sub && pytest", false},
-		{"redirect is not a pipe", "pytest > out.txt", false},
-		{"pipe after quoted section", "grep 'a|b' f | wc -l", true},
+		{"redirects are not pipes", "pytest &> out.txt; pytest >| out.txt", false},
 		{"empty", "", false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := HasPipe(tt.cmd); got != tt.expected {
-				t.Errorf("HasPipe(%q) = %v, want %v", tt.cmd, got, tt.expected)
+			if got := PipeHidesExitCode(tt.cmd); got != tt.expected {
+				t.Errorf("PipeHidesExitCode(%q) = %v, want %v", tt.cmd, got, tt.expected)
 			}
 		})
 	}

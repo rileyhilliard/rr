@@ -1,0 +1,41 @@
+FFF                                                                                          [100%]
+============================================= FAILURES =============================================
+______________________________________________ test_a ______________________________________________
+
+    def test_a():
+        print("noise")
+>       assert 1 == 2
+E       assert 1 == 2
+
+two/test_fail.py:5: AssertionError
+--------------------------------------- Captured stdout call ---------------------------------------
+noise
+_______________________________________ TestC.test_b[a - b] ________________________________________
+
+self = <two.test_fail.TestC object at 0x1069ae180>, x = 'a - b'
+
+    @pytest.mark.parametrize("x", ["a - b"])
+    def test_b(self, x):
+>       check(x)
+
+two/test_fail.py:9: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = 'a - b'
+
+>   def check(x): assert x == "q", "helper says no"
+                         ^^^^^^^^
+E   AssertionError: helper says no
+
+two/helper.py:1: AssertionError
+______________________________________________ test_c ______________________________________________
+
+>   def test_c(): raise ValueError("call failed")
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ValueError: call failed
+
+two/test_fail.py:10: ValueError
+===================================== short test summary info ======================================
+FAILED two/test_fail.py::test_a - assert 1 == 2
+FAILED two/test_fail.py::TestC::test_b[a - b] - AssertionError: helper says no
+FAILED two/test_fail.py::test_c - ValueError: call failed

@@ -1,0 +1,43 @@
+F..EFFF.                                                                 [100%]
+==================================== ERRORS ====================================
+_____________________ ERROR at setup of test_uses_fixture ______________________
+scripts/tests/test_zz_seeded.py:8: in broken
+    raise RuntimeError("fixture could not connect to db at localhost:5432")
+E   RuntimeError: fixture could not connect to db at localhost:5432
+=================================== FAILURES ===================================
+________________________________ test_param[3] _________________________________
+scripts/tests/test_zz_seeded.py:18: in test_param
+    def test_param(n): assert n < 3
+                       ^^^^^^^^^^^^
+E   assert 3 < 3
+_________________________________ test_raises __________________________________
+scripts/tests/test_zz_seeded.py:14: in test_raises
+    raise KeyError("customer_id")
+E   KeyError: 'customer_id'
+----------------------------- Captured stdout call -----------------------------
+payload={'id': 42}
+------------------------------ Captured log call -------------------------------
+WARNING  svc:test_zz_seeded.py:13 retrying order 42
+__________________________________ test_dict ___________________________________
+scripts/tests/test_zz_seeded.py:11: in test_dict
+    def test_dict(): assert {"a": 1, "b": [1, 2, 3], "c": "x"} == {"a": 1, "b": [1, 2, 4], "c": "x"}
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert {'a': 1, 'b':... 3], 'c': 'x'} == {'a': 1, 'b':... 4], 'c': 'x'}
+E     
+E     Omitting 2 identical items, use -vv to show
+E     Differing items:
+E     {'b': [1, 2, 3]} != {'b': [1, 2, 4]}
+E     Use -v to get more diff
+_________________________________ test_compare _________________________________
+scripts/tests/test_zz_seeded.py:10: in test_compare
+    def test_compare(): assert total([{"price": 2, "qty": 3}]) == 7
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert 6 == 7
+E    +  where 6 = total([{'price': 2, 'qty': 3}])
+=========================== short test summary info ============================
+FAILED scripts/tests/test_zz_seeded.py::test_param[3] - assert 3 < 3
+FAILED scripts/tests/test_zz_seeded.py::test_raises - KeyError: 'customer_id'
+FAILED scripts/tests/test_zz_seeded.py::test_dict - AssertionError: assert {'...
+FAILED scripts/tests/test_zz_seeded.py::test_compare - AssertionError: assert...
+ERROR scripts/tests/test_zz_seeded.py::test_uses_fixture - RuntimeError: fixt...
+4 failed, 3 passed, 1 error in 0.42s

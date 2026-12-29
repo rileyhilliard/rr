@@ -35,7 +35,7 @@ Use an `{args}` placeholder to put args somewhere other than the end:
 ```yaml
 tasks:
   test:
-    run: pytest {args:-tests/} -n 4 | tail -20
+    run: set -o pipefail; pytest {args:-tests/} -n 4 | tail -20
 ```
 
 - `{args}` - replaced by the args (empty if none)

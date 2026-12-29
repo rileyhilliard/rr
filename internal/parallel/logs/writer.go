@@ -112,6 +112,19 @@ func (w *LogWriter) WriteTask(taskName string, taskIndex int, output []byte) err
 	return nil
 }
 
+// OpenTask opens the log WriteTask writes to, emptied, for the output of a
+// task that's still running.
+func (w *LogWriter) OpenTask(taskName string, taskIndex int) (*os.File, error) {
+	logPath := TaskLogPath(w.taskDir, taskName, taskIndex)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, errors.WrapWithCode(err, errors.ErrExec,
+			"Can't open task log "+logPath,
+			"Check your permissions.")
+	}
+	return f, nil
+}
+
 // taskLogFilename returns the log filename for a task with its index.
 func taskLogFilename(taskName string, taskIndex int) string {
 	return fmt.Sprintf("%s_%d.log", sanitizeFilename(taskName), taskIndex)

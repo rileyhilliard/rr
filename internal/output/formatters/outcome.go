@@ -23,10 +23,16 @@ type Outcome struct {
 	Failures []output.TestFailure
 	// NoTests is set when the runner explicitly reported running no tests.
 	NoTests bool
-	// PipedExitCode is set on a zero-test run whose command pipes its
-	// output: the shell reports the last stage's exit status, so a runner
-	// that failed upstream can still exit 0.
+	// PipedExitCode is set on a run with no tests or with failed ones whose
+	// command pipes its output (see util.PipeHidesExitCode), so a runner that
+	// failed upstream can still exit 0.
 	PipedExitCode bool
+}
+
+// HidesFailure reports whether tests failed although the command exited with
+// exitCode 0, because the runner's own exit code was lost in a pipe.
+func (o Outcome) HidesFailure(exitCode int) bool {
+	return exitCode == 0 && o.PipedExitCode && o.Summary != nil && o.Summary.Failed+o.Summary.Errors > 0
 }
 
 // TotalSummary adds up the test counts of several runs. ok is false when none
@@ -138,7 +144,7 @@ func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 	if summary, ok := summarize(formatter, command); ok {
 		o.Summary = &summary
 		o.NoTests = summary.NoTests
-		o.PipedExitCode = summary.NoTests && util.HasPipe(command)
+		o.PipedExitCode = (summary.NoTests || summary.Failed+summary.Errors > 0) && util.PipeHidesExitCode(command)
 	}
 	if provider, ok := formatter.(output.TestSummaryProvider); ok {
 		o.Failures = provider.GetTestFailures()

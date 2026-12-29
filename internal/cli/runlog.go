@@ -82,8 +82,9 @@ func attachRunOutcome(wf *WorkflowContext, command, logPath string, exitCode int
 // exit code stays whatever the runner returned). piped_exit_code notes when
 // a pipe is why the exit code can't be trusted - rr won't rewrite the
 // command's semantics (a deliberate `cmd | grep -q` tolerates upstream
-// failure), but the caveat belongs in the report. Failures are listed only
-// for failed runs, with messages truncated to maxFailureMessageLen.
+// failure), but the caveat belongs in the report. Failures are listed for
+// failed runs and for ones that only look successful because of a pipe, with
+// messages truncated to maxFailureMessageLen.
 func outcomeDetails(o formatters.Outcome, exitCode int) map[string]interface{} {
 	details := map[string]interface{}{}
 	if o.Summary != nil {
@@ -92,11 +93,12 @@ func outcomeDetails(o formatters.Outcome, exitCode int) map[string]interface{} {
 	if o.NoTests {
 		details["no_tests"] = true
 	}
-	if o.PipedExitCode {
+	hidden := o.HidesFailure(exitCode)
+	if hidden || (o.PipedExitCode && o.NoTests) {
 		details["piped_exit_code"] = true
 	}
 
-	if exitCode != 0 && len(o.Failures) > 0 {
+	if (exitCode != 0 || hidden) && len(o.Failures) > 0 {
 		details["failures"] = failureEntries(o.Failures)
 	}
 	return details
@@ -144,10 +146,10 @@ func failureEntries(failures []output.TestFailure) []map[string]string {
 }
 
 // renderOutcomeFailures prints the pretty-mode failure block (counts plus
-// each failed test with its location and message) for a failed run.
+// each failed test with its location and message) for a run with failed tests.
 // Returns whether anything was printed.
 func renderOutcomeFailures(o formatters.Outcome, exitCode int) bool {
-	if exitCode == 0 || len(o.Failures) == 0 {
+	if (exitCode == 0 && !o.HidesFailure(exitCode)) || len(o.Failures) == 0 {
 		return false
 	}
 

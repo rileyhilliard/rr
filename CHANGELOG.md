@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.3] - 2026-12-28
+
+### Added
+
+- A parallel, sharded or `--repeat` run reports each subtask when it ends, with an `exec` `complete` or `failed` event. A failed one names its log. The run used to say nothing until the last subtask was done.
+- The log of a parallel subtask fills while it runs. It used to be written at the end of the run.
+
+### Changed
+
+- pytest failures are named the way pytest takes them on the command line, with the class and parameters: `TestCart::test_add[1]`.
+- When a command pipes its output and exits 0 although tests failed, as `pytest | tail` does, the result has `status: failed`, the failed tests and `piped_exit_code: true`, and `--pretty` prints a warning. That goes for each subtask of a parallel run too. rr's exit code is still the command's. The task examples in the docs had this problem and start with `set -o pipefail;` now.
+
+### Fixed
+
+- pytest failures were missing from the result when the test was in a class, had parameters, or failed in a fixture or on import. The one listed before a missing one could get its message and line. Every failed test and error is listed now, with the line that failed in the test's file.
+- A pytest run of a minute or more had no test counts in the result.
+- With `-v` or subtests, some pytest counts were wrong or missing. Several pytest runs in one command are added up now.
+- `piped_exit_code` was set for any pipe in a command with no tests, also when the runner's output didn't go through it.
+- A parallel subtask stopped by its `timeout` was reported as `UNKNOWN`, "context deadline exceeded". It's `COMMAND_FAILED` with the task and its timeout now, as in a single run.
+
 ## [0.31.2] - 2026-12-28
 
 Update rr on every machine that shares your hosts. The lock fixes below only hold between runs that have them.

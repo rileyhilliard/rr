@@ -45,6 +45,18 @@ A holder whose lock info can't be read has only `host`, with no `same_machine`: 
 
 The `exec` event's `details.command` is the command that actually ran, after `{args}` substitution, appended task args, and path rewriting.
 
+### Subtasks of a parallel run
+
+A parallel, sharded or `--repeat` run emits one `exec` `started` event when its first subtask starts, then one event as each subtask ends:
+
+```json
+{"type":"phase","phase":"exec","status":"started","details":{"log_dir":"/home/me/.rr/logs/check-20260115-103000","total":3},"ts":"..."}
+{"type":"phase","phase":"exec","status":"failed","host":"dev","duration_s":2.3,"exit_code":1,"details":{"log_file":"/home/me/.rr/logs/check-20260115-103000/lint_0.log","task":"lint"},"ts":"..."}
+{"type":"phase","phase":"exec","status":"complete","host":"mini","duration_s":75.1,"exit_code":0,"details":{"task":"test"},"ts":"..."}
+```
+
+A `failed` event also has `error` when rr stopped the subtask or it never started, and `details.piped_exit_code` when tests failed behind a pipe and `exit_code` is 0. Subtasks that never started are reported at the end of the run, except the ones `fail_fast` skipped: those are only in the result's `skipped`. With `--no-logs` there's no `log_dir` or `log_file`. The parsed test failures come with the result. Each subtask's log, `<subtask>_<index>.log` in `log_dir` (with `-` for characters like `:` and `/`), fills while the subtask runs, with stdout and stderr mixed. Once it ends, the log has all of stdout, then all of stderr.
+
 ### Where the command runs
 
 The connect event says where the command runs and why:
@@ -94,10 +106,10 @@ They cover unknown keys (usually typos), the removed `output:` section, the remo
 |-------|------|-------------|
 | `type` | string | `"phase"` or `"result"` |
 | `phase` | string | `"config"`, `"connect"`, `"sync"`, `"lock"`, `"exec"`, `"pull"` |
-| `status` | string | Phase: `"started"`, `"complete"`, `"failed"`, `"skipped"`, `"warn"`, `"waiting"` (lock and connect), `"yielded"` (lock), `"info"` (exec: `details` has the `remote_cwd` or `path_rewrites` in use), plus `"pruned"`/`"invalidated"` for sync. Result: `"success"`, `"failed"` |
+| `status` | string | Phase: `"started"`, `"complete"`, `"failed"`, `"skipped"`, `"warn"`, `"waiting"` (lock and connect), `"yielded"` (lock), `"info"` (exec: `details` has the `remote_cwd` or `path_rewrites` in use), plus `"pruned"`/`"invalidated"` for sync. Result: `"success"`, `"failed"`. It's `"failed"` when `exit_code` isn't 0, or when a pipe hid failed tests (`piped_exit_code`) |
 | `host` | string | Host name (on complete/failed, lock `waiting` and `yielded`, and connect `warn`; on sync notices during parallel runs, the host that synced) |
-| `duration_s` | float | Duration in seconds (on complete, and on a single run's result) |
-| `exit_code` | int | Process exit code (on result) |
+| `duration_s` | float | Duration in seconds (on complete, on a subtask's failed, and on a single run's result) |
+| `exit_code` | int | Process exit code (on result, and when a subtask ends) |
 | `error` | string | Error message (on failed) |
 | `details` | object | Additional context (varies by phase) |
 | `ts` | string | RFC3339 timestamp |
@@ -111,10 +123,10 @@ The `details` object on the result event can include:
 | `exec_duration_s` | Time spent running the command |
 | `log_file` | Raw output log for this run |
 | `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output |
-| `failures` | `[{name, file, message}]`, `file` as `path:line` (only on failure) |
+| `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |
 | `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection |
 | `no_tests` | `true` when the runner reported collecting zero tests |
-| `piped_exit_code` | `true` when zero tests ran and the command has a pipe, so the exit code may come from a later stage |
+| `piped_exit_code` | `true` when the command pipes the runner's output and either no tests ran, or tests failed and `exit_code` is 0. The exit code comes from a later stage. Not set when the command has `pipefail` or handles the failure itself (`\|\| true`), or for a task with `depends:` |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |
 | `local_reason` | `local_flag` or `local_mode` on a `--local` or local-mode run |
 | `fallback` | `{reason}` when rr ran locally because no host was reachable (`hosts_unreachable`), or `{reason, waited_s, holders}` when every host was locked (`all_hosts_locked`; no `waited_s` when it didn't wait) |
@@ -122,7 +134,7 @@ The `details` object on the result event can include:
 | `remote_cwd` | Subdirectory (relative to the project root) the command ran in |
 | `broken_pipe` | `true` when the stdout consumer closed early (e.g. `\| head`) |
 
-Parallel tasks emit a single result event with no `host` or `duration_s`. Its details hold `total`, `passed`, `failed`, `skipped` (subtasks that `fail_fast` kept from starting, included in `total` and omitted when zero), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and either `tests`, the parsed failures as `[{name, file, message}]`, or `output_tail`), and `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing.
+Parallel tasks emit a single result event with no `host` or `duration_s`. Its details hold `total`, `passed`, `failed`, `skipped` (subtasks that `fail_fast` kept from starting, included in `total` and omitted when zero), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, and either `tests`, the parsed failures as `[{name, file, message}]`, or `output_tail`), `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing, and `piped_exit_code: true` plus `piped_exit_code_tasks` when a pipe hid failed tests in some. Those subtasks still count as `passed`, but `failures` has them and the run's `status` is `failed`.
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between or the run let the host go and came back to it. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
@@ -177,7 +189,7 @@ Codes are set where the error is created, never guessed from the message. Transi
 
 ## Exit Code Contract
 
-When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. A task stopped by its `timeout` has `exit_code: 124`, and one whose `setup` failed has setup's exit code, both with `details.error`. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart.
+When the command runs, rr's exit code is the command's exit code (a parallel task exits 1 if any subtask failed). A command cut off by a dropped connection has `exit_code: -1` and `details.error`, and rr exits 255. A task stopped by its `timeout` has `exit_code: 124`, and one whose `setup` failed has setup's exit code, both with `details.error`. When rr fails before the command runs (config, SSH, lock, sync, requirements), it exits 1 and writes an error envelope to stderr instead of a result event. The exception is `INTERRUPTED`: stopped while waiting for a lock, rr exits 130, the same as Ctrl+C during the command. Check for a `"type":"result"` line to tell the two apart. When a pipe hid failed tests, `status` is `failed` but rr still exits with the command's 0.
 
 `rr doctor` and `rr provision` are the exceptions: their envelope says `success: true` when the command itself ran, and the exit code has the verdict. `rr provision` exits 1 when a host can't be checked or an install fails (see each `error`). `rr doctor` exits 1 when any check fails and 0 when there are only warnings. `data.summary.fail` counts failures; `data.summary.all_clear` is true only when nothing failed or warned.
 

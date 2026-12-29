@@ -1,0 +1,82 @@
+======================================= test session starts ========================================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /repo
+plugins: cov-7.1.0, rerunfailures-16.7, xdist-3.9.0
+collected 2 items
+
+two/test_nested.py FF                                                                        [100%]
+
+============================================= FAILURES =============================================
+___________________________________________ test_nested ____________________________________________
+
+    def test_nested():
+        print(subprocess.run([sys.executable,"-m","pytest","two/test_fail.py"],capture_output=True,text=True).stdout)
+>       assert 0
+E       assert 0
+
+two/test_nested.py:4: AssertionError
+--------------------------------------- Captured stdout call ---------------------------------------
+======================================= test session starts ========================================
+platform darwin -- Python 3.12.15, pytest-9.2.0, pluggy-1.7.0
+rootdir: /repo
+plugins: cov-7.1.0, rerunfailures-16.7, xdist-3.9.0
+collected 3 items
+
+two/test_fail.py FFF                                                                         [100%]
+
+============================================= FAILURES =============================================
+______________________________________________ test_a ______________________________________________
+
+    def test_a():
+        print("noise")
+>       assert 1 == 2
+E       assert 1 == 2
+
+two/test_fail.py:5: AssertionError
+--------------------------------------- Captured stdout call ---------------------------------------
+noise
+_______________________________________ TestC.test_b[a - b] ________________________________________
+
+self = <two.test_fail.TestC object at 0x106cafaa0>, x = 'a - b'
+
+    @pytest.mark.parametrize("x", ["a - b"])
+    def test_b(self, x):
+>       check(x)
+
+two/test_fail.py:9: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = 'a - b'
+
+>   def check(x): assert x == "q", "helper says no"
+                         ^^^^^^^^
+E   AssertionError: helper says no
+
+two/helper.py:1: AssertionError
+______________________________________________ test_c ______________________________________________
+
+>   def test_c(): raise ValueError("call failed")
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ValueError: call failed
+
+two/test_fail.py:10: ValueError
+===================================== short test summary info ======================================
+FAILED two/test_fail.py::test_a - assert 1 == 2
+FAILED two/test_fail.py::TestC::test_b[a - b] - AssertionError: helper says no
+FAILED two/test_fail.py::test_c - ValueError: call failed
+======================================== 3 failed in 0.02s =========================================
+
+___________________________________________ test_second ____________________________________________
+
+    def test_second():
+>       assert "x" == "y"
+E       AssertionError: assert 'x' == 'y'
+E         
+E         - y
+E         + x
+
+two/test_nested.py:6: AssertionError
+===================================== short test summary info ======================================
+FAILED two/test_nested.py::test_nested - assert 0
+FAILED two/test_nested.py::test_second - AssertionError: assert 'x' == 'y'
+======================================== 2 failed in 0.14s =========================================

@@ -97,6 +97,12 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 				statusText = fmt.Sprintf("failed: %s", tr.Error.Error())
 			}
 		}
+		hidden := tr.Success() && i < len(outcomes) && outcomes[i].HidesFailure(tr.ExitCode)
+		if hidden {
+			symbol = ui.SymbolFail
+			style = errorStyle
+			statusText = "tests failed, exit code 0"
+		}
 
 		// Task line: [symbol] task-name on host (duration)
 		fmt.Fprintf(w, "  %s %s on %s %s\n",
@@ -107,7 +113,7 @@ func RenderSummaryTo(w io.Writer, result *Result, outcomes []formatters.Outcome,
 		)
 
 		// Show error details for failed tasks
-		if !tr.Success() {
+		if !tr.Success() || hidden {
 			fmt.Fprintf(w, "    %s\n", mutedStyle.Render(statusText))
 			var failures []output.TestFailure
 			if i < len(outcomes) {

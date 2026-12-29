@@ -82,6 +82,28 @@ func (r *PrettyReporter) CommandComplete(exitCode int, host string, totalDuratio
 	renderFinalStatus(r.pd, exitCode, totalDuration, execDuration, host)
 	repeatFallbackWarning(extra)
 	warnNoTests(extra)
+	warnHiddenFailure(extra)
+}
+
+// hidesFailure reports whether the result details are of a run whose tests
+// failed although its command exited 0 (see formatters.Outcome.HidesFailure).
+func hidesFailure(details map[string]interface{}) bool {
+	piped, _ := details["piped_exit_code"].(bool)
+	noTests, _ := details["no_tests"].(bool)
+	return piped && !noTests
+}
+
+// warnHiddenFailure warns that tests failed although the command exited 0.
+func warnHiddenFailure(details map[string]interface{}) {
+	if !hidesFailure(details) {
+		return
+	}
+	msg := "Tests failed, but the exit code is 0"
+	if tasks, ok := details["piped_exit_code_tasks"].([]string); ok {
+		msg = "Tests failed in " + strings.Join(tasks, ", ") + ", but the exit code there is 0"
+	}
+	ui.PrintWarning(msg + ": the command pipes its output, so it's the last stage's. " +
+		"Put \"set -o pipefail;\" in front of the command, or drop the pipe.")
 }
 
 // warnNoTests prints a warning when the test runner executed nothing. Exit
@@ -194,7 +216,7 @@ func (r *StructuredReporter) CommandPrompt(command string) {
 
 func (r *StructuredReporter) CommandComplete(exitCode int, host string, totalDuration, execDuration time.Duration, extra map[string]interface{}) {
 	status := "success"
-	if exitCode != 0 {
+	if exitCode != 0 || hidesFailure(extra) {
 		status = "failed"
 	}
 	details := map[string]interface{}{

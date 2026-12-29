@@ -346,12 +346,14 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	}
 
 	result := w.newResult(task)
-	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false)
-	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true)
+	log, closeLog := w.orchestrator.config.openLog(task)
+	defer closeLog()
+	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, log)
+	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, log)
 	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
 	if stderrors.Is(err, context.DeadlineExceeded) {
-		exitCode = config.TimeoutExitCode
+		exitCode, err = config.TimeoutExitCode, w.orchestrator.config.timeoutError(task, err)
 	}
 	result.Ran = true
 	result.ExitCode = exitCode
