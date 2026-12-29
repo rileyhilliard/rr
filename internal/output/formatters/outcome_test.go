@@ -201,7 +201,7 @@ func TestParseRunOutcome_UnknownFormat(t *testing.T) {
 // runs: a command that executed zero tests previously reported success with
 // no signal at all in the envelope. The "must not flag" cases matter as much
 // as the positive ones - flagging an intentional zero-test run
-// (--collect-only) or a normal dev-loop invocation (go test -run NoMatch)
+// (--collect-only or go test -run ^$)
 // would be a false red.
 func TestParseRunOutcome_NoTests(t *testing.T) {
 	tests := []struct {
@@ -241,8 +241,8 @@ func TestParseRunOutcome_NoTests(t *testing.T) {
 			want:    false,
 		},
 		{
-			name:    "go test -run with no match is a normal dev loop",
-			command: "go test ./internal/lock/... -run TestNope",
+			name:    "go test -run with a plain ok line ran tests",
+			command: "go test ./internal/lock/... -run TestLock",
 			output:  "ok  \tgithub.com/example/lock\t0.002s",
 			want:    false,
 		},
@@ -784,4 +784,38 @@ func TestTotalSummary(t *testing.T) {
 
 	total, _ = TotalSummary([]Outcome{empty, empty})
 	assert.Equal(t, TestSummary{NoTests: true}, total)
+}
+
+func TestParseRunOutcome_GoRunFilter(t *testing.T) {
+	const (
+		a       = "ok  \tdemo/a\t0.158s [no tests to run]\n"
+		b       = "ok  \tdemo/b\t0.158s [no tests to run]\n"
+		c       = "?   \tdemo/c\t[no test files]\n"
+		failure = "--- FAIL: TestFail (0.00s)\nFAIL\nFAIL\tdemo/b\t0.070s\nFAIL\n"
+	)
+	tests := []struct {
+		name, command, log string
+		noTests, piped     bool
+	}{
+		{"one package", "go test ./a -run X", a, true, false},
+		{"several packages", "go test ./a ./b -run=X", a + b, true, false},
+		{"one match", "go test ./a ./b -run B", a + "ok  \tdemo/b\t0.068s\n", false, false},
+		{"no test files mixed in", "go test ./a ./c -test.run X", a + c, true, false},
+		{"verbose", "go test ./a -v -run X", "testing: warning: no tests to run\nPASS\n" + a, true, false},
+		{"quoted pattern", "go test ./a -run '^(X|Y)$' -count=1", a, true, false},
+		{"cached", "go test ./a -test.run=X", "ok  \tdemo/a\t(cached) [no tests to run]\n", true, false},
+		{"coverage", "go test ./a -cover -run X", "ok  \tdemo/a\t0.158s\tcoverage: 0.0% of statements [no tests to run]\n", true, false},
+		{"intentional", "go test ./a -run '^$'", a, false, false},
+		{"benchmark", "go test ./a -run '^$' -bench .", "PASS\nok  \tdemo/a\t0.066s\n", false, false},
+		{"unfiltered", "go test ./empty", "ok  \tdemo/empty\t0.068s [no tests to run]\n", false, false},
+		{"failure", "go test ./a ./b -run Fail", a + failure, false, false},
+		{"pipe", "go test ./... -run X | tee log", a + b + c, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ParseRunOutcome(tt.command, "", []byte(tt.log))
+			assert.Equal(t, tt.noTests, got.NoTests, "NoTests")
+			assert.Equal(t, tt.piped, got.PipedExitCode, "PipedExitCode")
+		})
+	}
 }
