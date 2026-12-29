@@ -33,12 +33,18 @@ type PhaseTiming struct {
 
 func (d PhaseDurations) Seconds() PhaseTiming {
 	return PhaseTiming{
-		Connect: d.Connect.Round(time.Millisecond).Seconds(),
-		Queue:   d.Queue.Round(time.Millisecond).Seconds(),
-		Sync:    d.Sync.Round(time.Millisecond).Seconds(),
-		Setup:   d.Setup.Round(time.Millisecond).Seconds(),
-		Exec:    d.Exec.Round(time.Millisecond).Seconds(),
+		Connect: seconds(d.Connect),
+		Queue:   seconds(d.Queue),
+		Sync:    seconds(d.Sync),
+		Setup:   seconds(d.Setup),
+		Exec:    seconds(d.Exec),
 	}
+}
+
+// seconds rounds to milliseconds without the float noise Duration.Seconds adds,
+// so 2.764s prints as 2.764.
+func seconds(d time.Duration) float64 {
+	return float64(d.Round(time.Millisecond).Milliseconds()) / 1000
 }
 
 // Timing sums command time across subtasks. Hosts overlap, so exec_s can
@@ -80,11 +86,11 @@ func (o *Orchestrator) timing(start time.Time) Timing {
 		if !r.Ran {
 			continue
 		}
-		offset := r.StartTime.Sub(start).Round(time.Millisecond).Seconds()
+		offset := seconds(r.StartTime.Sub(start))
 		// Sum the displayed durations so the totals agree with the subtasks.
 		elapsed := r.Duration.Round(time.Millisecond)
 		entry.Load = r.Load
-		entry.Start, entry.Exec = &offset, elapsed.Seconds()
+		entry.Start, entry.Exec = &offset, seconds(elapsed)
 		total += elapsed
 		host := o.durations[r.Host]
 		host.Exec += elapsed
@@ -93,6 +99,6 @@ func (o *Orchestrator) timing(start time.Time) Timing {
 	for name, d := range o.durations {
 		timing.Hosts[name] = d.Seconds()
 	}
-	timing.Exec = total.Seconds()
+	timing.Exec = seconds(total)
 	return timing
 }

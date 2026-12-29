@@ -14,6 +14,7 @@ const (
 	vitestStart   = " RUN  v5.0.2 /repo\n"
 	vitestPass    = vitestStart + " Test Files  1 passed (1)\n      Tests  19 passed (19)\n"
 	vitestEmpty   = vitestStart + "No test files found, exiting with code 0\n"
+	vitestLate    = "No test files found, exiting with code 1\nfilter: missing\n\n" + vitestStart // stderr first
 	vitestSkipped = vitestStart + " Test Files  1 skipped (1)\n      Tests  3 skipped (3)\n"
 	vitestFailure = vitestStart + "⎯⎯⎯ Failed Tests 1 ⎯⎯⎯\n FAIL  tests/a.test.ts > s > fails\n" +
 		"AssertionError: expected 1 to be 2\n ❯ tests/a.test.ts:4:13\n⎯⎯⎯⎯⎯[1/1]⎯\n" +
@@ -53,6 +54,9 @@ func TestParseRunOutcome_SeveralRuns(t *testing.T) {
 		{"empty last", "vitest run a; vitest run missing", vitestPass + vitestEmpty, TestSummary{Passed: 19}},
 		{"filter missed then passes", "vitest run -t missing && vitest run b", vitestSkipped + vitestPass, TestSummary{Passed: 19, Skipped: 3}},
 		{"filter only on first", "vitest run -t missing && vitest run b", vitestSkipped + vitestSkipped, TestSummary{Skipped: 6}},
+		{"empty with its header last", "vitest run missing", vitestLate, TestSummary{NoTests: true}},
+		{"empty with its header last, then passes", "vitest run missing; vitest run b", vitestLate + vitestPass, TestSummary{Passed: 19}},
+		{"cut short after an empty run", "vitest run missing; vitest run b", vitestLate + vitestStart, TestSummary{NoTests: true, Incomplete: true}},
 		{"both empty", "vitest run -t missing; vitest run missing", vitestSkipped + vitestEmpty, TestSummary{Skipped: 3, NoTests: true}},
 		{"intentional zero only on first", "pytest --collect-only; vitest run missing",
 			"collected 0 items\n===== no tests ran in 0.05s =====\n" + vitestEmpty, TestSummary{NoTests: true}},

@@ -141,6 +141,7 @@ func outerRuns(runs []logRun, lines []string, commands runnerCommands) logLayout
 			}
 			if sameReport(*prev, run, lines, len(commands[run.runner]) > seen[run.runner]) {
 				prev.closed = run.closed
+				prev.marks = append(prev.marks, run.marks...)
 				continue
 			}
 		}
@@ -173,9 +174,16 @@ func sameReport(prev, run logRun, lines []string, more bool) bool {
 		// One node invocation can print both the spec and TAP reports.
 		return prev.closed > 0 && run.closed > 0 && lines[prev.closed-1][0] != lines[run.closed-1][0]
 	case jestRunner:
-		return repeatedSummary(prev, run, lines)
+		return lateHeader(prev, run, lines) || repeatedSummary(prev, run, lines)
 	}
 	return false
+}
+
+// Vitest says on stderr that it found no test files, which can come before the
+// header it printed on stdout.
+func lateHeader(prev, run logRun, lines []string) bool {
+	return len(prev.marks) == 1 && strings.HasPrefix(lines[prev.first], "No test files found") &&
+		len(run.marks) == 1 && vitestRunHeaderPattern.MatchString(lines[run.first])
 }
 
 // A second copy of the same summary, without any new test output, is
