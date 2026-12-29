@@ -115,8 +115,8 @@ func describeHolders(holders []lockHolderDetail) string {
 	parts := make([]string, 0, len(holders))
 	for _, h := range holders {
 		desc := h.Host
-		if h.Command != "" {
-			desc += fmt.Sprintf(": '%s'", h.Command)
+		if command := lock.ShortCommand(h.Command); command != "" {
+			desc += fmt.Sprintf(": '%s'", command)
 		}
 		if h.Pid != 0 {
 			desc += fmt.Sprintf(" (pid %d", h.Pid)
@@ -557,6 +557,9 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 				chosen = attempt.conn
 				return &findAvailableHostResult{conn: chosen, lock: lck, hostsState: allAttempts}, nil
 			}
+			if rrerrors.IsCode(err, rrerrors.ErrInterrupted) && errors.Is(err, sshutil.ErrNoAnswer) {
+				return nil, err
+			}
 			if waitCtx.Err() == nil && !errors.Is(err, lock.ErrLocked) {
 				lockedHosts[i].dropFromWait(waitCtx, tickets[i], err, allAttempts)
 			}
@@ -637,11 +640,8 @@ func lockedHostNames(lockedHosts []hostAttempt) string {
 func waitMessage(holders []lockHolderDetail, timeout time.Duration) string {
 	for _, h := range holders {
 		if h.SameMachine {
-			desc := fmt.Sprintf("pid %d", h.Pid)
-			if h.Command != "" {
-				desc = fmt.Sprintf("pid %d: %s", h.Pid, h.Command)
-			}
-			return fmt.Sprintf("All hosts locked by your own runs (%s); waiting up to %s", desc, timeout)
+			desc := describeHolders([]lockHolderDetail{h})
+			return fmt.Sprintf("All hosts locked by your own runs: %s; waiting up to %s", desc, timeout)
 		}
 	}
 	return fmt.Sprintf("All hosts locked; waiting up to %s", timeout)

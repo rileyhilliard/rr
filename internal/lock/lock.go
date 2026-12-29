@@ -196,7 +196,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	// This is done once before the retry loop since parent creation is idempotent
 	if baseDir != "/tmp" {
 		if err := a.createBaseDir(baseDir, log); err != nil {
-			return nil, a.acquireError(err)
+			return nil, err
 		}
 	}
 
@@ -205,7 +205,7 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 		limit = max(limit, resumeWaitLimit)
 	}
 	if err := a.waitForLock(cfg, info, options, limit, nil); err != nil {
-		return nil, a.acquireError(err)
+		return nil, err
 	}
 	return newLock(conn, lockDir, info, options), nil
 }
@@ -365,7 +365,7 @@ func (a *asker) stealAbandonedLock(cfg config.LockConfig, options *acquireOption
 	log.Debug("stale lock on %s stolen (holder: %s, stopped its command: %t)", conn.Name, holderName(holder), stopped)
 	switch {
 	case stopped && ended:
-		warn("Warning: stopped '%s' on %s, which ran on for over %s after its run ended (%s)", info.Command, conn.Name, stale, info)
+		warn("Warning: stopped '%s' on %s, which ran on for over %s after its run ended (%s)", ShortCommand(info.Command), conn.Name, stale, info)
 	case stopped:
 		warn("Warning: stealing stale lock on %s and stopping its command, no sign of life for over %s (holder: %s)", conn.Name, stale, holderName(holder))
 	case !ended || !info.Stopping:
@@ -480,7 +480,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	// Ensure the parent directory exists (e.g., /tmp/rr-locks)
 	if baseDir != "/tmp" {
 		if err := a.createBaseDir(baseDir, log); err != nil {
-			return nil, a.acquireError(err)
+			return nil, err
 		}
 	}
 
@@ -492,7 +492,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 
 	taken, err := a.takeFreeLock(cfg, info, options.ticket.resuming())
 	if err != nil {
-		return nil, a.acquireError(err)
+		return nil, err
 	}
 	if !taken {
 		log.Debug("TryAcquire: lock is held by another process")
@@ -666,7 +666,7 @@ func (l *Lock) release(a *asker) error {
 		} else if err != nil {
 			return err
 		}
-		l.warnf("Warning: '%s' is still shutting down on %s. The next run there waits until it's done, for up to %s", l.Info.Command, l.conn.Name, leftoverLimit)
+		l.warnf("Warning: '%s' is still shutting down on %s. The next run there waits until it's done, for up to %s", ShortCommand(l.Info.Command), l.conn.Name, leftoverLimit)
 	default:
 		// It can still change hands before the removal gets there.
 		held, _, err = a.removeLockHeldBy(l.Dir, current, 0, ignoreJobs)

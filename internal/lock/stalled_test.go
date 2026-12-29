@@ -170,7 +170,7 @@ func TestStalled_TakingTheLockStopsOnCancel(t *testing.T) {
 
 				require.ErrorIs(t, err, context.Canceled)
 				assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
-				assert.Contains(t, err.Error(), "Stopped waiting for the lock on "+conn.Name)
+				assert.Contains(t, err.Error(), "Stopped while waiting for '"+conn.Name+"' to answer")
 			})
 		}
 	}
