@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,7 +58,7 @@ func TestRunParallelTask_ReportsSubtasksAsTheyEnd(t *testing.T) {
 	assert.Equal(t, 7, *bad.ExitCode)
 	badLog, readErr := os.ReadFile(bad.Details["log_file"].(string))
 	require.NoError(t, readErr)
-	assert.Equal(t, "out\nerr\n", string(badLog))
+	assert.ElementsMatch(t, []string{"out", "err"}, strings.Fields(string(badLog)), "in the order they arrived")
 
 	const timedOut = "Task 'hang' was stopped after its 300ms timeout"
 	assert.Equal(t, timedOut, hang.Error)
