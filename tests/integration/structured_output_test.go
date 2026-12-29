@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,7 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	logins.Default = nil // the tests share one SSH server
 	code := m.Run()
 	if rrBinDir != "" {
 		_ = os.RemoveAll(rrBinDir)
@@ -47,7 +49,7 @@ func buildRRBinary(t *testing.T) string {
 			return
 		}
 		rrBinPath = filepath.Join(rrBinDir, "rr")
-		out, err := exec.Command("go", "build", "-o", rrBinPath, "github.com/rileyhilliard/rr/cmd/rr").CombinedOutput()
+		out, err := exec.Command("go", "build", "-tags=rr_integration", "-o", rrBinPath, "github.com/rileyhilliard/rr/cmd/rr").CombinedOutput()
 		if err != nil {
 			rrBinErr = fmt.Errorf("go build failed: %w\n%s", err, out)
 		}

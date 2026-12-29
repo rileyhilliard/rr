@@ -359,7 +359,7 @@ func TestRaceAliases_LateKeyCannotReplaceAnActiveLogin(t *testing.T) {
 // Use the non-cancelable dial so the waiting callback and any late client
 // have to be released by DialAliases itself.
 func uncancelableProbe(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
-	return probeAndConnectWhen(context.Background(), alias, timeout, mayLogIn)
+	return probeAndConnectWhen(context.Background(), alias, timeout, false, nil, mayLogIn)
 }
 
 func TestRaceAliases_FailedLoginReleasesWaitingAlias(t *testing.T) {

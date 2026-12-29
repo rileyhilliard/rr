@@ -106,6 +106,7 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 			` { echo > "$jobs/stopped.$PPID"; } 2>/dev/null; :`
 		cmd = fmt.Sprintf("sh -c %s || exit %d; %s", util.ShellQuote(script), ttyRefused, cmd)
 	}
+	c.observe(session)
 	if err := session.Start(cmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't start: %s", cmd),
@@ -114,7 +115,9 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 
 	done := make(chan error, 1)
 	go func() {
-		done <- session.Wait()
+		err := session.Wait()
+		c.observeStatus(err)
+		done <- err
 	}()
 
 	stopResize := make(chan struct{})

@@ -63,11 +63,6 @@ func DialAliases(hostName string, aliases []string, opts DialOptions) (*DialResu
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if opts.Dial == nil {
-		opts.Dial = func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
-			return probeAndConnectWhen(ctx, alias, timeout, mayLogIn)
-		}
-	}
 	dials := aliasDials{
 		opts: opts, aliases: aliases, race: make(aliasRace, len(aliases)),
 		ready: make(chan int), results: make(chan dialOutcome),
@@ -80,6 +75,7 @@ type aliasPhase uint8
 
 const (
 	untried aliasPhase = iota
+	pacing
 	silent
 	waiting
 	loggingIn
@@ -103,6 +99,8 @@ func (r aliasRace) next(now time.Time) (index int, wake time.Time) {
 	}
 	for i, a := range r {
 		switch a.phase {
+		case pacing:
+			return -1, time.Time{} // another address shouldn't bypass the login wait
 		case waiting:
 			return i, time.Time{}
 		case untried:
@@ -120,8 +118,9 @@ type dialOutcome struct {
 	err error
 }
 
-// Only run changes the race or sends events. Each dial reports its verified
-// key on ready and waits on its own turn before authenticating.
+// Only run changes the race or sends events. A dial reports on ready when it
+// starts connecting and again when it has verified the host key. Only
+// then does it wait on its own turn before authenticating.
 type aliasDials struct {
 	opts    DialOptions
 	aliases []string
@@ -146,11 +145,18 @@ func (d *aliasDials) run(ctx context.Context, hostName string) (*DialResult, err
 		select {
 		case <-timer:
 		case i := <-d.ready:
-			d.race[i].phase = waiting
+			if d.race[i].phase == pacing {
+				d.race[i] = aliasAttempt{silent, time.Now().Add(d.opts.Grace)}
+			} else {
+				d.race[i].phase = waiting
+			}
 		case result := <-d.results:
 			d.emit(result.event())
 			if result.err == nil {
 				return &result.DialResult, nil
+			}
+			if stderrors.Is(result.err, sshutil.ErrNoAnswer) {
+				return nil, result.err // other aliases usually lead to the same host
 			}
 			d.race[result.Index].phase = failed
 			failures[result.Index] = result.err
@@ -171,7 +177,7 @@ func (d *aliasDials) advance(ctx context.Context, i int) {
 
 	alias := d.aliases[i]
 	d.emit(ConnectionEvent{Type: EventTrying, Alias: alias, Message: fmt.Sprintf("trying alias %s", alias)})
-	d.race[i] = aliasAttempt{silent, time.Now().Add(d.opts.Grace)}
+	d.race[i].phase = pacing
 	d.turns[i] = make(chan struct{})
 	go d.dial(ctx, i, alias, d.turns[i])
 }
@@ -190,7 +196,21 @@ func (d *aliasDials) dial(ctx context.Context, i int, alias string, turn <-chan 
 		return ctx.Err()
 	}
 
-	client, latency, err := d.opts.Dial(alias, d.opts.Timeout, mayLogIn)
+	starting := func() {
+		select {
+		case d.ready <- i:
+		case <-ctx.Done():
+		}
+	}
+	dial := d.opts.Dial
+	if dial == nil {
+		dial = func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+			return probeAndConnectWhen(ctx, alias, timeout, false, starting, mayLogIn)
+		}
+	} else {
+		starting()
+	}
+	client, latency, err := dial(alias, d.opts.Timeout, mayLogIn)
 	result := DialResult{Client: client, Alias: alias, Index: i, Latency: latency}
 	select {
 	case d.results <- dialOutcome{result, err}:

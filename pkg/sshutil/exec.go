@@ -18,6 +18,39 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// Observe both streams before a writer can block, discard output or strip
+// a shell marker. Even a long-running command can answer immediately.
+type answerWriter struct {
+	client *Client
+	out    io.Writer
+}
+
+func (w answerWriter) Write(p []byte) (int, error) {
+	if len(p) != 0 {
+		w.client.firstAnswer.Do(w.client.answered)
+	}
+	return w.out.Write(p)
+}
+
+func (c *Client) observe(session *ssh.Session) {
+	if c.answered == nil {
+		return
+	}
+	wrap := func(dst io.Writer) io.Writer {
+		if dst == nil {
+			dst = io.Discard
+		}
+		return answerWriter{c, dst}
+	}
+	session.Stdout, session.Stderr = wrap(session.Stdout), wrap(session.Stderr)
+}
+
+func (c *Client) observeStatus(err error) {
+	if c.answered != nil && exitCodeFromError(err) >= 0 {
+		c.firstAnswer.Do(c.answered)
+	}
+}
+
 // Exec runs a command on the remote host and returns the output.
 // Returns stdout, stderr, exit code, and any error.
 // Exit code is -1 if the command couldn't be executed at all.
@@ -39,7 +72,9 @@ func (c *Client) exec(ctx context.Context, cmd string) (stdout, stderr []byte, e
 	session.Stderr = &stderrBuf
 
 	exitCode = 0
+	c.observe(session)
 	err = session.Run(cmd)
+	c.observeStatus(err)
 	if err != nil {
 		if exitErr, ok := err.(*ssh.ExitError); ok {
 			exitCode = exitErr.ExitStatus()
@@ -120,6 +155,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	}
 
 	// Start the command (non-blocking)
+	c.observe(session)
 	if err := session.Start(remoteCmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't start: %s", cmd),
@@ -130,6 +166,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	done := make(chan error, 1)
 	go func() {
 		waitErr := session.Wait()
+		c.observeStatus(waitErr)
 		if reporter != nil {
 			reporter.flush()
 		}
