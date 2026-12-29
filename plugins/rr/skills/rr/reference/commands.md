@@ -269,7 +269,7 @@ A local host has no SSH to set up: `rr setup dev` fails with `CONFIG_INVALID`.
 
 ### `rr unlock`
 
-Force-release the lock on a remote host. The holder refreshes its lock every 30 seconds; a lock that stops being refreshed goes stale after `lock.stale` and is reclaimed automatically. Locks held by a dead rr process on your own machine are reclaimed right away, unless it was running a job on a local host that is still running: that lock holds until the job exits.
+Force-release the lock on a remote host. The holder refreshes its lock every 30 seconds; a lock that stops being refreshed goes stale after `lock.stale` and is reclaimed automatically, after stopping what its run left running on the host. Locks held by a dead rr process on your own machine are reclaimed once their command is gone. On a local host that can take until the job exits by itself. `rr unlock` doesn't stop anything on the host.
 
 ```bash
 rr unlock              # Only host (with several hosts: picker in --pretty mode, error otherwise)

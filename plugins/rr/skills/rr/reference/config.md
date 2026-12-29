@@ -189,10 +189,10 @@ When `respect_gitignore` is true, rr reads the repo-root `.gitignore` (nested `.
 | `enabled` | `true` | Enable distributed locking |
 | `timeout` | `5m` | How long to wait for a lock on a single host |
 | `wait_timeout` | `5m` | With several hosts all locked, how long to keep cycling before failing. With `local_fallback: always`, rr falls back right away, and waits first only when one of the holders was started from this machine |
-| `stale` | `90s` | Time without a heartbeat before a lock is considered dead |
+| `stale` | `90s` | Time without a heartbeat before a lock is considered dead. At least `1m`; `0` means never |
 | `dir` | `/tmp/rr-locks` | Remote directory holding the lock (`<dir>/rr.lock/`) |
 
-There is one lock per host, shared by every project that uses the same `lock.dir`. The holder refreshes it every 30 seconds. A lock without a heartbeat for the `stale` duration is reclaimed automatically, and a lock held by a dead rr process on your own machine is reclaimed immediately (unless the job it started on a local host is still running). A waiting run emits a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) naming the holder, retries every 2 seconds, and stops with `INTERRUPTED` (exit 130) on Ctrl+C. Waiters queue, and the one that has waited longest goes next (rr 0.30 and older don't queue and can cut in).
+There is one lock per host, shared by every project that uses the same `lock.dir`. The holder refreshes it every 30 seconds. A lock without a heartbeat for the `stale` duration is reclaimed automatically, after stopping what its run left running on the host. A lock held by a dead rr process on your own machine is reclaimed as soon as its command is gone. After Ctrl+C, a command that's still cleaning up keeps the host for up to 90 seconds. A waiting run emits a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) naming the holder, retries every 2 seconds, and stops with `INTERRUPTED` (exit 130) on Ctrl+C. Waiters queue, and the one that has waited longest goes next (rr 0.30 and older don't queue and can cut in).
 
 ## Where `.rr.yaml` Is Found
 

@@ -105,11 +105,13 @@ rr sync --dry-run
 
 **Symptoms:** `LOCK_HELD`, "Lock timeout after 5m0s - another run is using m4-mini", or "All hosts are locked - timed out after 5m0s". The message names the holder (user, pid, command, age).
 
-There's one lock per host, shared across projects, so another project's run on the same host blocks you. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after `lock.stale` (default 90s) and is reclaimed automatically. A lock left by a dead rr process on your own machine is reclaimed immediately, except on a `local: true` host whose job is still running: a SIGKILLed rr leaves its job running, and the lock holds until the job exits (`pgrep -l -g <job_pgid>` with the pgid from `<lock.dir>/rr.lock/info.json` shows it).
+There's one lock per host, shared across projects, so another project's run on the same host blocks you. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after `lock.stale` (default 90s) and is reclaimed automatically, after stopping what its run left running on the host. A lock left by a dead rr process on your own machine is reclaimed as soon as its command is gone, except on a `local: true` host whose job is still running: a SIGKILLed rr leaves its job running, and the lock holds until the job exits (`pgrep -l -g <job_pgid>` with the pgid from `<lock.dir>/rr.lock/info.json` shows it).
 
 You see the holder before the timeout: a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) carries `details.holders` as soon as the wait starts.
 
 **`LOCK_FAILED`, "Couldn't create the lock directory ..."**: no other run holds the lock, so don't wait or unlock. The host can't create or write it, and the error includes the host's own reason. Fix permissions or disk space there, or set `lock.dir` to another directory.
+
+**`lock_lost: true` on the result, or `LOCK_HELD` with "Another run took over ..." or "This run doesn't hold the lock ..."**: this rr was silent for longer than `lock.stale` (the machine slept, or rr was suspended), so another run took the host and stopped the command. The failure says nothing about the code. Run it again.
 
 **`INTERRUPTED`, exit 130, "Stopped waiting for the lock on ..."**: rr was stopped with Ctrl+C or SIGTERM while waiting. Nothing ran. Don't retry unless the user asks.
 
