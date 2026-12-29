@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/ui"
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // PhaseReporter abstracts output for workflow phases. PrettyReporter wraps
@@ -113,14 +115,16 @@ func warnNoTests(details map[string]interface{}) {
 	if noTests, ok := details["no_tests"].(bool); !ok || !noTests {
 		return
 	}
-	// Deliberately says nothing about where relative paths resolve: that
-	// depends on the offset and on --cwd, and details.remote_cwd already
-	// reports the answer. Stale directory advice is worse than none.
-	msg := "No tests ran - the runner collected none, or skipped every one. " +
-		"Check the path or filter you passed."
+	msg, _ := details["message"].(string)
+	ui.PrintWarning(msg)
+}
+
+func addNoTestsMessage(details map[string]interface{}, command string) {
+	msg := "No tests ran. Check the path or filter you passed."
 	if tasks, ok := details["no_tests_tasks"].([]string); ok && len(tasks) > 0 {
-		msg = fmt.Sprintf("No tests ran in: %s. Check the path or filter passed to those subtasks.",
-			strings.Join(tasks, ", "))
+		msg = "No tests ran in: " + strings.Join(tasks, ", ") + ". Check the path or filter passed to those subtasks."
+	} else if filter := testSelection(command); filter != "" {
+		msg = "No tests ran: nothing matched " + filter + ". Check the filter."
 	}
 	// A pipe is why the exit code can't be trusted here: the shell reports the
 	// last stage's status, so a runner that failed upstream still exits 0.
@@ -128,7 +132,33 @@ func warnNoTests(details map[string]interface{}) {
 		msg += " The command pipes its output, so the exit code came from the last stage, not the runner - " +
 			"set shell: \"bash -o pipefail -c\" on the host to propagate it."
 	}
-	ui.PrintWarning(msg)
+	if existing, _ := details["message"].(string); existing != "" {
+		msg = existing + " " + msg
+	}
+	details["message"] = msg
+}
+
+// Prefer a name filter to a path. A path alone may cover a whole suite.
+func testSelection(command string) string {
+	words := commandWords(command)
+	var path string
+	for i, word := range words {
+		flag, value, equal := strings.Cut(word, "=")
+		switch strings.ToLower(flag) {
+		case "-t", "-k", "--grep", "-g", "-run", "-test.run", "--testnamepattern", "--test-name-pattern":
+			if !equal && i+1 < len(words) {
+				value = words[i+1]
+			}
+			if value != "" {
+				return flag + " " + util.ShellQuote(value)
+			}
+		default:
+			if i > 0 && !strings.HasPrefix(word, "-") && (strings.Contains(word, "/") || filepath.Ext(word) != "") {
+				path = util.ShellQuote(word)
+			}
+		}
+	}
+	return path
 }
 
 // repeatFallbackWarning re-prints the local-fallback warning after the final

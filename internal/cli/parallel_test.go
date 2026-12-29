@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/parallel"
+	"github.com/rileyhilliard/rr/internal/parallel/logs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
@@ -278,7 +280,7 @@ func TestExtractTaskFailures_PytestFailures(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -309,7 +311,7 @@ func TestExtractTaskFailures_FallbackToOutputTail(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -337,7 +339,7 @@ func TestExtractTaskFailures_EmptyOutput(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 
 	f := failures[0]
@@ -359,7 +361,7 @@ func TestExtractTaskFailures_StructuredError(t *testing.T) {
 		TaskResults: []parallel.TaskResult{{TaskName: "t1", Host: "m1-linux", ExitCode: -1, Error: cause}},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 	assert.Equal(t, &JSONError{
 		Code:       "SSH_CONNECTION_FAILED",
@@ -379,7 +381,7 @@ func TestExtractTaskFailures_SkipsPassingTasks(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	assert.Empty(t, failures)
 }
 
@@ -399,7 +401,7 @@ func TestExtractTaskFailures_TruncatesLongMessages(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 
 	tests, ok := failures[0]["tests"].([]map[string]string)
@@ -428,7 +430,7 @@ func TestExtractTaskFailures_OutputTailCapped(t *testing.T) {
 		},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 
 	tail, ok := failures[0]["output_tail"].(string)
@@ -618,7 +620,116 @@ func TestExtractTaskFailures_OutputTailIsPlainText(t *testing.T) {
 		}},
 	}
 
-	failures := extractTaskFailures(result, parseTaskOutcomes(result, ""), "")
+	failures := parseTaskOutcomes(result, "").extractTaskFailures(result, "")
 	require.Len(t, failures, 1)
 	assert.Equal(t, "No test files found, exiting with code 1\nfilter: foo", failures[0]["output_tail"])
+}
+
+// Tests that construct results directly have no OnTaskDone callbacks.
+func parseTaskOutcomes(result *parallel.Result, root string) taskReports {
+	reports := make(taskReports, len(result.TaskResults))
+	for i := range result.TaskResults {
+		tr := &result.TaskResults[i]
+		tr.TaskIndex = i
+		reports[i].parse(*tr, root)
+	}
+	return reports
+}
+
+func renderParallelResult(result *parallel.Result, root string, writer *logs.LogWriter, name, reason string, repeated bool) int {
+	return parseTaskOutcomes(result, root).renderParallelResult(result, writer, name, reason, repeated)
+}
+
+func reportTasks(cfg *parallel.Config, writer *logs.LogWriter, total int, root string) func() {
+	return make(taskReports, total).reportTasks(cfg, writer, root)
+}
+
+func buildSubtaskInfos(proj *config.Config, parent *config.TaskConfig, names, args []string, policy shardPolicy) ([]parallel.TaskInfo, error) {
+	plan, err := buildSubtaskPlan(proj, parent, names, args, policy)
+	if err != nil {
+		return nil, err
+	}
+	return plan.tasks, nil
+}
+
+func TestLiveFailureDetails(t *testing.T) {
+	withStructuredOutput(t)
+	const vitest = "⎯⎯⎯ Failed Tests 1 ⎯⎯⎯\n FAIL  tests/a.test.ts > suite > fails\nAssertionError: bad\n ❯ tests/a.test.ts:4:13\n\n Test Files  1 failed (1)\n      Tests  1 failed (1)\n"
+	const playwright = "Running 1 test using 1 worker\n\n  1) tests/a.spec.ts:8:1 › pays ──\n\n    TypeError: bad input\n\n  1 failed\n    tests/a.spec.ts:8:1 › pays ──\n"
+	for _, tt := range []struct{ command, log, name, file, msg string }{
+		{"vitest run", vitest, "suite > fails", "tests/a.test.ts:4", "AssertionError: bad"},
+		{"playwright test", playwright, "pays", "tests/a.spec.ts:8", "TypeError: bad input"},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			var cfg parallel.Config
+			reports := make(taskReports, 2)
+			finish := reports.reportTasks(&cfg, nil, "")
+			failed := parallel.TaskResult{TaskName: "unit", TaskIndex: 1, Host: "mini", Command: tt.command, Output: []byte(tt.log), Ran: true, ExitCode: 1}
+			other := parallel.TaskResult{TaskName: "other", TaskIndex: 0, Ran: true}
+			events := parseEvents(t, captureStderr(t, func() { cfg.OnTaskDone(failed) }))
+			live := eventsWith(events, "exec", "failed")
+			require.Len(t, live, 1)
+			want := []interface{}{map[string]interface{}{"name": tt.name, "file": tt.file, "message": tt.msg}}
+			assert.Equal(t, want, live[0].Details["tests"])
+			assert.NotContains(t, live[0].Details, "output_tail")
+
+			// The final report can use the parsed outcome even after the log is gone.
+			failed.Output = nil
+			result := &parallel.Result{Failed: 1, Passed: 1, TaskResults: []parallel.TaskResult{failed, other}}
+			final := resultEvent(t, parseEvents(t, captureStderr(t, func() {
+				cfg.OnTaskDone(other)
+				finish()
+				reports.renderParallelResult(result, nil, "group", "", false)
+			})))
+			assert.Equal(t, 1.0, final.Details["summary"].(map[string]interface{})["failed"])
+			failures := final.Details["failures"].([]interface{})
+			require.Len(t, failures, 1)
+			assert.Equal(t, want, failures[0].(map[string]interface{})["tests"])
+		})
+	}
+}
+
+func TestLiveFailureLimitAndTail(t *testing.T) {
+	withStructuredOutput(t)
+	var log strings.Builder
+	for i := range 7 {
+		fmt.Fprintf(&log, "FAILED tests/a.py::test_%d - bad\n", i)
+	}
+	log.WriteString("7 failed in 0.10s\n")
+	result := &parallel.Result{Passed: 1, Failed: 1, TaskResults: []parallel.TaskResult{
+		{TaskName: "pipe", TaskIndex: 0, Ran: true, Command: "pytest | cat", Output: []byte(log.String())},
+		{TaskName: "build", TaskIndex: 1, Ran: true, Command: "make", ExitCode: 2, Output: []byte("\x1b[31mmissing file\x1b[0m\n")},
+	}}
+	var cfg parallel.Config
+	reports := make(taskReports, 2)
+	finish := reports.reportTasks(&cfg, nil, "")
+	events := parseEvents(t, captureStderr(t, func() {
+		var workers sync.WaitGroup
+		for _, tr := range result.TaskResults {
+			workers.Go(func() { cfg.OnTaskDone(tr) })
+		}
+		workers.Wait()
+		finish()
+		reports.renderParallelResult(result, nil, "group", "", false)
+	}))
+	live := eventsWith(events, "exec", "failed")
+	require.Len(t, live, 2)
+	failures := resultEvent(t, events).Details["failures"].([]interface{})
+	require.Len(t, failures, 2)
+	pipe := failures[0].(map[string]interface{})
+	tests := pipe["tests"].([]interface{})
+	require.Len(t, tests, 7)
+	assert.NotContains(t, pipe, "more_failures")
+	for _, event := range live {
+		if event.Details["task"] == "build" {
+			assert.Equal(t, "missing file", event.Details["output_tail"])
+			assert.Equal(t, failures[1].(map[string]interface{})["output_tail"], event.Details["output_tail"])
+			continue
+		}
+		assert.Equal(t, true, event.Details["piped_exit_code"])
+		assert.Equal(t, 0, *event.ExitCode)
+		assert.Equal(t, tests[:5], event.Details["tests"])
+		assert.Equal(t, 2.0, event.Details["more_failures"])
+		assert.NotContains(t, event.Details, "rerun")
+	}
 }

@@ -228,6 +228,11 @@ func RunTask(opts TaskOptions) (int, error) {
 
 	// Record test summary/failures from the run log and note broken pipes.
 	outcome := attachRunOutcome(wf, command, logPath, result.ExitCode)
+	if result.ExitCode != 0 {
+		if rerun := rerunCommand(opts.TaskName, task, command, wf.WorkDir, outcome.Failures); rerun != "" {
+			wf.AddResultDetail("rerun", rerun)
+		}
+	}
 	if streamHandler.BrokenPipe() {
 		wf.AddResultDetail("broken_pipe", true)
 	}
@@ -1297,7 +1302,11 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
-	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
+	reports := make(taskReports, len(tasks))
+	for i := range reports {
+		reports[i] = taskReport{name: taskName, task: task}
+	}
+	reportUnstarted := reports.reportTasks(&parallelCfg, logWriter, resolved.ProjectRoot)
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
@@ -1315,7 +1324,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	}
 	reportUnstarted()
 
-	return renderParallelResult(result, resolved.ProjectRoot, logWriter, taskName+"-repeat", target.reason, true), nil
+	return reports.renderParallelResult(result, logWriter, taskName+"-repeat", target.reason, true), nil
 }
 
 // repeatedCommand is the command each run of 'rr <task> --repeat' executes,
