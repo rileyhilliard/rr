@@ -331,9 +331,13 @@ type TaskConfig struct {
 	Pull []PullItem `yaml:"pull,omitempty" mapstructure:"pull"`
 
 	// Shards splits a run of the whole task into this many commands and
-	// spreads them over the hosts (see ShardRun). A run with args is one
-	// command on one host. FailFast and MaxParallel apply to the shards.
+	// spreads them over the hosts (see ShardRun). Arguments keep the run
+	// whole unless ShardWithArgs or --shards N requests a split.
+	// FailFast and MaxParallel apply to the shards.
 	Shards int `yaml:"shards,omitempty" mapstructure:"shards"`
+
+	// ShardWithArgs keeps the configured split when arguments don't filter tests.
+	ShardWithArgs bool `yaml:"shard_with_args,omitempty" mapstructure:"shard_with_args"`
 
 	// Replaces lists the local commands this task stands in for. 'rr hook'
 	// stops a coding agent from running one of them on this machine and names

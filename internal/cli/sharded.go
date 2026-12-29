@@ -15,9 +15,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/require"
 )
 
-// A task with `shards: N` runs two ways. With no args it's the whole suite,
-// so it fans out: N subtasks through the parallel orchestrator. With args
-// it's a filtered run, one command on one host, like any other task.
+// A task with `shards: N` runs as N subtasks through the parallel orchestrator.
+// Arguments usually select a few tests, so the run stays whole unless the
+// task sets shard_with_args or the caller requests a split with --shards.
 
 // fanOutFlags are the flags a sharded task has on top of a plain task's.
 // They only mean something when it fans out.
@@ -38,7 +38,7 @@ var singleRunOnlyFlags = []string{"tail", "tty"}
 
 func (f *fanOutFlags) register(cmd *cobra.Command, configured int) {
 	cmd.Flags().IntVar(&f.shards, "shards", 0,
-		fmt.Sprintf("split the run into N shards, with or without args; 1 runs it whole on one host (default %d without args)", configured))
+		fmt.Sprintf("split the run into N shards, with or without args; 1 runs it whole on one host (configured split: %d)", configured))
 	cmd.Flags().BoolVar(&f.stream, "stream", false, "show real-time interleaved output of the shards")
 	cmd.Flags().BoolVar(&f.failFast, "fail-fast", false, "stop on first shard failure")
 	cmd.Flags().IntVar(&f.maxParallel, "max-parallel", 0, "limit how many shards run at once (0 = unlimited)")
@@ -67,14 +67,8 @@ func (r *shardedRun) fanOutShards(changed func(flag string) bool) (int, error) {
 			"Use --shards 1 to run the task whole on one host.")
 	}
 
-	shards := r.flags.shards
-	if shards == 0 && len(r.args) == 0 {
-		shards = r.task.Shards
-	}
-	if r.local || r.repeat > 1 || shards == 1 {
-		shards = 0
-	}
-
+	policy := shardPolicy{override: r.flags.shards, whole: r.local || r.repeat > 1}
+	shards := policy.shardsFor(r.task, r.args)
 	if shards == 0 {
 		if flag := firstChanged(changed, fanOutOnlyFlags); flag != "" {
 			return 0, errors.New(errors.ErrConfig,
@@ -125,16 +119,20 @@ func (r *shardedRun) fanOut(shards int) (int, error) {
 // shardPolicy decides how many ways a run splits each sharded subtask.
 type shardPolicy struct {
 	override int  // --shards N: split every subtask this many ways (0 = as configured)
-	whole    bool // one machine runs everything, so shards would only take turns
+	whole    bool // local runs and repeats keep each command whole
 }
 
-// shardsFor returns the number of shards for a subtask, 0 for one command. A
-// subtask with args forwarded to it is a filtered run and stays whole.
+// shardsFor returns the shard count, or 0 for one command. Direct and
+// forwarded arguments keep a run whole unless shard_with_args or --shards
+// requests a split.
 func (p shardPolicy) shardsFor(task *config.TaskConfig, args []string) int {
+	if p.whole || p.override == 1 {
+		return 0
+	}
 	if p.override > 0 {
 		return p.override
 	}
-	if p.whole || !config.IsShardedTask(task) || len(args) > 0 {
+	if !config.IsShardedTask(task) || (len(args) > 0 && !task.ShardWithArgs) {
 		return 0
 	}
 	return task.Shards
@@ -176,12 +174,20 @@ func shardInfos(name string, task *config.TaskConfig, shards int, args []string,
 
 // printWholeRun shows the command of a run that isn't split, for --dry-run.
 func (r *shardedRun) printWholeRun() error {
-	where := "Runs once, on one host"
+	where := "Runs once, on one host:"
 	switch {
 	case r.repeat > 1:
-		where = fmt.Sprintf("Runs %d times, over the available hosts", r.repeat)
+		where = fmt.Sprintf("Runs %d times, over the available hosts:", r.repeat)
 	case r.local:
-		where = "Runs whole on this machine"
+		where = "Runs whole on this machine:"
+	case r.flags.shards == 0 && len(r.args) > 0:
+		_, target, err := loadRunConfig(false, r.host, r.tag)
+		if err != nil {
+			return err
+		}
+		if !target.local {
+			where = fmt.Sprintf("Runs once, on one host, because arguments usually select a few tests. Add --shards %d to split it, or set shard_with_args: true on the task.", r.task.Shards)
+		}
 	}
 	return printWholeDryRun(r.name, where, r.task, r.args)
 }
@@ -191,7 +197,7 @@ func printWholeDryRun(name, where string, task *config.TaskConfig, args []string
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Dry run for task: %s\n\n%s:\n", name, where)
+	fmt.Printf("Dry run for task: %s\n\n%s\n", name, where)
 	if task.Setup != "" {
 		fmt.Printf("  $ %s\n", task.Setup)
 	}
@@ -209,7 +215,7 @@ func runWholeLocally(project *config.Config, opts ParallelTaskOptions) (int, err
 	if err != nil {
 		return 1, err
 	}
-	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine", task, opts.Args); err != nil {
+	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine:", task, opts.Args); err != nil {
 		return 1, err
 	}
 	return 0, nil
@@ -267,9 +273,13 @@ func shardedHelp(name string, task *config.TaskConfig) string {
 	}
 	fmt.Fprintf(&b, "\nWith no arguments, the whole suite runs as %d shards over the available hosts:\n", task.Shards)
 	fmt.Fprintf(&b, "  rr %s  =>  %s, ...\n", name, plainRun(config.ShardRun(task.Run, 1, task.Shards)))
-	fmt.Fprintf(&b, "\nWith arguments it runs once, on one host. Use this for the tests you're working on:\n")
-	fmt.Fprintf(&b, "  rr %s <path or filter>\n", name)
-	fmt.Fprintf(&b, "\n--shards N splits a run with arguments too, and --shards 1 runs everything on one host.\n")
+	if task.ShardWithArgs {
+		fmt.Fprintf(&b, "\nWith arguments it still runs as %d shards. Each shard gets the arguments.\n", task.Shards)
+	} else {
+		fmt.Fprintf(&b, "\nWith arguments it runs once, on one host. Use this for the tests you're working on:\n")
+		fmt.Fprintf(&b, "  rr %s <path or filter>\n", name)
+	}
+	fmt.Fprintf(&b, "\n--shards N sets the shard count with or without arguments. --shards 1 runs everything on one host.\n")
 	return b.String()
 }
 

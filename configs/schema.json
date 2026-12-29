@@ -238,6 +238,7 @@
           }
         },
         "shards": { "type": "integer", "minimum": 0, "description": "Split run into this many commands and spread them over the hosts." },
+        "shard_with_args": { "type": "boolean", "default": false, "description": "Keep the configured split when arguments are given. Use when arguments do not narrow the test suite. Requires at least two shards." },
         "replaces": {
           "description": "Local commands this task stands in for. rr hook points coding agents from them to this task.",
           "type": "array",
@@ -258,6 +259,12 @@
         },
         "forward_args": { "type": "boolean", "default": false, "description": "Pass extra command line arguments on to every subtask." }
       },
+      "allOf": [
+        {
+          "if": { "required": ["shard_with_args"], "properties": { "shard_with_args": { "const": true } } },
+          "then": { "required": ["shards"], "properties": { "shards": { "minimum": 2 } } }
+        }
+      ],
       "if": { "required": ["depends"], "properties": { "depends": { "minItems": 1 } } },
       "then": {
         "properties": { "parallel": { "maxItems": 0 }, "shards": { "maximum": 0 } },
