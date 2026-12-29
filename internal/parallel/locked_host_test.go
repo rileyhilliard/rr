@@ -370,7 +370,8 @@ func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
 	gaveUp := func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return strings.Contains(f.warnings["c"], "Lock timeout")
+		// c can time out before b is held, if the others are slow to lock.
+		return onB.Load() != nil && strings.Contains(f.warnings["c"], "Lock timeout")
 	}
 	f.when(gaveUp, func() { _ = onB.Load().Release() })
 	result := f.run(context.Background(), Config{CheckTask: check}, []string{"a", "b", "c"},
