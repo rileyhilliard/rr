@@ -3,6 +3,8 @@ package monitor
 import (
 	"fmt"
 	"strings"
+
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // Platform represents the operating system type of a remote host.
@@ -92,12 +94,18 @@ func shellQuote(s string) string {
 const lockScript = `m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) && echo "` +
 	heartbeatPrefix + `$m $(date +%s)"; cat "$1" 2>/dev/null || true`
 
+// idleLine is what the lock section starts with when nothing that the lock's run
+// started is on record as running (see sshutil.CheckJobs).
+const idleLine = "jobs idle"
+
 // buildLockSection returns the trailing lock-check fragment of the batched
 // command. The host's login shell runs that command and can be fish, which has
 // no VAR=value assignment, so the script gets its own sh. The path is an
 // argument because fish reads quotes nested inside a quoted script differently.
 func buildLockSection(lockDir string) string {
-	return fmt.Sprintf("sh -c %s sh %s", shellQuote(lockScript), shellQuote(lockDir+"/info.json"))
+	dir := shellQuote(lockDir)
+	return fmt.Sprintf(`[ -d %s ] && %s && echo %s; sh -c %s sh %s`,
+		dir, sshutil.CheckJobs(dir), shellQuote(idleLine), shellQuote(lockScript), shellQuote(lockDir+"/info.json"))
 }
 
 // buildLinuxCommand returns the batched metrics command for Linux hosts.

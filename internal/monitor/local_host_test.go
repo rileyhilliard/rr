@@ -84,7 +84,7 @@ func TestLockSection_ReadsTheHeartbeat(t *testing.T) {
 
 			_, out, err := c.runLocal(t.Context(), func(_ Platform, lockDir string) string { return buildLockSection(lockDir) })
 			require.NoError(t, err)
-			assert.True(t, strings.HasPrefix(out, heartbeatPrefix), "no heartbeat line in %q", out)
+			assert.True(t, strings.HasPrefix(out, idleLine+"\n"+heartbeatPrefix), "no heartbeat line in %q", out)
 			assert.Equal(t, tt.wantLocked, c.parseLockSection(out) != nil)
 		})
 	}

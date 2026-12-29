@@ -477,6 +477,10 @@ func renderParallelResult(result *parallel.Result, projectRoot string, logWriter
 			details["no_tests"] = true
 			details["no_tests_tasks"] = noTests
 		}
+		if lost := tasksThatLostTheirLock(result); len(lost) > 0 {
+			details[lostLockDetail] = true
+			details["lock_lost_tasks"] = lost
+		}
 		if len(hidden) > 0 {
 			details["piped_exit_code"] = true
 			details["piped_exit_code_tasks"] = hidden
@@ -527,6 +531,18 @@ func tasksWithoutTests(result *parallel.Result, outcomes []formatters.Outcome) [
 	var names []string
 	for i := range result.TaskResults {
 		if outcomes[i].NoTests {
+			names = append(names, result.TaskResults[i].TaskName)
+		}
+	}
+	return names
+}
+
+// tasksThatLostTheirLock names the subtasks whose host went to another run while
+// they were on it, whatever came of them.
+func tasksThatLostTheirLock(result *parallel.Result) []string {
+	var names []string
+	for i := range result.TaskResults {
+		if result.TaskResults[i].LockLost {
 			names = append(names, result.TaskResults[i].TaskName)
 		}
 	}

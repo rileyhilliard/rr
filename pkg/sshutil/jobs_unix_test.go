@@ -258,12 +258,16 @@ func TestLeftRunning(t *testing.T) {
 	t.Run("still cleaning up", func(t *testing.T) {
 		client := startExecServer(t)
 		client.RecordJobs(newJobDir(t))
+		leftRunning := func() bool {
+			left, err := client.LeftRunning()
+			return assert.NoError(t, err) && left
+		}
 		pid, _, stop := startWatched(t, client, `trap "" INT; echo $$; sleep 60; :`)
-		assert.False(t, client.LeftRunning(), "nothing was canceled")
+		assert.False(t, leftRunning(), "nothing was canceled")
 		stop()
-		require.Eventually(t, client.LeftRunning, 10*time.Second, 50*time.Millisecond)
+		require.Eventually(t, leftRunning, 10*time.Second, 50*time.Millisecond)
 		require.NoError(t, syscall.Kill(-pid, syscall.SIGKILL))
-		require.Eventually(t, func() bool { return !client.LeftRunning() }, 10*time.Second, 50*time.Millisecond)
+		require.Eventually(t, func() bool { return !leftRunning() }, 10*time.Second, 50*time.Millisecond)
 	})
 
 	t.Run("stopped in time", func(t *testing.T) {
@@ -279,7 +283,15 @@ func TestLeftRunning(t *testing.T) {
 		waitForPID(t, stdout)
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
-		assert.False(t, client.LeftRunning())
+		left, err := client.LeftRunning()
+		require.NoError(t, err)
+		assert.False(t, left)
+
+		client.Close()
+		cancelled := &recordedJob{record: &client.jobs, dir: client.jobs.dir}
+		cancelled.leave()
+		_, err = client.LeftRunning()
+		assert.Error(t, err, "nobody to ask")
 	})
 }
 
@@ -309,4 +321,41 @@ func TestLostConnection_JobRunsUntilItIsStopped(t *testing.T) {
 		}
 	}
 	assert.Zero(t, runJobsCommand(t, []string{"/bin/sh"}, check))
+}
+
+// Closing a PTY hangs up on its command, whether rr was stopped or died. That
+// ends the login shell, but not a command that ignores it: the job isn't over.
+func TestTTYJob_RunsOnAfterTheHangup(t *testing.T) {
+	for name, end := range map[string]func(cancel func(), client *Client){
+		"canceled":        func(cancel func(), _ *Client) { cancel() },
+		"connection lost": func(_ func(), client *Client) { client.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := startExecServer(t)
+			dir := newJobDir(t)
+			client.RecordJobs(dir)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stdout := &sharedBuffer{}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = client.ExecTTYContext(ctx, `sh -c "trap \"\" HUP; echo \$\$; while :; do sleep 0.1; done"; :`, TTYOptions{Output: stdout})
+			}()
+			stubborn := waitForPID(t, stdout)
+			login, err := syscall.Getpgid(stubborn)
+			require.NoError(t, err)
+			end(cancel, client)
+			<-done
+			// The test's host has no PTY to hang up.
+			require.NoError(t, syscall.Kill(login, syscall.SIGKILL))
+			assertRunning(t, "the login shell", login, false)
+
+			word := fmt.Sprintf("%q", dir.Path)
+			assertRunning(t, "the command", stubborn, true)
+			assert.Equal(t, JobsRunning, runJobsCommand(t, []string{"/bin/sh"}, CheckJobs(word)))
+			assert.Equal(t, JobsStopped, runJobsCommand(t, []string{"/bin/sh"}, StopJobs(word)))
+			assertRunning(t, "the command", stubborn, false)
+		})
+	}
 }

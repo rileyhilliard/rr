@@ -41,7 +41,7 @@ type Orchestrator struct {
 	resultsMu   sync.Mutex
 	results     []TaskResult
 	hostReached bool
-	atWork      map[string]bool // hosts that got their lock and haven't left the run
+	atWork      map[string]bool // hosts that have their lock, or gave it to others for a while
 	// handedBack has the index of each task reported as moving to another
 	// host. It gets a result even when fail-fast stops the run first.
 	handedBack map[int]bool
@@ -209,8 +209,9 @@ func (o *Orchestrator) markReached() {
 	o.hostReached = true
 }
 
-// setAtWork notes whether a host takes part in the run: it got its lock and
-// hasn't left yet.
+// setAtWork notes whether a host is getting through the run's tasks. It is from
+// when it gets its lock until it releases it. That includes a Yield, which ends
+// by itself: the host then goes on, or leaves the run.
 func (o *Orchestrator) setAtWork(hostName string, atWork bool) {
 	o.resultsMu.Lock()
 	defer o.resultsMu.Unlock()
@@ -221,7 +222,8 @@ func (o *Orchestrator) setAtWork(hostName string, atWork bool) {
 	}
 }
 
-// othersAtWork reports whether the run goes on without hostName.
+// othersAtWork reports whether the run goes on without hostName. Hosts that only
+// wait for their lock don't count, or two of them could wait forever.
 func (o *Orchestrator) othersAtWork(hostName string) bool {
 	o.resultsMu.Lock()
 	defer o.resultsMu.Unlock()

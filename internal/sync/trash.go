@@ -155,7 +155,7 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 	for _, arg := range args {
 		command += " " + util.ShellQuote(arg)
 	}
-	stdout, stderr, exitCode, err := conn.Client.Exec(command)
+	stdout, stderr, exitCode, err := execRecorded(conn, command)
 	if err != nil {
 		return "", err
 	}

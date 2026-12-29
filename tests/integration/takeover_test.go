@@ -70,6 +70,7 @@ func TestTakeover_StopsAndRefusesRsync(t *testing.T) {
 	select {
 	case err := <-slow:
 		require.Error(t, err)
+		assert.True(t, errors.IsCode(held.OrLost(err), errors.ErrLock))
 	case <-time.After(20 * time.Second):
 		t.Fatal("the sync goes on")
 	}
@@ -83,4 +84,67 @@ func TestTakeover_StopsAndRefusesRsync(t *testing.T) {
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 	assert.NoFileExists(t, filepath.Join(pull.DefaultDest, "small.txt"))
 	assert.True(t, held.Lost())
+}
+
+// A run that lost its host leaves the project's directory there as it is, up to
+// the last file: the run that has the host now may be using it.
+func TestTakeover_RefusedSyncChangesNothing(t *testing.T) {
+	owner, other := GetSSHConnection(t), GetSSHConnection(t)
+	RequireRemoteRsync(t, owner)
+	defer CleanupRemoteDir(t, owner, owner.Host.Dir)
+	cfg := config.LockConfig{Enabled: true, Dir: "/tmp/rr-takeover-test", Timeout: 5 * time.Second, Stale: time.Hour}
+	defer CleanupRemoteDir(t, owner, cfg.Dir)
+	held, err := lock.TryAcquire(owner, cfg, "owner")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Release() })
+
+	localDir := TempSyncDirWithFiles(t, map[string]string{"small.txt": "small", "bun.lock": "1"})
+	syncCfg := config.SyncConfig{
+		Preserve:      []string{"node_modules/"},
+		Invalidations: []config.LockfileInvalidation{{Lockfile: "bun.lock", Dirs: []string{"node_modules/"}}},
+	}
+	require.NoError(t, sync.Sync(owner, localDir, syncCfg, nil))
+	installed := owner.Host.Dir + "/node_modules/installed"
+	CreateRemoteFile(t, owner, installed, "yes")
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(localDir, "bun.lock"), later, later))
+	marker, err := sync.MarkerStamp(other)
+	require.NoError(t, err)
+
+	takeOver(t, other, cfg)
+	err = sync.Sync(owner, localDir, syncCfg, nil)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
+	assert.True(t, RemoteFileExists(t, other, installed))
+	err = sync.Sync(owner, localDir, config.SyncConfig{Preserve: syncCfg.Preserve}, nil)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
+	after, err := sync.MarkerStamp(other)
+	require.NoError(t, err)
+	assert.Equal(t, marker, after)
+}
+
+// The command a project has the host run for rsync can be anything a shell
+// takes. It's a part of the run like the default one.
+func TestTakeover_CustomRsyncPath(t *testing.T) {
+	owner, other := GetSSHConnection(t), GetSSHConnection(t)
+	RequireRemoteRsync(t, owner)
+	defer CleanupRemoteDir(t, owner, owner.Host.Dir)
+	cfg := config.LockConfig{Enabled: true, Dir: "/tmp/rr-takeover-test", Timeout: 5 * time.Second, Stale: time.Hour}
+	defer CleanupRemoteDir(t, owner, cfg.Dir)
+	held, err := lock.TryAcquire(owner, cfg, "owner")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Release() })
+
+	localDir := TempSyncDirWithFiles(t, map[string]string{"it's here.txt": "small"})
+	used := owner.Host.Dir + "-used"
+	defer CleanupRemoteDir(t, owner, used)
+	flags := []string{fmt.Sprintf(`--rsync-path=cd /tmp && echo "it's $PWD" >> %s && rsync`, used)}
+	require.NoError(t, sync.Sync(owner, localDir, config.SyncConfig{Flags: flags}, nil))
+	assert.Equal(t, "small", ReadRemoteFile(t, owner, owner.Host.Dir+"/it's here.txt"))
+	assert.Equal(t, "it's /tmp", strings.TrimSpace(ReadRemoteFile(t, owner, used)))
+
+	takeOver(t, other, cfg)
+	require.NoError(t, os.WriteFile(filepath.Join(localDir, "late.txt"), []byte("late"), 0o644))
+	err = sync.Sync(owner, localDir, config.SyncConfig{Flags: flags}, nil)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
+	assert.False(t, RemoteFileExists(t, other, owner.Host.Dir+"/late.txt"))
 }

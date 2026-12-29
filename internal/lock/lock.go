@@ -314,7 +314,7 @@ func stealAbandonedLock(conn *host.Connection, cfg config.LockConfig, options *a
 
 	stale := cfg.Stale
 	info, parseErr := ParseLockInfo(holder)
-	ended := parseErr == nil && info.ended()
+	ended := parseErr == nil && info.Ended()
 	if ended {
 		log.Debug("the holder has ended (pid %d), attempting removal", info.PID)
 		if removed, _, err := removeLockHeldBy(conn, lockDir, holder, 0, checkJobs); removed {
@@ -573,25 +573,30 @@ func IsHeld(conn *host.Connection, cfg config.LockConfig) bool {
 		return false
 	}
 	info := GetLockInfo(conn, cfg)
-	if info == nil || !info.ended() {
+	if info == nil || !info.Ended() {
 		return true
 	}
 	_, _, exitCode, err := conn.Client.Exec(sshutil.CheckJobs(fmt.Sprintf("%q", LockDir(cfg))))
-	return err == nil && exitCode == sshutil.JobsRunning
+	return err != nil || exitCode == sshutil.JobsRunning
 }
 
 // Find looks for a lock on conn's host, stale or not, and describes its holder.
 // It's for 'rr unlock': a stale lock can be in the way too, when what its run
-// left on the host can't be stopped.
-func Find(conn *host.Connection, cfg config.LockConfig) (holder string, found bool) {
+// left on the host can't be stopped. It returns an ErrSSH error when it can't
+// look.
+func Find(conn *host.Connection, cfg config.LockConfig) (holder string, found bool, err error) {
 	if err := host.ValidateConnectionForLock(conn); err != nil {
-		return "", false
+		return "", false, err
 	}
 	lockDir := LockDir(cfg)
-	if _, _, exitCode, err := conn.Client.Exec(fmt.Sprintf("test -d %q", lockDir)); err != nil || exitCode != 0 {
-		return "", false
+	_, _, exitCode, err := conn.Client.Exec(fmt.Sprintf("test -d %q", lockDir))
+	if err != nil {
+		return "", false, lockCommandError(err)
 	}
-	return describeLockHolder(conn.Client, filepath.Join(lockDir, "info.json")), true
+	if exitCode != 0 {
+		return "", false, nil
+	}
+	return describeLockHolder(conn.Client, filepath.Join(lockDir, "info.json")), true, nil
 }
 
 // GetLockHolder returns information about the current lock holder, if any.
@@ -758,9 +763,15 @@ func (l *Lock) Release() error {
 		return err
 	}
 	recorder, records := l.conn.Client.(sshutil.JobRecorder)
+	leftRunning := false
+	if held && records {
+		if leftRunning, err = recorder.LeftRunning(); err != nil {
+			return lockCommandError(err)
+		}
+	}
 	switch {
 	case !held:
-	case records && recorder.LeftRunning():
+	case leftRunning:
 		l.Info.Stopping = true
 		if err := l.writeInfo(); errors.IsCode(err, errors.ErrLock) {
 			held = false // it changed hands just now
@@ -802,6 +813,16 @@ func (l *Lock) Lost() bool {
 		}
 	}
 	return l.lost
+}
+
+// OrLost is err, what came of something this run did on the host. If the run lost
+// the lock meanwhile it's LostError instead: that's what made it fail then. nil
+// stays nil.
+func (l *Lock) OrLost(err error) error {
+	if err == nil || errors.IsCode(err, errors.ErrLock) || !l.Lost() {
+		return err
+	}
+	return LostError(l.conn.Name)
 }
 
 // setLost notes that the lock isn't ours any more, and warns about it once.

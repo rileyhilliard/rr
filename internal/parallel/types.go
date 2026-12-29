@@ -162,6 +162,7 @@ type TaskResult struct {
 	Host      string
 	Alias     string // SSH alias the host was reached through (empty if never connected)
 	Ran       bool   // The command started: false when setup failed or no host took the task
+	LockLost  bool   // Another run got the host while the command ran, or someone removed the lock
 	ExitCode  int
 	Duration  time.Duration // How long the command ran, without sync and setup
 	Error     error

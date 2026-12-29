@@ -191,6 +191,7 @@ func (w *hostWorker) claimHost(task string) error {
 // here on, so whatever runs next has to lock, sync and set up again.
 func (w *hostWorker) release() {
 	w.forgetSync()
+	w.orchestrator.setAtWork(w.hostName, false)
 	if w.hostLock == nil {
 		return
 	}

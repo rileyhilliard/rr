@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -328,6 +329,35 @@ func TestLockedHost_TimesOutOnceTheOthersAreDone(t *testing.T) {
 
 	assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
 	assert.Contains(t, f.warnings["a"], "Lock timeout after 1s", "says how long it really waited")
+}
+
+// Another host that waits for its lock doesn't count as at work, though it had
+// it before. Here b does, for the task that a turns down.
+func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
+	f := newLockFleet(t, 100*time.Millisecond, "a", "b", "c")
+	f.hold("c")
+	var onB atomic.Pointer[lock.Lock]
+	check := func(conn *host.Connection, task TaskInfo) error {
+		if conn.Name == "a" && task.Name == "moves" {
+			f.until("b runs its task and unlocks", func() bool { return f.ended(1) && !f.isLocked("b") })
+			onB.Store(f.hold("b"))
+			return noTool("a")
+		}
+		return nil
+	}
+	f.dialing["b"] = func() { f.until("a is locked", func() bool { return f.isLocked("a") }) } // a gets moves
+	gaveUp := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return strings.Contains(f.warnings["c"], "Lock timeout")
+	}
+	f.when(gaveUp, func() { _ = onB.Load().Release() })
+	result := f.run(context.Background(), Config{CheckTask: check}, []string{"a", "b", "c"},
+		TaskInfo{Name: "moves", Command: "true"},
+		TaskInfo{Name: "quick", Command: "true", AllowedHosts: []string{"b"}},
+		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"c"}})
+
+	assert.Equal(t, []string{"moves@b", "pinned@c!", "quick@b"}, ranOn(result))
 }
 
 func TestLockedHost_TimeoutFailsWhatNoHostCanRun(t *testing.T) {

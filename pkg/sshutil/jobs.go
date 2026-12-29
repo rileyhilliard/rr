@@ -18,7 +18,8 @@ import (
 //	job.<name>     one for each command: the pid of its login shell and the
 //	               host's time when it started, in Unix seconds
 //	key.<key>      there for as long as its run may start commands
-//	stopped.<pid>  the login shell with this pid was told to stop
+//	stopped.<pid>  the login shell with this pid was told to stop, or can be
+//	               stopped without anyone noting it here (see ExecTTYContext)
 //
 // A command writes its job file and then looks for the key. Who takes the host
 // over removes the key and then reads the job files. So either the command
@@ -60,8 +61,8 @@ type JobRecorder interface {
 	RecordedProgram(program string) (command string, done func(stderr string) error)
 
 	// LeftRunning reports whether a canceled command on record was left to
-	// finish its cleanup and still runs.
-	LeftRunning() bool
+	// finish its cleanup and still runs. It fails when the host can't be asked.
+	LeftRunning() (bool, error)
 }
 
 var _ JobRecorder = (*Client)(nil)
@@ -162,13 +163,6 @@ func prefixed(prefix, text string) string {
 	return prefix + text + " "
 }
 
-// markStopped is a shell command that notes on the host that the job is told to
-// stop, as stopFunction does.
-func (j *recordedJob) markStopped() string {
-	script := fmt.Sprintf(`jobs=%q; read -r pid rest < "$jobs/job.%s" && echo > "$jobs/stopped.$pid"`, j.dir.Path, j.name)
-	return fmt.Sprintf("sh -c %s 2>/dev/null", util.ShellQuote(script))
-}
-
 // lacksKey reports whether the host says that d's key is gone.
 func (c *Client) lacksKey(d JobDir) bool {
 	check := fmt.Sprintf(`[ -e %q ] || echo gone`, d.Path+"/key."+d.Key)
@@ -194,12 +188,12 @@ func (c *Client) RecordedProgram(program string) (command string, done func(stde
 }
 
 // LeftRunning implements JobRecorder.
-func (c *Client) LeftRunning() bool {
+func (c *Client) LeftRunning() (bool, error) {
 	c.jobs.mu.Lock()
 	dir, ended, left := c.jobs.dir, slices.Clone(c.jobs.ended), c.jobs.left
 	c.jobs.mu.Unlock()
 	if !left || dir.Path == "" {
-		return false
+		return false, nil
 	}
 	var cmd strings.Builder
 	for _, name := range ended {
@@ -207,7 +201,7 @@ func (c *Client) LeftRunning() bool {
 	}
 	cmd.WriteString(CheckJobs(fmt.Sprintf("%q", dir.Path)))
 	_, _, exitCode, err := c.Exec(cmd.String())
-	return err == nil && exitCode == JobsRunning
+	return exitCode == JobsRunning, err
 }
 
 // Exit codes of CheckJobs and StopJobs. Any other means that no job runs, as
@@ -219,7 +213,7 @@ const (
 
 // CheckJobs is a shell command that exits with JobsRunning if any job on record
 // in dir, a shell word, is running.
-func CheckJobs(dir string) string { return jobsCommand(dir, "check") }
+func CheckJobs(dir string) string { return jobsCommand(checkScript, dir) }
 
 // StopJobs is a shell command that stops the jobs on record in dir, a shell
 // word, and what runs under them: SIGTERM, and SIGKILL 3 seconds later. No new
@@ -228,24 +222,24 @@ func CheckJobs(dir string) string { return jobsCommand(dir, "check") }
 //
 // Where ps can't say how old a process is, it can't tell a job from a process
 // that got the job's pid later. Then it stops nothing.
-func StopJobs(dir string) string { return jobsCommand(dir, "stop") }
+func StopJobs(dir string) string { return jobsCommand(stopScript, dir) }
 
-func jobsCommand(dir, mode string) string {
-	return fmt.Sprintf("sh -c %s rr-jobs %s %s %s %s %s", util.ShellQuote(oneLine(jobsScript)),
+func jobsCommand(script, dir string) string {
+	return fmt.Sprintf("sh -c %s rr-jobs %s %s %s %s", util.ShellQuote(oneLine(script)),
 		util.ShellQuote(oneLine(watchedTargets)), util.ShellQuote(oneLine(leaderlessGroup)), util.ShellQuote(oneLine(notZombie)),
-		dir, mode)
+		dir)
 }
 
-// jobsScript is what CheckJobs and StopJobs run. targets prints what to signal
-// to stop the running jobs, as watchedTargets does, or "unsure". A login shell
-// that's gone has finished its command, and what that left in the background
-// stays. That isn't so for a shell that was told to stop: what's left in its
-// group then is a part of the command that didn't obey.
-var jobsScript = fmt.Sprintf(`
+// targetsFunction defines targets, which prints what to signal to stop the
+// running jobs, as watchedTargets does, or "unsure". A login shell that's gone
+// has finished its command, and what that left in the background stays. That
+// isn't so for a shell that was told to stop: what's left in its group then is a
+// part of the command that didn't obey.
+const targetsFunction = `
 exec 2>/dev/null;
-pick=$1; leaderless=$2; living=$3; jobs=$4; mode=$5; key=;
+pick=$1; leaderless=$2; living=$3; jobs=$4;
 targets() {
-	now=$(date +%%s);
+	now=$(date +%s);
 	list=$(ps -A -o ppid= -o pid= -o pgid= -o etime= -o stat= | awk "$living");
 	for job in "$jobs"/job.*; do
 		read -r pid since rest < "$job" || continue;
@@ -257,13 +251,19 @@ targets() {
 			echo unsure;
 		fi;
 	done;
-};
-if [ "$mode" = stop ]; then
-	for file in "$jobs"/key.*; do [ -e "$file" ] && key=$file && rm -f "$file"; done;
-fi;
+};`
+
+// checkScript is what CheckJobs runs.
+var checkScript = targetsFunction + fmt.Sprintf(`
+[ "$(targets)" ] && exit %d;
+exit 0`, JobsRunning)
+
+// stopScript is what StopJobs runs.
+var stopScript = targetsFunction + fmt.Sprintf(`
+key=;
+for file in "$jobs"/key.*; do [ -e "$file" ] && key=$file && rm -f "$file"; done;
 running=$(targets);
 [ "$running" ] || exit 0;
-[ "$mode" = stop ] || exit %[1]d;
 case $running in *unsure*) exit 0;; esac;
 for job in "$jobs"/job.*; do
 	read -r pid rest < "$job" && kill -0 "$pid" && echo > "$jobs/stopped.$pid";

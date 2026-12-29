@@ -284,7 +284,7 @@ func storeMarker(conn *host.Connection, marker SourceMarker) {
 
 	writeCmd := fmt.Sprintf("cat > %s << 'RRSOURCE'\n%s\nRRSOURCE",
 		util.ShellQuotePreserveTilde(markerRemotePath(conn)), string(data))
-	_, _, _, _ = conn.Client.Exec(writeCmd)
+	_, _, _, _ = execRecorded(conn, "sh -c "+util.ShellQuote(writeCmd))
 }
 
 // buildSourceMarker gathers local provenance (path, machine, git state).

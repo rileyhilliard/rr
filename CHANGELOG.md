@@ -11,7 +11,7 @@ Update rr on every machine that shares your hosts. The lock fixes below only hol
 
 ### Added
 
-- `lock_lost: true` in the result of a run that lost its host to another run while it was using it, with a `lock` `warn` event. If the command failed, `details.error` says so with `LOCK_HELD`. The run used to report `success`, or a failure that looked like the command's own.
+- `lock_lost: true` in the result of a run that lost its host to another run while it was using it, with a `lock` `warn` event. If the command failed, `details.error` says so with `LOCK_HELD`. Parallel runs name the subtasks in `lock_lost_tasks`. The run used to report `success`, or a failure that looked like the command's own.
 
 ### Changed
 
@@ -27,7 +27,7 @@ Update rr on every machine that shares your hosts. The lock fixes below only hol
 - A parallel run gave up on a host that stayed locked for longer than `lock.timeout`, even with work left for it. It keeps waiting now for as long as its other hosts are working.
 - A run that was killed while waiting for a host kept its place in line, and the host sat idle for up to 20 seconds. Other runs on the same machine skip it at once.
 - A run stopped refreshing its lock after three failed attempts in a row.
-- `rr unlock` said `no lock held` for a stale lock and left it there.
+- `rr unlock` said `no lock held` for a stale lock and left it there. It said that too when the host turned its command away.
 
 ## [0.31.3] - 2026-12-28
 

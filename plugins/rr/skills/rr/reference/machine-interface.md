@@ -125,7 +125,7 @@ The `details` object on the result event can include:
 | `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |
 | `error` | `{code, message, cause, suggestion}` when rr stopped the task or it never started: its `timeout`, a failed `setup`, a lost connection, or another run that took the host over (`LOCK_HELD`) |
-| `lock_lost` | `true` when another run took the host over while this one was using it, or someone ran `rr unlock`. Don't trust the outcome; run it again |
+| `lock_lost` | `true` when another run took the host over while this one was using it, or someone ran `rr unlock`. Don't trust the outcome; run it again. A parallel run names the subtasks in `lock_lost_tasks`, ones that passed included |
 | `no_tests` | `true` when the runner reported collecting zero tests |
 | `piped_exit_code` | `true` when the command pipes the runner's output and either no tests ran, or tests failed and `exit_code` is 0. The exit code comes from a later stage. Not set when the command has `pipefail` or handles the failure itself (`\|\| true`), or for a task with `depends:` |
 | `hint` | Explanation for a failure that looks like a local-vs-remote path mistake |

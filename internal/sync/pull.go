@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,8 +94,8 @@ func Pull(ctx context.Context, conn *host.Connection, opts PullOptions, progress
 	// Execute one rsync per destination group
 	for _, dest := range dests {
 		patterns := groups[dest]
-		recordFlags, refused := recordServer(conn)
-		args, err := BuildPullArgs(conn, patterns, dest, slices.Concat(recordFlags, opts.Flags))
+		flags, refused := recordServer(conn, opts.Flags)
+		args, err := BuildPullArgs(conn, patterns, dest, flags)
 		if err != nil {
 			return err
 		}

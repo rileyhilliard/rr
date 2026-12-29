@@ -27,7 +27,6 @@ const slotSettleTime = 50 * time.Millisecond
 // host fails, or ctx ends. The host is locked only while it has tasks to run.
 func (w *hostWorker) run(ctx context.Context) {
 	defer w.close()
-	defer w.orchestrator.setAtWork(w.hostName, false)
 	if ctx.Err() != nil || !w.connected(ctx) {
 		return
 	}
@@ -229,7 +228,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 
 	w.orchestrator.outputMgr.TaskSyncing(task.Name, task.Index, w.hostName)
 	if err := w.ensureSync(); err != nil {
-		err = w.orLockLostError(err)
+		err = w.hostLock.OrLost(err)
 		w.leaveWithTask(ctx, task, orLockLost(SyncFailed, err), err)
 		return false
 	}
@@ -238,7 +237,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		w.orchestrator.schedule.putBack(task)
 		return false
 	}
-	if setupErr = w.orLockLostError(setupErr); errors.IsCode(setupErr, errors.ErrLock) {
+	if setupErr = w.hostLock.OrLost(setupErr); errors.IsCode(setupErr, errors.ErrLock) {
 		w.leaveWithTask(ctx, task, LockLost, setupErr)
 		return false
 	}
@@ -253,7 +252,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 			w.leaveWithTask(ctx, task, LockLost, result.Error)
 			return false
 		}
-		if result.ExitCode != 0 && result.Error == nil && w.hostLock.Lost() {
+		if result.LockLost = w.hostLock.Lost(); result.LockLost && result.ExitCode != 0 && result.Error == nil {
 			result.Error = lock.LostError(w.hostName)
 		}
 	}
@@ -261,15 +260,6 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	w.orchestrator.schedule.finish(task)
 	w.orchestrator.afterTask(task.TaskInfo, result) // after finish, so a slow pull holds no slot
 	return true
-}
-
-// orLockLostError is err, or if another run took the host over meanwhile, that:
-// it's what made the step fail. nil stays nil.
-func (w *hostWorker) orLockLostError(err error) error {
-	if err == nil || errors.IsCode(err, errors.ErrLock) || !w.hostLock.Lost() {
-		return err
-	}
-	return lock.LostError(w.hostName)
 }
 
 // orLockLost is why the host leaves the run, given the step that failed with err.

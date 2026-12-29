@@ -106,14 +106,54 @@ func TestTakeover_FrozenRun(t *testing.T) {
 			failure := result.Details
 			if task == "both" {
 				failure = result.Details["failures"].([]interface{})[0].(map[string]interface{})
-			} else {
-				assert.Equal(t, true, result.Details["lock_lost"])
 			}
+			assert.Equal(t, true, result.Details["lock_lost"])
 			require.Contains(t, failure, "error")
 			assert.Equal(t, ErrCodeLockHeld, failure["error"].(map[string]interface{})["code"])
 			assert.Contains(t, failure["error"].(map[string]interface{})["message"], "took over box")
 			require.Len(t, eventsWith(events, "lock", "warn"), 1)
 			assert.Contains(t, eventsWith(events, "lock", "warn")[0].Details["message"], "this run lost the lock on box")
+		})
+	}
+}
+
+// A command that comes through all the same may have shared the host with
+// another run, so its success isn't one to rely on.
+func TestTakeover_CommandSucceedsAnyway(t *testing.T) {
+	for _, task := range []string{"victim", "both"} {
+		t.Run(task, func(t *testing.T) {
+			h := startTakeoverHost(t, `while [ ! -e "$DIR/go" ]; do sleep 0.05; done`)
+			p := h.startVictim(t, task)
+			require.NoError(t, os.RemoveAll(h.lockDir)) // as rr unlock does
+			require.NoError(t, os.WriteFile(filepath.Join(h.dir, "go"), nil, 0o644))
+			require.NoError(t, p.wait(t, 20*time.Second), p.stderr.String())
+			events := parseEvents(t, p.stderr.String())
+			result := resultEvent(t, events)
+			assert.Equal(t, "success", result.Status)
+			assert.Equal(t, true, result.Details["lock_lost"])
+			if task == "both" {
+				assert.Equal(t, []interface{}{"victim"}, result.Details["lock_lost_tasks"])
+			}
+			assert.Len(t, eventsWith(events, "lock", "warn"), 1)
+		})
+	}
+}
+
+// Losing the host while files are on their way breaks the transfer. The error
+// says what happened, not what rsync made of it.
+func TestTakeover_DuringSync(t *testing.T) {
+	for _, command := range []string{"plain", "sync"} {
+		t.Run(command, func(t *testing.T) {
+			h := startPullTestHost(t, `echo $$ > "$PID_FILE"; while [ ! -e "$SIGNAL_FILE" ]; do sleep 0.05; done; echo "connection unexpectedly closed" >&2; exit 12`)
+			project, err := os.Getwd()
+			require.NoError(t, err)
+			p := startRR(t, project, command)
+			require.Eventually(t, func() bool { return writtenPid(h.pidFile) > 0 }, 20*time.Second, 10*time.Millisecond, "rsync runs")
+			require.NoError(t, os.RemoveAll(h.lockDir))
+			require.NoError(t, os.WriteFile(h.signalFile, nil, 0o644))
+
+			require.Error(t, p.wait(t, 20*time.Second))
+			assert.Regexp(t, `"code": "LOCK_HELD",\s+"message": "Another run took over box while this one was using it"`, p.stderr.String())
 		})
 	}
 }

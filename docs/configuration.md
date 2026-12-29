@@ -639,7 +639,7 @@ Waiting runs queue: when the lock frees, the run that has waited longest gets it
 
 A laptop that sleeps for longer than `stale` stops sending heartbeats, so another run can take its host. When the laptop wakes up, its `rr` finds out and can't start anything on that host any more:
 
-- It emits a `lock` `warn` event, and the result has `lock_lost: true`.
+- It emits a `lock` `warn` event, and the result has `lock_lost: true`. A parallel run lists the subtasks this happened to in `lock_lost_tasks`, including ones that passed.
 - If the command failed, `details.error` is `LOCK_HELD`, because the other run most likely stopped it. Run it again.
 - In a parallel run, the host takes no more subtasks. A subtask that was running there fails with `LOCK_HELD`, and the others move to the remaining hosts.
 

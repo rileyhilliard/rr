@@ -101,9 +101,9 @@ func (i *LockInfo) IsDeadLocalHolder() bool {
 	return i.JobPGID <= 0 || !jobGroupAlive(i.JobPGID, i.JobStarted)
 }
 
-// ended reports whether the run that took the lock is known to be over, so the
+// Ended reports whether the run that took the lock is known to be over, so the
 // lock only matters while a command it left on the host still runs.
-func (i *LockInfo) ended() bool {
+func (i *LockInfo) Ended() bool {
 	return i.Stopping || i.IsDeadLocalHolder()
 }
 

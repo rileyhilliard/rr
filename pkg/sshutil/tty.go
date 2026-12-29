@@ -100,7 +100,12 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 	if job != nil {
 		// The PTY has no stderr of its own for a marker, so a refusal is the
 		// exit code, with the key gone.
-		script := job.start("$PPID", fmt.Sprintf("exit %d", ttyRefused))
+		//
+		// When rr dies, or closes the session below, the PTY hangs up. That ends
+		// the login shell, but not a command that ignores it. Nobody is there to
+		// note that then, so the shell counts as told to stop from the start.
+		script := job.start("$PPID", fmt.Sprintf("exit %d", ttyRefused)) +
+			` { echo > "$jobs/stopped.$PPID"; } 2>/dev/null; :`
 		cmd = fmt.Sprintf("sh -c %s || exit %d; %s", util.ShellQuote(script), ttyRefused, cmd)
 	}
 	if err := session.Start(cmd); err != nil {
@@ -122,11 +127,7 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 
 	select {
 	case <-ctx.Done():
-		if job != nil {
-			// A command that ignores the hangup runs on.
-			c.execWithin(interruptGrace, job.markStopped())
-			job.leave()
-		}
+		job.leave() // a command that ignores the hangup runs on
 		session.Close()
 		select {
 		case <-done: //nolint:errcheck // cancelled: the exit code is 130 whatever Wait says
