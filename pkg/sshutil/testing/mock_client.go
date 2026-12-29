@@ -176,8 +176,13 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 	}
 
 	// Handle the commands that take and update rr's lock
-	if match := lockMkdirPattern.FindStringSubmatch(cmd); match != nil {
-		return m.handleLockMkdir(match[1], match[2], match[3])
+	first, rest, _ := strings.Cut(cmd, "\n")
+	if match := lockMkdirPattern.FindStringSubmatch(first); match != nil {
+		stdout, stderr, exitCode, err = m.handleLockMkdir(match[1], match[2], match[3])
+		if err != nil || exitCode != 0 || rest == "" {
+			return stdout, stderr, exitCode, err
+		}
+		cmd = rest // the claim runs only if mkdir succeeded
 	}
 	if match := lockClaimPattern.FindStringSubmatch(cmd); match != nil {
 		return m.handleLockClaim(match[1], match[2], match[3])
