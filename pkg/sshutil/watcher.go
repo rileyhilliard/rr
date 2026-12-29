@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/logger"
 	"golang.org/x/crypto/ssh"
@@ -67,8 +68,8 @@ stop() {
 
 // watchedTargets is the awk program that picks what to signal out of ps's
 // list: process groups, as -pgid, or single processes where the group isn't the
-// shell's own (Dropbear runs a whole connection in one). A shell's group comes
-// after what runs under it, because its guard is in there. It skips a shell
+// shell's own (Dropbear runs a whole connection in one). The groups the shells
+// lead come last, because a guard that kills its own can't go on. It skips a shell
 // younger than the last line of input, which listed it: sshd can take hours to
 // notice a dead connection, and by then another process may have the pid. The
 // minute allowed on top is for a host clock that was set forward meanwhile.
@@ -84,13 +85,17 @@ END {
 	shells = count = split(running, queue);
 	for (i = 1; i <= count; i++) {
 		pid = queue[i];
-		if (i <= shells && age[pid] + 60 < silent) continue;
-		if (i <= shells && pid in group && group[pid] != pid) shared[group[pid]] = 1;
-		if (group[pid] in shared) targets = pid " " targets;
-		else if (group[pid] > 1) targets = "-" group[pid] " " targets;
+		if (i <= shells) {
+			if (age[pid] + 60 < silent) continue;
+			if (group[pid] == pid) own[pid] = 1;
+			else if (pid in group) shared[group[pid]] = 1;
+		}
+		if (group[pid] in shared) targets = targets " " pid;
+		else if (group[pid] > 1 && (group[pid] in own) == 0) targets = targets " -" group[pid];
 		n = split(children[pid], found);
 		for (j = 1; j <= n; j++) queue[++count] = found[j];
 	}
+	for (leader in own) targets = targets " -" leader;
 	print targets;
 	exit (NR == 0);
 }`
@@ -106,7 +111,7 @@ END {
 // just as well when sshd runs as root. It lists every process because busybox's
 // ps has no -p. With no answer, or a parent that's pid 1 from the start, it
 // can't tell and gives up. It ignores SIGTERM because it's in the group it stops.
-const guardScript = stopFunction + `
+var guardScript = stopFunction + fmt.Sprintf(`
 parent() {
 	ps -A -o pid= -o ppid= 2>/dev/null | while read -r pid ppid; do [ $pid = $PPID ] && echo $ppid; done;
 };
@@ -114,13 +119,16 @@ sshd=$(parent);
 {
 	trap "" TERM;
 	[ $sshd -gt 1 ] || exit;
-	left=60;
+	left=%d;
 	while now=$(parent); [ $now = $sshd ]; do
 		left=$((left - 1));
 		[ $left -gt 0 ] && sleep 1 || exit;
 	done;
 	[ $now ] && stop $PPID 0;
-} </dev/null >/dev/null 2>&1 &`
+} </dev/null >/dev/null 2>&1 &`, guardChecks)
+
+// guardChecks is how often a guard looks, once a second, before it ends.
+const guardChecks = 60
 
 func oneLine(script string) string {
 	return strings.Join(strings.Fields(script), " ")
@@ -139,7 +147,7 @@ type watcher struct {
 
 	mu      sync.Mutex
 	shells  []int
-	guards  []int          // of shells the host's watcher hasn't heard of yet
+	guards  map[int]int    // by shell, the ones the host's watcher hasn't ended yet
 	session *ssh.Session   // nil until the host has started it
 	stdin   io.WriteCloser // the session's
 	closed  bool           // takes no more shells
@@ -241,20 +249,25 @@ func (w *watcher) add(shell, guard int) bool {
 	}
 	w.shells = append(w.shells, shell)
 	if guard > 1 {
-		w.guards = append(w.guards, guard)
+		if w.guards == nil {
+			w.guards = map[int]int{}
+		}
+		w.guards[shell] = guard
 	}
 	w.send()
 	return true
 }
 
-// remove takes a finished command's shell off the list, and ends the watcher
-// with the last one.
+// remove takes a command's shell off the list, and ends the watcher with the
+// last one. The shell's guard ends by itself, and later its pid can be another
+// process's, so that's forgotten too.
 func (w *watcher) remove(shell int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return
 	}
+	delete(w.guards, shell)
 	w.shells = slices.DeleteFunc(w.shells, func(s int) bool { return s == shell })
 	w.closed = len(w.shells) == 0
 	w.send()
@@ -285,7 +298,7 @@ func (w *watcher) send() {
 	for _, guard := range w.guards {
 		_, _ = fmt.Fprintf(w.stdin, "guard%d\n", guard)
 	}
-	w.guards = nil // once each: later the pid can be another process's
+	w.guards = nil // once each, for the same reason as in remove
 	if w.closed {
 		_ = w.stdin.Close()
 		_ = w.session.Signal(ssh.SIGKILL)
@@ -328,6 +341,8 @@ type watchedCommand struct {
 
 	mu      sync.Mutex
 	shell   int
+	guard   int
+	since   time.Time
 	watcher *watcher // nil until the command's shell has said its pid
 	over    bool
 }
@@ -340,8 +355,22 @@ func (w *watchedCommand) started(shell, guard int) {
 	if w.over || shell <= 1 {
 		return
 	}
-	w.shell = shell
+	w.shell, w.guard, w.since = shell, guard, time.Now()
 	w.watcher = w.client.watchShell(shell, guard)
+}
+
+// leave ends the watching of a command that was canceled and is still cleaning
+// up, so that it can finish after rr has exited. The watcher may never have been
+// up to end the command's guard, so this does. After the time a guard can last,
+// its pid may be another process's.
+func (w *watchedCommand) leave() {
+	w.end()
+	w.mu.Lock()
+	guard, since := w.guard, w.since
+	w.mu.Unlock()
+	if guard > 1 && time.Since(since) < 2*guardChecks*time.Second {
+		w.client.execWithin(interruptGrace, fmt.Sprintf("kill -KILL %d 2>/dev/null", guard))
+	}
 }
 
 // end stops watching the command, whether or not it's still running. A shell

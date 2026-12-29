@@ -93,9 +93,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	session.Stderr = stderr
 
 	var reporter *pidReporter
+	watched := &watchedCommand{client: c}
 	remoteCmd := cmd
 	if ctx.Done() != nil {
-		watched := &watchedCommand{client: c}
 		defer watched.end()
 		reporter = newPIDReporter(stderr, watched.started)
 		session.Stderr = reporter
@@ -138,7 +138,8 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 			}
 			// A background process can hold the output open after the command
 			// has exited, so check for the command itself.
-			if timedOut || c.exited(reporter.shell()) {
+			over := timedOut || c.exited(reporter.shell())
+			if over {
 				// Before the wait, for the same reason.
 				c.killGroups(groups)
 				select {
@@ -147,6 +148,9 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 				}
 			}
 			session.Close()
+			if !over {
+				watched.leave()
+			}
 			return 130, ctx.Err()
 		}
 	case runErr := <-done:

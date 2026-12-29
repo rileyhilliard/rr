@@ -14,13 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // removesLock reports whether cmd is the one that removes a held lock.
 func removesLock(cmd string) bool {
-	return strings.HasPrefix(cmd, "d=") && strings.Contains(cmd, "$d/removing")
+	return strings.HasPrefix(cmd, "d=") && strings.Contains(cmd, "$d/removing.")
 }
 
 // beforeRemoval runs hook once, right before conn's first removal command.
@@ -78,7 +79,7 @@ func TestStaleLock_LeftAloneWhenItCameBackToLife(t *testing.T) {
 			require.ErrorIs(t, err, ErrLocked)
 			assert.Equal(t, tt.want, holderCommand(connIn(repoDir), cfg))
 			assert.Equal(t, []string{"rr.lock"}, lockEntries(t, cfg))
-			assert.NoFileExists(t, filepath.Join(LockDir(cfg), "removing"))
+			assert.NoFileExists(t, filepath.Join(LockDir(cfg), "removing.1"))
 		})
 	}
 }
@@ -194,12 +195,12 @@ func TestRemoveLockHeldBy(t *testing.T) {
 			require.NoError(t, os.Remove(filepath.Join(dir, "info.json")))
 		}},
 		{name: "removal that died half-way", setup: func(t *testing.T, dir string) {
-			guard := filepath.Join(dir, "removing")
+			guard := filepath.Join(dir, "removing.1")
 			require.NoError(t, os.WriteFile(guard, nil, 0o644))
 			old(t, guard, 2*removalGuardTTL)
 		}, removed: true},
 		{name: "removal that's about to give up", setup: func(t *testing.T, dir string) {
-			guard := filepath.Join(dir, "removing")
+			guard := filepath.Join(dir, "removing.1")
 			require.NoError(t, os.WriteFile(guard, nil, 0o644))
 			time.AfterFunc(500*time.Millisecond, func() { _ = os.Remove(guard) })
 		}, removed: true},
@@ -229,8 +230,31 @@ func TestRemoveLockHeldBy(t *testing.T) {
 					return
 				}
 				assert.DirExists(t, dir)
-				assert.NoFileExists(t, filepath.Join(dir, "removing"))
+				assert.NoFileExists(t, filepath.Join(dir, "removing.1"))
 			})
 		}
 	}
+}
+
+// Only one run at a time may remove a lock, even when an earlier removal died
+// and left its guard. A release that can't get its turn hasn't released.
+func TestRelease_WaitsForAnotherRemoval(t *testing.T) {
+	cfg, conn := freeLocalLock(t, time.Second)
+	held, err := TryAcquire(conn, cfg, "mine")
+	require.NoError(t, err)
+	leftBehind, live := filepath.Join(LockDir(cfg), "removing.1"), filepath.Join(LockDir(cfg), "removing.2")
+	require.NoError(t, os.WriteFile(leftBehind, nil, 0o644))
+	longAgo := time.Now().Add(-2 * removalGuardTTL)
+	require.NoError(t, os.Chtimes(leftBehind, longAgo, longAgo))
+	require.NoError(t, os.WriteFile(live, nil, 0o644))
+
+	err = held.Release()
+	require.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
+	assert.Contains(t, err.Error(), "another run is removing it")
+	assert.Equal(t, "mine", holderCommand(conn, cfg))
+	assert.FileExists(t, live)
+
+	require.NoError(t, os.Remove(live))
+	require.NoError(t, held.Release())
+	assert.Empty(t, lockEntries(t, cfg))
 }

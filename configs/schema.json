@@ -49,7 +49,11 @@
             "additionalProperties": false,
             "properties": {
               "lockfile": { "type": "string", "description": "Path in the project, such as package-lock.json." },
-              "dirs": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Directories inside the project, such as node_modules/." }
+              "dirs": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^/*(\\./+)*([^/]*[^./]|\\.{3})" },
+                "description": "Directories inside the project, such as node_modules/."
+              }
             }
           }
         },

@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 )
 
 // ownGroupJob starts a background job in a process group of its own, prints
@@ -189,6 +190,7 @@ func TestPIDReporter_GuardStopsCommand(t *testing.T) {
 		{name: "command running", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`},
 		{name: "ignores SIGTERM", command: `trap "" TERM; sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`},
 		{name: "background process in a group of its own", command: `bash -c "set -m; sleep 60 >/dev/null 2>&1 & echo $$ \$!; wait"; :`},
+		{name: "stubborn background process in a group of its own, and a sibling", command: `bash -c "set -m; sh -c \"trap '' TERM; exec sleep 60\" >/dev/null 2>&1 & sleep 0.6; echo $$ \$!; wait" & sleep 0.3; sh -c "sleep 60; :"; :`},
 		{name: "command finished", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!`, otherRuns: true},
 		{name: "no ps", command: `sleep 60 >/dev/null 2>&1 & echo $$ $!; wait; :`, noPS: true, shellRuns: true, otherRuns: true},
 	}
@@ -252,24 +254,61 @@ func TestPIDReporter_ConnectionGoneBeforeCommand(t *testing.T) {
 	assert.NoFileExists(t, started)
 }
 
-// The watcher tells a guard to go, or it would cut short what a command does
-// after Ctrl+C, once rr has exited.
-func TestWatcher_TakesOverFromGuard(t *testing.T) {
-	client := startExecServer(t)
-	startWatched(t, client, "echo $$; sleep 60")
+// A guard that outlived its use would cut short what a command does after
+// Ctrl+C, once rr has exited.
+func TestGuard_EndsBeforeItsCommand(t *testing.T) {
+	old := interruptGrace
+	interruptGrace = 300 * time.Millisecond
+	t.Cleanup(func() { interruptGrace = old })
 
-	guard := exec.Command("sleep", "60")
-	require.NoError(t, guard.Start())
-	ended := make(chan error, 1)
-	go func() { ended <- guard.Wait() }()
-	t.Cleanup(func() { _ = guard.Process.Kill() })
-
-	client.watchShell(os.Getpid(), guard.Process.Pid).remove(os.Getpid())
-	select {
-	case <-ended:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the guard is still running")
+	guardOf := func(shell int) string {
+		out, err := exec.Command("ps", "-A", "-o", "pgid=", "-o", "pid=", "-o", "args=").Output()
+		require.NoError(t, err)
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			leader := strconv.Itoa(shell) // has the guard's script in its own arguments
+			if len(fields) > 1 && fields[0] == leader && fields[1] != leader && strings.Contains(line, "rr-guard") {
+				return line
+			}
+		}
+		return ""
 	}
+	tests := []struct {
+		name   string
+		server execServer
+		cancel bool
+	}{
+		{name: "the watcher is up"},
+		{name: "canceled before the watcher is up", server: execServer{watcherLogin: "sleep 60; "}, cancel: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pid, _, stop := startWatched(t, tt.server.start(t), `trap "" INT; echo $$; while :; do sleep 0.1; done`)
+			if tt.cancel {
+				require.NotEmpty(t, guardOf(pid))
+				stop()
+			}
+			assert.Eventually(t, func() bool { return guardOf(pid) == "" }, 10*time.Second, 50*time.Millisecond, "the guard is still running")
+			assert.True(t, running(pid), "the command was stopped")
+		})
+	}
+}
+
+// A guard ends along with its command, and then its pid is up for grabs.
+func TestWatcher_ForgetsGuardOfFinishedCommand(t *testing.T) {
+	w := &watcher{}
+	w.add(10, 11)
+	w.add(20, 21)
+	w.remove(10)
+
+	r, stdin := io.Pipe()
+	go func() {
+		w.attach(&ssh.Session{}, stdin)
+		_ = stdin.Close()
+	}()
+	sent, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Equal(t, "20\nguard21\n", string(sent))
 }
 
 // The watcher runs under whatever sh and ps the host has.
