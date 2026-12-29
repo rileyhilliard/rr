@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"strings"
@@ -41,7 +42,7 @@ func (c *RequirementsCheck) Run() CheckResult {
 
 	// Check each requirement
 	cache := require.NewCache() // Use fresh cache for doctor
-	results, err := require.CheckAll(c.Conn.Client, &c.Conn.Host, c.Requirements, cache, c.HostName)
+	results, err := require.CheckAll(context.Background(), c.Conn, c.Requirements, cache)
 	if err != nil {
 		// Only the message and the root cause: an error between them can hold
 		// the whole command that ran.
@@ -109,7 +110,7 @@ func (c *RequirementsCheck) Fix() error {
 
 	// Check requirements and install missing ones that have installers
 	cache := require.NewCache()
-	results, err := require.CheckAll(c.Conn.Client, &c.Conn.Host, c.Requirements, cache, c.HostName)
+	results, err := require.CheckAll(context.Background(), c.Conn, c.Requirements, cache)
 	if err != nil {
 		return err
 	}

@@ -42,6 +42,7 @@ const (
 	LockFailed          RequeueReason = "lock_failed"          // it can't be locked at all
 	LockLost            RequeueReason = "lock_lost"            // another run took its lock over
 	SyncFailed          RequeueReason = "sync_failed"          // the project couldn't be synced to it
+	NotAnswering        RequeueReason = "not_answering"        // it's connected, but commands don't come back
 	MissingRequirements RequeueReason = "missing_requirements" // it can't run this one task
 )
 
@@ -111,6 +112,11 @@ type Config struct {
 	// info can't be read), so the CLI can say who the run is waiting on.
 	// Workers call it concurrently.
 	OnLockWait func(hostName string, holder *lock.LockInfo)
+
+	// OnHostSlow, if set, is called when a host has left a lock command
+	// unanswered for host.SlowAnswer, so the CLI can say which one the run is
+	// waiting on. Workers call it concurrently.
+	OnHostSlow func(hostName string)
 
 	// OnYield, if set, is called when a host with subtasks left goes to runs
 	// that were waiting for it. The host carries on with this run after them.

@@ -125,17 +125,22 @@ func (w *WorkflowContext) setupSignalHandler() {
 		cancel(exec.SignalCause{Signal: sig})
 
 		// Second signal force-quits immediately (users expect double Ctrl+C
-		// to kill). Local commands are killed first: exiting doesn't stop
-		// them, since each runs in its own session. A --tty command's
-		// deferred terminal restore never runs past os.Exit, so restore
-		// here or the shell is left in raw mode.
+		// to kill).
 		if _, ok := <-w.signalChan; !ok {
 			return
 		}
-		host.KillLocalCommands()
-		tty.RestoreAll()
-		os.Exit(130)
+		forceQuit()
 	}()
+}
+
+// forceQuit ends rr without waiting for any host. Local commands are killed
+// first: exiting doesn't stop them, since each runs in its own session. A --tty
+// command's deferred terminal restore never runs past os.Exit, so restore here
+// or the shell is left in raw mode.
+func forceQuit() {
+	host.KillLocalCommands()
+	tty.RestoreAll()
+	os.Exit(130)
 }
 
 // GetReporter returns the workflow's phase reporter, lazily initializing if needed.
@@ -728,6 +733,24 @@ func lockWaitingEvent(hostName string, holder *lock.LockInfo, timeout time.Durat
 	})
 }
 
+// hostSlowEvent says that hostName has left the run waiting for an answer for
+// host.SlowAnswer, during phase ("connect" or "lock"). Without it a run on a
+// hung host looks stuck until rr gives up.
+func hostSlowEvent(phase, hostName string) {
+	msg := fmt.Sprintf("'%s' hasn't answered for %s. rr gives up on it after %s.", hostName, host.SlowAnswer, host.AnswerLimit)
+	if PrettyMode() {
+		ui.PrintWarning(msg)
+		return
+	}
+	WritePhaseEvent(PhaseEvent{
+		Type:    "phase",
+		Phase:   phase,
+		Status:  "waiting",
+		Host:    hostName,
+		Details: map[string]interface{}{"message": msg},
+	})
+}
+
 // lockYieldedEvent emits the lock/yielded event: this run let runs that were
 // waiting for hostName have it between two subtasks, and carries on there
 // after them. holder is the run that has it now, nil when unknown.
@@ -1206,7 +1229,7 @@ func requirementsPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	}
 
 	// Check requirements with caching
-	results, err := require.CheckAll(ctx.Conn.Client, &ctx.Conn.Host, reqs, require.GlobalCache(), ctx.Conn.Name)
+	results, err := require.CheckAll(ctx.Context(), ctx.Conn, reqs, require.GlobalCache())
 	if err != nil {
 		return err
 	}

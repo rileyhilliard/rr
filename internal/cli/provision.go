@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -228,7 +229,7 @@ func checkHosts(hostNames []string, hosts map[string]config.Host, projectReqs []
 
 		// Check requirements
 		cache := require.NewCache()
-		checkResults, checkErr := require.CheckAll(client, &hostCfg, result.reqs, cache, name)
+		checkResults, checkErr := require.CheckAll(context.Background(), &host.Connection{Name: name, Client: client, Host: hostCfg}, result.reqs, cache)
 		result.results = checkResults
 		result.checkErr = checkErr
 

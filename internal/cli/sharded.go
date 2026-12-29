@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -246,7 +247,7 @@ func checkTaskTools(resolved *config.ResolvedConfig) func(*host.Connection, para
 		if len(reqs) == 0 {
 			return nil
 		}
-		results, err := require.CheckAll(conn.Client, &conn.Host, reqs, require.GlobalCache(), conn.Name)
+		results, err := require.CheckAll(context.Background(), conn, reqs, require.GlobalCache())
 		if err != nil {
 			return err
 		}

@@ -1,7 +1,9 @@
 package sync
 
 import (
+	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +16,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // sourceMarkerFile is written to the remote sync root before and after every
@@ -216,7 +219,8 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 // equal stamps mean nobody synced to the directory in between.
 //
 // It returns an ErrSync error when the marker exists but can't be read, and
-// when the host can't be asked. A connection that runs in place has no marker.
+// when the host can't be asked, or host.Within's error when the host doesn't
+// answer. A connection that runs in place has no marker.
 func MarkerStamp(conn *host.Connection) (string, error) {
 	if conn == nil || conn.InPlace() || conn.Client == nil {
 		return "", nil
@@ -224,15 +228,18 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 	marker := markerRemotePath(conn)
 	msg := "Couldn't read the sync marker " + marker
 	quoted := util.ShellQuotePreserveTilde(marker)
-	stdout, stderr, exitCode, err := conn.Client.Exec(fmt.Sprintf("if [ -e %s ]; then cat %s; fi", quoted, quoted))
+	answer, err := conn.Ask(context.Background(), answerLimit, fmt.Sprintf("if [ -e %s ]; then cat %s; fi", quoted, quoted))
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return "", err
+	}
 	if err != nil {
 		return "", errors.WrapWithCode(err, errors.ErrSync, msg, "Check the SSH connection to the host.")
 	}
-	if exitCode != 0 {
+	if answer.ExitCode != 0 {
 		return "", errors.New(errors.ErrSync, msg,
-			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(answer.Stderr))))
 	}
-	return string(stdout), nil
+	return string(answer.Stdout), nil
 }
 
 // writeSourceMarker records this sync's provenance on the remote. autoPrune is

@@ -3,7 +3,9 @@ package sync
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +22,10 @@ import (
 	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
+
+// answerLimit is how long a host gets to answer a sync's own short commands.
+// rsync itself has no limit. A var so tests can shorten it.
+var answerLimit = host.AnswerLimit
 
 // controlSocketDir is the directory for SSH ControlMaster sockets.
 // Uses /tmp with per-user namespacing to keep paths short (macOS has a 104-byte
@@ -930,21 +936,24 @@ func remoteDirMtime(conn *host.Connection, remotePath, dir, lockfile string) (mt
 	msg := fmt.Sprintf("Couldn't read the age of remote %s to check it against %s", dir, lockfile)
 	suggestion := fmt.Sprintf("Check that %s on the remote is readable, or delete it there so the next install starts fresh.", remotePath)
 
-	stdout, stderr, exitCode, execErr := conn.Client.Exec(statCmd)
+	answer, execErr := conn.Ask(context.Background(), answerLimit, statCmd)
+	if stderrors.Is(execErr, sshutil.ErrNoAnswer) {
+		return 0, false, execErr
+	}
 	if execErr != nil {
 		return 0, false, errors.WrapWithCode(execErr, errors.ErrSync, msg,
 			"Check the SSH connection to the host and try again.")
 	}
-	if exitCode != 0 {
-		detail := strings.TrimSpace(string(stderr))
+	if answer.ExitCode != 0 {
+		detail := strings.TrimSpace(string(answer.Stderr))
 		if detail == "" {
-			detail = fmt.Sprintf("stat exited with code %d", exitCode)
+			detail = fmt.Sprintf("stat exited with code %d", answer.ExitCode)
 		}
 		return 0, false, errors.New(errors.ErrSync, msg,
 			fmt.Sprintf("Remote error: %s. %s", detail, suggestion))
 	}
 
-	out := strings.TrimSpace(string(stdout))
+	out := strings.TrimSpace(string(answer.Stdout))
 	if out == remoteDirAbsent {
 		return 0, false, nil
 	}
@@ -1021,27 +1030,30 @@ func validateRemoteDir(hostName, remoteDir string) error {
 // The login shell expands the leading tilde, as it does for the path rsync
 // sends. The script itself runs in sh, so the login shell's dialect and
 // aliases don't matter.
-func runRemoteDirScript(client sshutil.SSHClient, hostName, remoteDir, action, script string) error {
-	if err := validateRemoteDir(hostName, remoteDir); err != nil {
+func runRemoteDirScript(conn *host.Connection, remoteDir, action, script string) error {
+	if err := validateRemoteDir(conn.Name, remoteDir); err != nil {
 		return err
 	}
 
 	cmd := fmt.Sprintf("sh -c %s sh %s ~", util.ShellQuote(script), util.ShellQuotePreserveTilde(remoteDir))
-	_, stderr, exitCode, err := client.Exec(cmd)
+	answer, err := conn.Ask(context.Background(), answerLimit, cmd)
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return err
+	}
 	if err != nil {
 		return errors.WrapWithCode(err, errors.ErrSync,
 			fmt.Sprintf("Couldn't %s remote directory", action),
 			"Check your SSH connection.")
 	}
-	if exitCode == unsafeRemoteDirExit {
+	if answer.ExitCode == unsafeRemoteDirExit {
 		return errors.New(errors.ErrConfig,
-			fmt.Sprintf("Host '%s' has an unsafe 'dir': '%s' is the login user's home directory, or a directory that contains it", hostName, remoteDir),
+			fmt.Sprintf("Host '%s' has an unsafe 'dir': '%s' is the login user's home directory, or a directory that contains it", conn.Name, remoteDir),
 			"Sync deletes everything in it that isn't in the project. Set 'dir' to a directory just for the project, like ~/rr/${PROJECT}.")
 	}
-	if exitCode != 0 {
+	if answer.ExitCode != 0 {
 		return errors.New(errors.ErrSync,
 			fmt.Sprintf("Couldn't %s remote directory %s", action, remoteDir),
-			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(stderr))))
+			fmt.Sprintf("Remote error: %s", strings.TrimSpace(string(answer.Stderr))))
 	}
 	return nil
 }
@@ -1049,9 +1061,10 @@ func runRemoteDirScript(client sshutil.SSHClient, hostName, remoteDir, action, s
 // CheckRemoteDir returns an error unless it's safe to delete remoteDir, a
 // host's expanded dir: ErrConfig when it is the filesystem root, the login
 // user's home directory or a parent of it, ErrSync when the host couldn't
-// answer. A directory that doesn't exist is safe.
-func CheckRemoteDir(client sshutil.SSHClient, hostName, remoteDir string) error {
-	return runRemoteDirScript(client, hostName, remoteDir, "check", checkRemoteDirScript)
+// run the check, host.Within's error when it doesn't answer. A directory that
+// doesn't exist is safe.
+func CheckRemoteDir(conn *host.Connection, remoteDir string) error {
+	return runRemoteDirScript(conn, remoteDir, "check", checkRemoteDirScript)
 }
 
 // ensureRemoteDir creates the remote sync directory if it doesn't exist.
@@ -1075,7 +1088,7 @@ func ensureRemoteDir(conn *host.Connection) error {
 	// Some rsync builds before 3.2.4 don't escape these, so the remote shell
 	// cuts the path rsync sends there and rsync writes to the first part.
 	if end := strings.IndexAny(remoteDir, " ;&|<>()"); end > 0 {
-		err := CheckRemoteDir(conn.Client, conn.Name, remoteDir[:end])
+		err := CheckRemoteDir(conn, remoteDir[:end])
 		if errors.IsCode(err, errors.ErrConfig) {
 			return errors.New(errors.ErrConfig,
 				fmt.Sprintf("Host '%s' has an unsafe 'dir': some rsync versions cut '%s' off after '%s', which is the login user's home directory or contains it", conn.Name, remoteDir, remoteDir[:end]),
@@ -1085,6 +1098,6 @@ func ensureRemoteDir(conn *host.Connection) error {
 			return err
 		}
 	}
-	return runRemoteDirScript(conn.Client, conn.Name, remoteDir,
+	return runRemoteDirScript(conn, remoteDir,
 		"create", createRemoteDirScript+checkRemoteDirScript)
 }

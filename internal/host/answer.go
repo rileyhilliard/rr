@@ -12,6 +12,14 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
+// AnswerLimit is how long a host gets to answer one of rr's own short commands.
+// They take milliseconds, or a few seconds on a busy machine with a slow login
+// shell, so a host that needs longer is hung.
+const AnswerLimit = 20 * time.Second
+
+// SlowAnswer is how long a host can keep rr waiting before rr says so.
+const SlowAnswer = 5 * time.Second
+
 // stopGrace is how long a command that's under way gets to finish once the
 // caller's context has ended. A host that works needs milliseconds, and cutting
 // a lock command short would leave rr not knowing what it did. A var so tests

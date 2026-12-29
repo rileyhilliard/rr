@@ -12,10 +12,9 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// answerLimit is how long a host gets to answer one lock command. They take
-// milliseconds, or a few seconds on a busy machine with a slow login shell, so
-// a host that needs longer is hung. A var so tests can shorten it.
-var answerLimit = 20 * time.Second
+// answerLimit is how long a host gets to answer one lock command. A var so
+// tests can shorten it.
+var answerLimit = host.AnswerLimit
 
 // removalExtra is what removing a lock may take on top of that: the host can
 // wait for another removal (removalWaitSeconds), and then stop what the lock's
@@ -24,7 +23,7 @@ var removalExtra = 20 * time.Second
 
 // slowAnswer is how long a command goes unanswered before WithSlowFunc's
 // callback hears of it.
-var slowAnswer = 5 * time.Second
+var slowAnswer = host.SlowAnswer
 
 // SetAnswerLimitForTesting sets how long a host gets to answer a lock command,
 // with the slow notice at a quarter of it, and returns a func that restores
