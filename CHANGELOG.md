@@ -11,7 +11,7 @@ Update rr on every machine that shares your hosts. The lock fixes below only hol
 
 ### Changed
 
-- When `fail_fast`, Ctrl+C or a timeout ends a parallel or sharded run early, the subtasks that never ran are counted as `skipped`, and `total` includes them. The run used to report only the ones that had finished. `--pretty` says how many didn't run. (#300)
+- When `fail_fast` ends a parallel or sharded run early, the subtasks that never ran are counted as `skipped`, and `total` includes them. The run used to report only the ones that had finished. `--pretty` says how many didn't run. (#300)
 - `sync.invalidations` rejects a directory that isn't inside the project, like `""`, `.` or `../other`, as a config error.
 
 ### Fixed
