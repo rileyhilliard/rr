@@ -124,6 +124,8 @@ type TaskExecutionResult struct {
 	Duration time.Duration
 	Error    error
 
+	SetupDuration time.Duration // the part of Duration the task's setup took
+
 	ownTimeout bool // stopped by its own timeout, not the whole run's
 }
 
@@ -356,6 +358,9 @@ func (e *Executor) executeTask(ctx context.Context, taskName string) *TaskExecut
 
 	taskResult, err := exec.ExecuteTask(ctx, e.conn, &task, nil, mergedEnv, e.opts.WorkDir, e.opts.Stdout, e.opts.Stderr, execOpts)
 	result.Duration = time.Since(start)
+	if taskResult != nil {
+		result.SetupDuration = taskResult.SetupDuration
+	}
 
 	switch {
 	case stderrors.Is(err, context.DeadlineExceeded):

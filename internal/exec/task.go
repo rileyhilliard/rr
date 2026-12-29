@@ -23,6 +23,9 @@ type TaskResult struct {
 	StepResults []StepResult // Results for each step (nil for single-command tasks)
 	FailedStep  int          // Index of first failed step (-1 if none)
 	SetupFailed bool         // The task's setup failed with ExitCode, so nothing else ran
+	// SetupDuration is how long the task's setup took. SetupCommands share a
+	// shell with each command, so they aren't in it.
+	SetupDuration time.Duration
 }
 
 // StepResult contains the result of a single step execution.
@@ -87,13 +90,15 @@ func ExecuteTask(ctx context.Context, conn *host.Connection, task *config.TaskCo
 		if err != nil {
 			return nil, err
 		}
-		if failed, err := runTaskSetup(ctx, conn, task, env, workDir, opts, stdout, stderr); failed != nil {
-			return failed, err
+		setup, err := runTaskSetup(ctx, conn, task, env, workDir, opts, stdout, stderr)
+		if setup.SetupFailed {
+			return setup, err
 		}
 		exitCode, err := executeCommand(ctx, conn, cmd, env, workDir, opts, stdout, stderr)
 		return &TaskResult{
-			ExitCode:   exitCode,
-			FailedStep: -1,
+			ExitCode:      exitCode,
+			FailedStep:    -1,
+			SetupDuration: setup.SetupDuration,
 		}, err
 	}
 
@@ -104,23 +109,29 @@ func ExecuteTask(ctx context.Context, conn *host.Connection, task *config.TaskCo
 			"Add a 'run' command or 'steps' to your task config.")
 	}
 
-	if failed, err := runTaskSetup(ctx, conn, task, env, workDir, opts, stdout, stderr); failed != nil {
-		return failed, err
+	setup, err := runTaskSetup(ctx, conn, task, env, workDir, opts, stdout, stderr)
+	if setup.SetupFailed {
+		return setup, err
 	}
-	return executeSteps(ctx, conn, task.Steps, env, workDir, opts, stdout, stderr)
+	result, err := executeSteps(ctx, conn, task.Steps, env, workDir, opts, stdout, stderr)
+	result.SetupDuration = setup.SetupDuration
+	return result, err
 }
 
-// runTaskSetup runs the task's setup command, if it has one. It returns the
-// task's result when the setup failed, and nil when the task can go on.
+// runTaskSetup runs the task's setup command, if it has one. When it failed,
+// what it returns is the task's result.
 func runTaskSetup(ctx context.Context, conn *host.Connection, task *config.TaskConfig, env map[string]string, workDir string, opts *TaskExecOptions, stdout, stderr io.Writer) (*TaskResult, error) {
 	if task.Setup == "" {
-		return nil, nil
+		return &TaskResult{FailedStep: -1}, nil
 	}
+	start := time.Now()
 	exitCode, err := executeCommand(ctx, conn, task.Setup, env, workDir, opts, stdout, stderr)
-	if err == nil && exitCode == 0 {
-		return nil, nil
-	}
-	return &TaskResult{ExitCode: exitCode, FailedStep: -1, SetupFailed: true}, err
+	return &TaskResult{
+		ExitCode:      exitCode,
+		FailedStep:    -1,
+		SetupFailed:   err != nil || exitCode != 0,
+		SetupDuration: time.Since(start),
+	}, err
 }
 
 // ApplyTaskArgs merges extra CLI args into a task's run command.

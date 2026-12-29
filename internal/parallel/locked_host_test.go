@@ -2,6 +2,7 @@ package parallel
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"io"
 	"os"
@@ -520,6 +521,9 @@ func TestPinToUnknownHost_FailsTheSubtask(t *testing.T) {
 		TaskInfo{Name: "lost", Command: "true", AllowedHosts: []string{"elsewhere"}})
 
 	assert.Equal(t, []string{"lost@none!"}, ranOn(result))
+	data, err := json.Marshal(result.Timing.Tasks)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"task":"lost","host":"none","exec_s":0}]`, string(data))
 	assert.ErrorContains(t, result.TaskResults[0].Error, "no available host allowed for this task")
 }
 
@@ -658,4 +662,36 @@ func TestUnreachableHost_ReportedWithoutHoldingSubtasks(t *testing.T) {
 		assert.Equal(t, []string{"one@b", "two@b"}, ranOn(result))
 		assert.Equal(t, map[string]string{"a": ""}, f.requeues)
 	})
+}
+
+func TestTimingLateHost(t *testing.T) {
+	start := time.Now()
+	f := newLockFleet(t, time.Hour, "a", "b")
+	held := f.hold("a")
+	f.when(func() bool { return f.ended(2) && f.waiting("a")() }, func() {
+		assert.NoError(t, held.Release())
+	})
+
+	result := f.run(t.Context(), Config{StartTime: start}, []string{"a", "b"},
+		TaskInfo{Name: "late", Command: "true", AllowedHosts: []string{"a"}},
+		TaskInfo{Name: "shard-1", Command: "true", AllowedHosts: []string{"b"}},
+		TaskInfo{Name: "shard-2", Command: "true", AllowedHosts: []string{"b"}})
+	require.Equal(t, 3, result.Passed)
+	timing := result.Timing
+	require.Len(t, timing.Tasks, 3)
+	var total float64
+	for i, name := range []string{"late", "shard-1", "shard-2"} {
+		task := timing.Tasks[i]
+		assert.Equal(t, name, task.Task)
+		require.NotNil(t, task.Start)
+		tr := resultFor(t, result, name)
+		assert.InDelta(t, tr.StartTime.Sub(start).Seconds(), *task.Start, 0.00051, "offset from invocation for %s", name)
+		assert.InDelta(t, tr.Duration.Seconds(), task.Exec, 0.00051)
+		total += task.Exec
+	}
+	assert.Greater(t, *timing.Tasks[2].Start, *timing.Tasks[1].Start)
+	assert.Positive(t, timing.Hosts["a"].Queue)
+	assert.Zero(t, timing.Hosts["b"].Queue)
+	assert.InDelta(t, total, timing.Exec, 0.00001)
+	assert.InDelta(t, timing.Tasks[1].Exec+timing.Tasks[2].Exec, timing.Hosts["b"].Exec, 0.00001)
 }

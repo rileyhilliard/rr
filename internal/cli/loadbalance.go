@@ -512,11 +512,15 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 	if waitTimeout <= 0 {
 		waitTimeout = defaultHostWait
 	}
-	deadline := time.Now().Add(waitTimeout)
+	waitStart := time.Now()
+	deadline := waitStart.Add(waitTimeout)
 	tickets := joinQueues(ctx, lockedHosts, lockCfg, command)
 	spinner := startHostWait(holders, waitTimeout)
 	var chosen *host.Connection
-	defer func() { finishHostWait(lockedHosts, tickets, spinner, chosen) }()
+	defer func() {
+		ctx.durations.Queue += time.Since(waitStart)
+		finishHostWait(lockedHosts, tickets, spinner, chosen)
+	}()
 
 	waitCtx := ctx.Context()
 	for {
@@ -696,6 +700,9 @@ func buildAllHostsLockedError(lockedHosts []hostAttempt, timeout time.Duration) 
 //
 // This avoids syncing to a host we can't lock.
 func setupWorkflowLoadBalanced(ctx *WorkflowContext, opts WorkflowOptions) error {
+	start := time.Now()
+	defer func() { ctx.durations.Connect = time.Since(start) - ctx.durations.Queue }()
+
 	if !PrettyMode() {
 		return setupWorkflowLoadBalancedStructured(ctx, opts)
 	}

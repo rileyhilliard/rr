@@ -25,6 +25,7 @@ import (
 // it, so its state needs no lock.
 type hostWorker struct {
 	orchestrator *Orchestrator
+	durations    PhaseDurations
 	hostName     string
 	host         config.Host
 	conn         *host.Connection
@@ -55,7 +56,9 @@ func (w *hostWorker) ensureConnection() error {
 			"The network dropped or the machine running rr slept. Run 'rr doctor' to check the host.")
 	}
 
+	start := time.Now()
 	conn, err := w.orchestrator.connect(w.hostName, w.host)
+	w.durations.Connect += time.Since(start)
 	if err != nil {
 		return err
 	}
@@ -107,9 +110,11 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 	}
 	w.hostLock = nil
 
+	var waiting time.Time
 	opts := []lock.AcquireOption{
 		lock.WithContext(ctx),
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			waiting = time.Now()
 			w.reportLockWait(holder)
 			onWait()
 		}),
@@ -123,7 +128,9 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 		opts = append(opts, lock.WithReturn())
 	}
 	// Acquire lock with placeholder - UpdateCommand is called per-task with actual task name
+	start := time.Now()
 	hostLock, err := lock.Acquire(w.conn, lockCfg, "starting...", opts...)
+	w.durations.AddLock(start, waiting)
 	if err != nil {
 		return err
 	}
@@ -140,6 +147,7 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 // syncs and sets up again.
 func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
 	lockCfg := w.lockConfig()
+	start := time.Now()
 	yielded, err := w.hostLock.Yield(ctx, lockCfg,
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
 			w.reportYield(holder)
@@ -148,6 +156,9 @@ func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
 		lock.WithWarnFunc(w.reportLockWarning),
 		lock.WithSlowFunc(w.reportHostSlow),
 	)
+	if yielded {
+		w.durations.Queue += time.Since(start)
+	}
 	if err != nil {
 		return err
 	}
@@ -306,7 +317,10 @@ func (w *hostWorker) ensureSync() error {
 	// Perform sync. The caller's options carry the invalidation, provenance
 	// and prune callbacks, so a parallel sync reports the same notices as a
 	// single run.
-	if err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions()); err != nil {
+	start := time.Now()
+	err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions())
+	w.durations.Sync += time.Since(start)
+	if err != nil {
 		return err
 	}
 	// An unreadable marker costs another sync after a yield. A host
@@ -333,7 +347,9 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
 	return w.setups.ensure(w.orchestrator.config.Setup, task, func(command string, env map[string]string) error {
 		var stdout, stderr bytes.Buffer
+		start := time.Now()
 		exitCode, err := w.execCommand(ctx, command, env, w.remoteDir(), &stdout, &stderr)
+		w.durations.Setup += time.Since(start)
 		return setupError(exitCode, err, stdout.String()+stderr.String())
 	})
 }
@@ -371,13 +387,15 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 		workDir = w.remoteDir()
 	}
 
-	result := w.newResult(task)
 	log, closeLog := w.orchestrator.config.openLog(task)
 	defer closeLog()
 	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, log)
 	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, log)
 	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
+	result := w.newResult(task)
 	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
+	result.EndTime = time.Now()
+	result.Duration = result.EndTime.Sub(result.StartTime)
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		exitCode, err = config.TimeoutExitCode, w.orchestrator.config.timeoutError(task, err)
 	} else {
@@ -387,8 +405,6 @@ func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
 	result.ExitCode = exitCode
 	result.Error = err
 	result.Output = append(stdout.finish(), stderr.finish()...)
-	result.EndTime = time.Now()
-	result.Duration = result.EndTime.Sub(result.StartTime)
 	return result
 }
 

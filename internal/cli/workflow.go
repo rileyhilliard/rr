@@ -21,6 +21,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/rileyhilliard/rr/internal/require"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/tty"
@@ -68,6 +69,7 @@ type WorkflowContext struct {
 	ResultDetails map[string]interface{}
 
 	// Internal state
+	durations       parallel.PhaseDurations
 	target          execTarget // local or remote, decided once in loadAndValidateConfig
 	selector        *host.Selector
 	signalChan      chan os.Signal
@@ -346,6 +348,7 @@ func selectHostInteractively(ctx *WorkflowContext, preferredHost string, quiet b
 // connectPhase handles the connection phase of the workflow.
 func connectPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	connectStart := time.Now()
+	defer func() { ctx.durations.Connect += time.Since(connectStart) }()
 
 	// Resolve preferred host using resolution order
 	preferredHost := opts.Host
@@ -495,6 +498,7 @@ func syncPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	}
 
 	syncStart := time.Now()
+	defer func() { ctx.durations.Sync += time.Since(syncStart) }()
 
 	if !PrettyMode() {
 		return syncStructured(ctx, syncStart)
@@ -678,6 +682,7 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	hostName := ctx.Conn.Name
 	lockStart := time.Now()
+	var waiting time.Time
 	acquireOpts := []lock.AcquireOption{
 		lock.WithContext(ctx.Context()),
 		ctx.lockWarnings(lockWarn(hostName)),
@@ -691,8 +696,10 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 		ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
 			slowHostNotice("lock", hostName, lockSpinner),
 			lock.WithWaitFunc(func(holder *lock.LockInfo) {
+				waiting = time.Now()
 				lockSpinner.SetLabel(lockWaitMessage(hostName, holder, lockCfg.Timeout))
 			}))...)
+		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {
 			lockSpinner.Fail()
 			return err
@@ -712,8 +719,10 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
 		slowHostNotice("lock", hostName, nil),
 		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			waiting = time.Now()
 			lockWaitingEvent(hostName, holder, lockCfg.Timeout)
 		}))...)
+	ctx.durations.AddLock(lockStart, waiting)
 	if err != nil {
 		reporter.PhaseFailed("lock", err)
 		return err
