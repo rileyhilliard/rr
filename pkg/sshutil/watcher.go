@@ -329,19 +329,59 @@ func (w *watcher) send() {
 	}
 }
 
-// sessionOpenLimit is how long a host gets to open a session. It takes one round
-// trip. A var so tests can shorten it.
+// sessionOpenLimit is how long a host gets to open a session, including a
+// retry after a refusal. A var so tests can shorten it.
 var sessionOpenLimit = 15 * time.Second
 
-// openSession opens a session for a command. When the host refuses one more,
-// it takes back the watcher's and tries again: running a command matters more
-// than watching the others. Until it has, it stands in for the connection's
-// watcher, so that a new one can't take the session first. The wait for the
-// session is over when the connection drops or ctx ends.
+// openSession waits up to sessionOpenLimit for a command's session. SSH can't
+// cancel an open without closing the connection other commands are using.
 func (c *Client) openSession(ctx context.Context) (*ssh.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("opening SSH session: %w", err)
+	}
+	openCtx, cancel := context.WithTimeout(ctx, sessionOpenLimit)
+	defer cancel()
+
+	type result struct {
+		session *ssh.Session
+		err     error
+	}
+	// Only hand the session over if the caller is still waiting for it.
+	opened := make(chan result)
+	go func() {
+		session, err := c.openWithRetry(openCtx)
+		if openCtx.Err() == nil {
+			select {
+			case opened <- result{session, err}:
+				return
+			case <-openCtx.Done():
+			}
+		}
+		if session != nil {
+			if err := session.Close(); err != nil {
+				watchLog.Debug("couldn't close a late session on %s: %v", c.Host, err)
+			}
+		}
+	}()
+
+	select {
+	case r := <-opened:
+		return r.session, r.err
+	case <-openCtx.Done():
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("opening SSH session: %w", err)
+		}
+		return nil, fmt.Errorf("opening SSH session: %w", ErrNoAnswer)
+	}
+}
+
+// openWithRetry takes back the watcher's session if the host refuses one
+// more. Until the retry finishes it stands in for the connection's watcher,
+// so that a new one can't take the session first.
+func (c *Client) openWithRetry(ctx context.Context) (*ssh.Session, error) {
 	session, err := c.newSSHSession()
 	var refused *ssh.OpenChannelError
-	if !stderrors.As(err, &refused) {
+	if !stderrors.As(err, &refused) || ctx.Err() != nil {
 		return session, err
 	}
 	standIn := &watcher{closed: true, ended: make(chan struct{})}
@@ -357,9 +397,13 @@ func (c *Client) openSession(ctx context.Context) (*ssh.Session, error) {
 		}
 	}
 	// sshd frees the session only after it has handled everything it received
-	// along with the close, so wait for an answer before asking again. If this
-	// fails, so does the open.
-	_, _, _ = c.SendRequest("keepalive@openssh.com", true, nil)
+	// along with the close, so wait for an answer before asking again.
+	if _, _, err := c.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+		return nil, fmt.Errorf("waiting to retry the session open: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return c.newSSHSession()
 }
 

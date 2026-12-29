@@ -62,9 +62,7 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
 		}
-		return -1, errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't create an SSH session",
-			"The connection might have dropped. Try reconnecting.")
+		return -1, sessionOpenError(err)
 	}
 	defer session.Close()
 
