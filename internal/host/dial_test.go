@@ -359,7 +359,7 @@ func TestRaceAliases_LateKeyCannotReplaceAnActiveLogin(t *testing.T) {
 // Use the non-cancelable dial so the waiting callback and any late client
 // have to be released by DialAliases itself.
 func uncancelableProbe(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
-	return probeAndConnectWhen(context.Background(), alias, timeout, mayLogIn)
+	return probeAndConnectWhen(context.Background(), alias, timeout, false, nil, mayLogIn)
 }
 
 func TestRaceAliases_FailedLoginReleasesWaitingAlias(t *testing.T) {
@@ -495,4 +495,21 @@ func TestRaceAliases_EarliestWaitingAliasGetsNextTurn(t *testing.T) {
 	race[2].phase = failed
 	index, _ = race.next(now)
 	assert.Equal(t, 0, index, "the first waiting alias gets a turn after a failure")
+}
+
+func TestDialAliases_ContextEndsTheDial(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var events []ConnectionEvent
+	_, err := DialAliases("box", []string{"lan", "vpn"}, DialOptions{
+		Context: ctx,
+		OnEvent: func(e ConnectionEvent) { events = append(events, e) },
+		Dial: func(string, time.Duration, func() error) (*sshutil.Client, time.Duration, error) {
+			cancel()
+			return nil, 0, ctx.Err()
+		},
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+	require.Len(t, events, 1, "a stopped dial isn't a failure, and the next alias isn't tried")
+	assert.Equal(t, EventTrying, events[0].Type)
 }

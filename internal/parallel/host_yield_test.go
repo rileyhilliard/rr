@@ -42,7 +42,7 @@ func (f *lockFleet) queueUp(name, dir string, use func()) {
 	f.t.Helper()
 	h := f.hosts[name]
 	h.Dir = dir
-	conn, err := f.connect(name, h)
+	conn, err := f.connect(f.t.Context(), name, h)
 	require.NoError(f.t, err)
 	cfg := f.lockCfg
 	cfg.Timeout = time.Hour
@@ -303,7 +303,7 @@ func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
 			orch.connect = f.connect
 			w := &hostWorker{orchestrator: orch, hostName: "a", host: f.hosts["a"]}
 			defer w.close()
-			require.NoError(t, w.ensureConnection())
+			require.NoError(t, w.ensureConnection(t.Context()))
 			require.NoError(t, w.acquireLock(t.Context(), func() {}))
 			w.synced, w.marker = true, tt.ours
 			w.setups.byCommand = map[string]error{"npm ci": nil}

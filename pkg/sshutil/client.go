@@ -31,6 +31,9 @@ type Client struct {
 	Host    string // The original host/alias used to connect
 	Address string // The resolved address (host:port)
 	jobs    jobRecord
+
+	firstAnswer      sync.Once
+	answered, closed func()
 }
 
 // matchWarningOnce ensures the SSH config Match directive warning is only shown once per process.
@@ -324,8 +327,17 @@ func authUnfinished(host, address string) error {
 		fmt.Sprintf("Your SSH agent may be waiting for you. Look for an approval prompt or a security key to touch, then try again. To see where it stops: ssh -v %s", SSHCommandTarget(host)))
 }
 
+// OnFirstAnswer sets hooks before the client is shared. Exactly one runs:
+// answered on the first output or exit status, or closed if Close comes first.
+func (c *Client) OnFirstAnswer(answered, closed func()) {
+	c.answered, c.closed = answered, closed
+}
+
 // Close closes the SSH connection.
 func (c *Client) Close() error {
+	if c.closed != nil {
+		c.firstAnswer.Do(c.closed)
+	}
 	if c.Client == nil {
 		return nil
 	}

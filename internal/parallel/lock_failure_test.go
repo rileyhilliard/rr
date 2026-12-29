@@ -287,11 +287,11 @@ func TestOrchestrator_ConnectionDroppedWhileLockingHandsItsWorkOver(t *testing.T
 		OnRequeue: func(_, _ string, _ RequeueReason, cause error) { causes = append(causes, cause) },
 	})
 	connectReal := orch.connect
-	orch.connect = func(name string, h config.Host) (*host.Connection, error) {
+	orch.connect = func(ctx context.Context, name string, h config.Host) (*host.Connection, error) {
 		if name == "a" {
 			return &host.Connection{Name: "a", Client: client}, nil
 		}
-		return connectReal(name, h)
+		return connectReal(ctx, name, h)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

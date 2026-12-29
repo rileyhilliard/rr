@@ -31,7 +31,7 @@ func (w *hostWorker) run(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	if err := w.ensureConnection(); err != nil {
+	if err := w.ensureConnection(ctx); err != nil {
 		w.leaveUnavailable(ctx, ConnectFailed, err)
 		return
 	}
@@ -286,7 +286,7 @@ func (w *hostWorker) failedCheck(ctx context.Context, task *scheduledTask, err e
 		w.leaveWithTask(ctx, task, ConnectionLost, err)
 		return false
 	}
-	if lost := w.ensureConnection(); lost != nil {
+	if lost := w.checkConnection(); lost != nil {
 		w.leaveWithTask(ctx, task, ConnectionLost, lost)
 		return false
 	}

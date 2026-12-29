@@ -306,6 +306,7 @@ func setupHostSelector(ctx *WorkflowContext, opts WorkflowOptions) {
 		ctx.selector = host.NewSelector(projectHosts)
 		ctx.selector.SetHostOrder(hostOrder)
 	}
+	ctx.selector.SetContext(ctx.Context())
 	ctx.selector.SetLocalFallback(localFallback)
 	ctx.selector.SetLocalHost(config.LocalHost(ctx.Resolved))
 

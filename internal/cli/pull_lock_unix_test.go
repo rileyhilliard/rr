@@ -24,6 +24,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -477,4 +478,20 @@ func TestPull_ErrorCauseHasRsyncsOwnError(t *testing.T) {
 	assert.Equal(t, ErrCodeRsyncFailed, result.Code)
 	assert.Equal(t, "Partial transfer due to error", result.Message)
 	assert.Equal(t, `exit status 23: rsync: [sender] send_files failed to open "/srv/secret": Permission denied (13)`, result.Cause)
+}
+
+// rsync logs in on its own, so rr's connection carries no command unless Pull
+// sends one. Without an answer two long pulls would pause a healthy host.
+func TestPull_ReportsThatTheHostAnswered(t *testing.T) {
+	startPullTestHost(t, "exit 0")
+	prev := logins.Default
+	t.Cleanup(func() { logins.Default = prev })
+	now := time.Now()
+	logins.Default = &logins.Limiter{Now: func() time.Time {
+		now = now.Add(6 * time.Second) // every pull takes longer than the grace for an answer
+		return now
+	}}
+	for range 3 {
+		require.NoError(t, Pull(PullOptions{Patterns: []string{"report.txt"}, Dest: t.TempDir()}))
+	}
 }

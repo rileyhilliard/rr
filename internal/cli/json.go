@@ -166,12 +166,17 @@ func ErrorToJSON(err error) *JSONError {
 	// Check if it's our structured error type (handles wrapped errors)
 	var rrErr *errors.Error
 	if stderrors.As(err, &rrErr) {
-		return &JSONError{
+		detail := &JSONError{
 			Code:       publicCode(rrErr),
 			Message:    rrErr.Message,
 			Cause:      causeText(rrErr),
 			Suggestion: rrErr.Suggestion,
 		}
+		var refusal *lookRefusal
+		if stderrors.As(err, &refusal) {
+			detail.Details = map[string]int{"retry_after_seconds": refusal.retrySeconds}
+		}
+		return detail
 	}
 
 	// Check if it's a probe error (SSH-related, handles wrapped errors)

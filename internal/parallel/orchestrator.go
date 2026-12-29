@@ -30,7 +30,7 @@ type Orchestrator struct {
 	resolved *config.ResolvedConfig
 
 	// connect opens a host's connection. Tests replace it.
-	connect func(hostName string, h config.Host) (*host.Connection, error)
+	connect func(ctx context.Context, hostName string, h config.Host) (*host.Connection, error)
 
 	outputMgr *OutputManager
 	schedule  *schedule

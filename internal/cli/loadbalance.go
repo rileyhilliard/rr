@@ -256,6 +256,10 @@ func tryHosts(ctx *WorkflowContext, opts WorkflowOptions, hostNames []string, co
 		attempt := hostAttempt{hostName: name}
 		var lck *lock.Lock
 		attempt.conn, attempt.connErr = connect(name)
+		if rrerrors.IsCode(attempt.connErr, rrerrors.ErrInterrupted) {
+			closeHostsExcept(lockedHosts, nil)
+			return nil, attempt.connErr
+		}
 		if attempt.connErr == nil && needsLock {
 			var err error
 			lck, err = attempt.tryLock(ctx, lockCfg, opts.Command)

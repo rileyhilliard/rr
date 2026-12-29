@@ -231,6 +231,7 @@ func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeT
 	go func() {
 		selector := host.NewSelector(map[string]config.Host{name: hostCfg})
 		selector.SetTimeout(probeTimeout)
+		selector.SetContext(ctx)
 		conn, err := selector.SelectHost(name)
 		if err != nil {
 			answer <- unreachableHost(name, err)

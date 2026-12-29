@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"sort"
@@ -736,7 +737,7 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
 	var connErr error
 	for _, sshAlias := range hostConfig.SSH {
 		client, _, connErr = host.ProbeAndConnect(sshAlias, 10*time.Second)
-		if connErr == nil {
+		if connErr == nil || stderrors.Is(connErr, sshutil.ErrNoAnswer) {
 			break
 		}
 	}

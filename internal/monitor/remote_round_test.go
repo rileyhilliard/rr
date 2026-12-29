@@ -843,3 +843,24 @@ func TestPool_StoreConnectionKeepsThePooledOne(t *testing.T) {
 	assert.False(t, h.dialed()[0].closed.Load())
 	assert.True(t, h.dialed()[1].closed.Load())
 }
+
+// Pool.dial sets the hook. Without an answer the login limit takes the host
+// for one that hangs, and refuses the next commands on it.
+func TestCollect_ReportsThatTheHostAnswered(t *testing.T) {
+	c, h := newFakeHostCollector(t)
+	h.fail.Store(true) // even when the metrics fail
+	var answers, unanswered atomic.Int32
+	c.pool.dial = func(alias string) (*sshutil.Client, string, error) {
+		client, via, err := h.dial(alias)
+		if err == nil {
+			client.OnFirstAnswer(func() { answers.Add(1) }, func() { unanswered.Add(1) })
+		}
+		return client, via, err
+	}
+	for range 2 {
+		<-startRounds(t.Context(), c, 1)[0]
+	}
+	c.Close()
+	assert.EqualValues(t, 1, answers.Load())
+	assert.Zero(t, unanswered.Load())
+}

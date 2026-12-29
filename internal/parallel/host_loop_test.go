@@ -146,7 +146,7 @@ func TestHostLoop_BusyHostSyncsOnce(t *testing.T) {
 
 func TestHostLoop_AfterTaskRunsUnderTheLock(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
-	conn, err := f.connect("a", f.hosts["a"])
+	conn, err := f.connect(t.Context(), "a", f.hosts["a"])
 	require.NoError(t, err)
 	var after []string
 	result := f.run(context.Background(), Config{AfterTask: func(_ context.Context, task TaskInfo, result TaskResult) {
@@ -249,7 +249,7 @@ func TestClaimHost_FailsWhenTheLockIsGone(t *testing.T) {
 	orch.connect = f.connect
 	w := &hostWorker{orchestrator: orch, hostName: "a", host: f.hosts["a"]}
 	defer w.close()
-	require.NoError(t, w.ensureConnection())
+	require.NoError(t, w.ensureConnection(t.Context()))
 	require.NoError(t, w.acquireLock(t.Context(), func() {}))
 	require.NoError(t, w.claimHost("one"))
 

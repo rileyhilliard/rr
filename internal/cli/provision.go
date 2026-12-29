@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -201,8 +202,8 @@ func checkHosts(hostNames []string, hosts map[string]config.Host, projectReqs []
 			client = host.NewLocalClient()
 		}
 		for _, sshAlias := range hostCfg.SSH {
-			client, connErr = sshutil.Dial(sshAlias, 10*time.Second)
-			if connErr == nil {
+			client, _, connErr = host.ProbeAndConnect(sshAlias, 10*time.Second)
+			if connErr == nil || stderrors.Is(connErr, sshutil.ErrNoAnswer) {
 				break
 			}
 		}

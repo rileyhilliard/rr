@@ -115,7 +115,7 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 	return f
 }
 
-func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error) {
+func (f *lockFleet) connect(_ context.Context, name string, h config.Host) (*host.Connection, error) {
 	if wait := f.dialing[name]; wait != nil {
 		wait()
 	}
@@ -145,7 +145,7 @@ func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error
 // hold takes a host's lock as another run would.
 func (f *lockFleet) hold(name string) *lock.Lock {
 	f.t.Helper()
-	conn, err := f.connect(name, f.hosts[name])
+	conn, err := f.connect(f.t.Context(), name, f.hosts[name])
 	require.NoError(f.t, err)
 	held, err := lock.TryAcquire(conn, f.lockCfg, "other run")
 	require.NoError(f.t, err)

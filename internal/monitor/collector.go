@@ -486,10 +486,13 @@ func probeLatency(client *sshutil.Client) (time.Duration, error) {
 
 	start := time.Now()
 	// "echo 1" is fast and reliable across all platforms
-	if _, err := session.Output("echo 1"); err != nil {
+	_, err = session.Output("echo 1")
+	latency := time.Since(start)
+	client.ObserveStatus(err) // every round asks this first, so it's the host's first answer
+	if err != nil {
 		return 0, err
 	}
-	return time.Since(start), nil
+	return latency, nil
 }
 
 // parseOutput parses the batched command output into HostMetrics and lock status.

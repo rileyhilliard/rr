@@ -44,22 +44,14 @@ type hostWorker struct {
 }
 
 // ensureConnection establishes an SSH connection to the host if needed, and
-// fails when the connection it already has has died. It doesn't reconnect:
-// the heartbeat couldn't touch the lock while the connection was down, so
-// another rr may have taken it as stale; the host leaves the run instead of
-// running tasks unlocked.
-func (w *hostWorker) ensureConnection() error {
+// fails when the connection it already has has died (see checkConnection).
+func (w *hostWorker) ensureConnection(ctx context.Context) error {
 	if w.conn != nil {
-		if w.conn.Alive() {
-			return nil
-		}
-		return errors.WrapWithCode(sshutil.ErrConnectionLost, errors.ErrSSH,
-			fmt.Sprintf("Lost the connection to '%s'", w.hostName),
-			"The network dropped or the machine running rr slept. Run 'rr doctor' to check the host.")
+		return w.checkConnection()
 	}
 
 	start := time.Now()
-	conn, err := w.orchestrator.connect(w.hostName, w.host)
+	conn, err := w.orchestrator.connect(ctx, w.hostName, w.host)
 	w.durations.Connect += time.Since(start)
 	if err != nil {
 		return err
@@ -68,6 +60,19 @@ func (w *hostWorker) ensureConnection() error {
 	w.conn = conn
 	w.orchestrator.markReached()
 	return nil
+}
+
+// checkConnection fails when the worker's connection has died. It doesn't
+// reconnect: the heartbeat couldn't touch the lock while the connection was
+// down, so another rr may have taken it as stale; the host leaves the run
+// instead of running tasks unlocked.
+func (w *hostWorker) checkConnection() error {
+	if w.conn.Alive() {
+		return nil
+	}
+	return errors.WrapWithCode(sshutil.ErrConnectionLost, errors.ErrSSH,
+		fmt.Sprintf("Lost the connection to '%s'", w.hostName),
+		"The network dropped or the machine running rr slept. Run 'rr doctor' to check the host.")
 }
 
 // connectTimeout is how long each connection attempt to a host may take: the
@@ -81,12 +86,13 @@ func connectTimeout(cfg Config, resolved *config.ResolvedConfig) time.Duration {
 
 // connectWithin returns the function that opens a host's connection, giving
 // each SSH alias timeout to answer, or the default when it's 0.
-func connectWithin(timeout time.Duration) func(string, config.Host) (*host.Connection, error) {
-	return func(hostName string, h config.Host) (*host.Connection, error) {
+func connectWithin(timeout time.Duration) func(context.Context, string, config.Host) (*host.Connection, error) {
+	return func(ctx context.Context, hostName string, h config.Host) (*host.Connection, error) {
 		selector := host.NewSelector(map[string]config.Host{hostName: h})
 		if timeout > 0 {
 			selector.SetTimeout(timeout)
 		}
+		selector.SetContext(ctx)
 		return selector.Select(hostName)
 	}
 }
@@ -187,7 +193,7 @@ func (w *hostWorker) forgetSync() {
 // lock, where 'rr monitor' and waiting runs see it. It fails when the
 // connection died or another run took the lock over (ErrLock).
 func (w *hostWorker) claimHost(task string) error {
-	if err := w.ensureConnection(); err != nil {
+	if err := w.checkConnection(); err != nil {
 		return err
 	}
 	if w.hostLock == nil {

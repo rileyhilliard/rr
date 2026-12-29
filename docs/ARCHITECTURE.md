@@ -1135,8 +1135,8 @@ flowchart TB
 **Login limits** (`internal/logins`): a loop around rr commands once hung a shared host, because every login runs the host's banner and login scripts. So each dial asks `logins.Default` first, by `ssh` entry. There are three rules, and no setting that turns them off:
 
 - 20 logins within a minute are free, and further ones wait, one every 3 seconds.
-- A login after which no command came back within 5 seconds is unanswered. After two in a row nobody logs in for 30 seconds, and then one rr may try. An answer clears it.
-- `rr ps`, `rr status` and `rr monitor --once` are refused with `RATE_LIMITED` after 20 looks at a host within a minute (`internal/cli/looks.go`). They only read, so an error that names a better command costs nothing. Commands that do work wait instead, since another agent may have used up the logins.
+- A login after which no command came back within 5 seconds is unanswered. After two in a row nobody logs in for 30 seconds, and then one rr may try. An answer clears it. A probe (`rr doctor`, `rr status`, `rr host add`) logs in without running a command, so it's never unanswered and clears nothing. After two unanswered logins it gets one login per 30 seconds of its own, which shows when a host is back.
+- `rr ps`, `rr status` and `rr monitor --once` are refused with `RATE_LIMITED` after 20 looks at a host within a minute (`internal/cli/looks.go`). They only read, so an error that names a better command costs nothing. Commands that do work wait instead, since another agent may have used up the logins. Ctrl+C ends the wait (`host.DialOptions.Context`), and then neither another host nor the local fallback is tried.
 
 The state is one empty file per login in `~/.rr/logins` (or a private directory under the temp directory), with the record in its name, so a killed rr still counts. If neither can be written, rr warns once and goes on without limits.
 
