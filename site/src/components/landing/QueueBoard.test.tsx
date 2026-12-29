@@ -12,7 +12,9 @@ describe("QueueBoard", () => {
     expect(rows).toHaveLength(3);
     for (const row of rows) expect(row).toHaveTextContent(/agent \d/);
     expect(
-      screen.getByText(/^⣾ All hosts locked by your own runs \(pid \d+: .+\); waiting up to 5m0s/),
+      screen.getByText(
+        /^⣾ All hosts locked by your own runs: .+: '.+' \(pid \d+, this machine\); waiting up to 5m0s/,
+      ),
     ).toBeInTheDocument();
   });
 
