@@ -118,7 +118,8 @@ var (
 	// --- SKIP: TestName (0.00s)
 	skipPattern = regexp.MustCompile(`^--- SKIP: (\S+) \(([^)]+)\)`)
 	// ok      github.com/example/pkg    0.005s
-	pkgOkPattern = regexp.MustCompile(`^ok\s+(\S+)\s+(\S+)(?:\s+\[([^\]]+)\])?`)
+	// ok      github.com/example/pkg    0.005s  coverage: 0.0% of statements [no tests to run]
+	pkgOkPattern = regexp.MustCompile(`^ok\s+(\S+)\s+(\S+)(?:.*\[(no tests to run)\])?`)
 	// FAIL    github.com/example/pkg    0.005s
 	pkgFailPattern = regexp.MustCompile(`^FAIL\s+(\S+)\s+(\S+)`)
 	// ?       github.com/example/pkg    [no test files]

@@ -804,6 +804,7 @@ func TestParseRunOutcome_GoRunFilter(t *testing.T) {
 		{"verbose", "go test ./a -v -run X", "testing: warning: no tests to run\nPASS\n" + a, true, false},
 		{"quoted pattern", "go test ./a -run '^(X|Y)$' -count=1", a, true, false},
 		{"cached", "go test ./a -test.run=X", "ok  \tdemo/a\t(cached) [no tests to run]\n", true, false},
+		{"coverage", "go test ./a -cover -run X", "ok  \tdemo/a\t0.158s\tcoverage: 0.0% of statements [no tests to run]\n", true, false},
 		{"intentional", "go test ./a -run '^$'", a, false, false},
 		{"benchmark", "go test ./a -run '^$' -bench .", "PASS\nok  \tdemo/a\t0.066s\n", false, false},
 		{"unfiltered", "go test ./empty", "ok  \tdemo/empty\t0.068s [no tests to run]\n", false, false},
