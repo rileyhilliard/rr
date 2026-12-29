@@ -1102,6 +1102,20 @@ func TestValidateLock(t *testing.T) {
 			errMsg:  "can't be negative",
 		},
 		{
+			name:    "stale below two heartbeats",
+			lock:    LockConfig{Enabled: true, Stale: 59 * time.Second},
+			wantErr: true,
+			errMsg:  "lock.stale is 59s, but a run only refreshes its lock every 30s",
+		},
+		{
+			name: "stale of two heartbeats",
+			lock: LockConfig{Enabled: true, Stale: time.Minute},
+		},
+		{
+			name: "short stale with locking off",
+			lock: LockConfig{Enabled: false, Stale: time.Second},
+		},
+		{
 			name:    "timeout greater than stale is allowed (heartbeat keeps locks alive)",
 			lock:    LockConfig{Enabled: true, Timeout: 10 * time.Minute, Stale: 5 * time.Minute},
 			wantErr: false,

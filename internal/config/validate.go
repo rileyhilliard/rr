@@ -572,6 +572,10 @@ func validateInvalidations(invalidations []LockfileInvalidation) error {
 	return nil
 }
 
+// minLockStale is two of a lock holder's heartbeats, which are 30s apart (see
+// Lock.StartHeartbeat), so one that arrives late doesn't cost a run its lock.
+const minLockStale = time.Minute
+
 // validateLock checks lock configuration.
 func validateLock(lock LockConfig) error {
 	if lock.Timeout < 0 {
@@ -579,6 +583,9 @@ func validateLock(lock LockConfig) error {
 	}
 	if lock.Stale < 0 {
 		return fmt.Errorf("lock.stale can't be negative - that doesn't make sense")
+	}
+	if lock.Enabled && lock.Stale > 0 && lock.Stale < minLockStale {
+		return fmt.Errorf("lock.stale is %s, but a run only refreshes its lock every 30s, so another run could take the host while its command still runs - use at least 1m (the default is 90s), or 0 to never take over a silent run's lock", lock.Stale)
 	}
 	return nil
 }

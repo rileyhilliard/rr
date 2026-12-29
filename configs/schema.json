@@ -84,7 +84,7 @@
           "minimum": 0,
           "pattern": "^[^-]",
           "default": "90s",
-          "description": "How long after its holder's last sign of life a lock counts as abandoned."
+          "description": "How long after its holder's last sign of life a lock counts as abandoned. At least 1m, or 0 for never."
         },
         "dir": { "type": "string", "default": "/tmp/rr-locks", "description": "Directory on the host that holds the lock." }
       }
