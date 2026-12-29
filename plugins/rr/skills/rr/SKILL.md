@@ -157,7 +157,8 @@ Rules for single-command tasks:
 ```yaml
 tasks:
   test:
-    run: pytest {args:-tests/} -n 4 | tail -20   # rr test -- -k bond  =>  pytest -k bond -n 4 | tail -20
+    # rr test -- -k bond  =>  set -o pipefail; pytest -k bond -n 4 | tail -20
+    run: set -o pipefail; pytest {args:-tests/} -n 4 | tail -20
 ```
 
 Parallel tasks reject args, flags included, unless `forward_args: true` is set (`CONFIG_INVALID`, with a hint to set it and use `--`). With it, args are forwarded to every subtask (appended, or substituted into each subtask's `{args}`). Subtasks that are compound commands need an `{args}` placeholder, and multi-step subtasks can't take forwarded args. A forwarded test filter can leave some subtasks with zero matching tests (pytest exits 5).
@@ -206,7 +207,7 @@ Quote the whole command: `rr run "make test"`. rr rejects `rr run <host> make te
 
 Output is structured by default. No flags needed.
 
-- **stderr**: JSON phase events, one per line (`connect`, `lock`, `sync`, `exec`), then a final `{"type":"result",...}` line. Config warnings (unknown keys, removed settings) come first as `config` events with `status: warn`; fix what they name.
+- **stderr**: JSON phase events, one per line (`connect`, `lock`, `sync`, `exec`), then a final `{"type":"result",...}` line. A parallel run emits an `exec` `complete` or `failed` event as each subtask ends. Config warnings (unknown keys, removed settings) come first as `config` events with `status: warn`; fix what they name.
 - **stdout/stderr**: the command's own output, passed through raw.
 - **Exit code**: the remote command's exit code (124 when the task's `timeout` stopped it). If rr itself fails before the command runs (config, SSH, lock, sync, missing tools), it exits 1 and writes a JSON error envelope (`{"success":false,"error":{"code":...,"message":...,"suggestion":...}}`, plus `cause` when there's an underlying error) to stderr instead of a result event. Stopped with Ctrl+C or SIGTERM while waiting for a lock, it exits 130 with `INTERRUPTED`; nothing ran, so don't retry on your own. `rr doctor` exits 1 when a check fails.
 - **Where it ran**: the `connect` event's `host` and `details.reason`. `local_flag` (`--local`) and `local_mode` are deliberate local runs; a `warn` with `hosts_unreachable` or `all_hosts_locked` is a fallback. With a `local: true` host configured, those runs report its name (e.g. `dev`) as `host`, not `local`, so branch on `details.reason`, never on `host == "local"`. Older rr binaries report `--local` as `hosts_unreachable`; treat that as `local_flag`.
@@ -224,7 +225,7 @@ Useful `details` keys on the result event:
 | `summary` | Test counts (pytest, jest, vitest, go test, Playwright, `node --test`, `bun test`) |
 | `failures` | Failed tests with `name`, `file` (file:line), `message` |
 | `no_tests` | The runner reported collecting zero tests. Exit code may still be 0. |
-| `piped_exit_code` | Zero tests plus a pipe: the exit code is the last pipeline stage's, not the runner's |
+| `piped_exit_code` | Zero tests, or failed tests with exit code 0, plus a pipe: the exit code is the last pipeline stage's, not the runner's |
 | `log_file` | Full raw output (`~/.rr/logs/...`). Read it instead of rerunning. |
 | `hint` | Explanation of a likely local-vs-remote path mistake |
 | `fallback` | Ran locally because no host was reachable or all were locked (`reason`; plus wait time and lock holders when locked) |
@@ -232,6 +233,8 @@ Useful `details` keys on the result event:
 | `remote_cwd` | Subdirectory the command ran in |
 
 Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` (subtasks run per host), `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, and `tests` with the parsed failures or an `output_tail`). Those counts are subtasks; `summary` has the tests, added up. Use `--stream` to see live output prefixed with `[host:task]`.
+
+You don't have to wait for the end of a long parallel run. Its `exec` `failed` events name each failed subtask's `log_file` right away, and the logs in the `exec` `started` event's `details.log_dir` (`<subtask>_<index>.log`) fill while the subtasks run.
 
 ```bash
 rr test 2>/dev/null          # stdout only: drops phase events, the result event, AND the command's own stderr
@@ -243,7 +246,7 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 
 ## Pitfalls
 
-- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. Or check `details.summary`/`failures`.
+- **Pipes hide failures.** Without `pipefail`, `pytest | tail` exits with `tail`'s status. For `rr run`, set `shell: "bash -o pipefail -c"` on the host. Tasks don't use `shell`, so start their command with `set -o pipefail;`. When the runner's output shows failed tests anyway, the result has `status: failed`, `piped_exit_code` and the `failures`, but rr still exits 0.
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-run`, or paths.
 - **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails. With `local_fallback: always` it runs locally instead: right away, or after that wait when one of the holders was started from this machine (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.

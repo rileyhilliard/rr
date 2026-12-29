@@ -419,7 +419,7 @@ rr run "pytest tests/ | tail -20"    # exit code comes from tail, not pytest
 
 `rr` won't rewrite your command's semantics, since `cmd | grep -q pattern` tolerates upstream failure on purpose. Two things help:
 
-- When a piped run collects zero tests, `rr` warns and sets `details.piped_exit_code` so the misleading exit code is visible.
+- When a piped run collects zero tests, or tests failed but the exit code is 0, `rr` warns and sets `details.piped_exit_code`. With failed tests the result's `status` is `failed` and lists them, but `rr` still exits 0.
 - To propagate the failure from `rr run` and `rr exec`, enable `pipefail` through the host's `shell` field:
 
   ```yaml
@@ -697,11 +697,12 @@ would bind to the last command instead of the one you mean:
 ```yaml
 tasks:
   test:
-    run: pytest {args:-tests/} -n 4 | tail -20
+    run: set -o pipefail; pytest {args:-tests/} -n 4 | tail -20
 ```
 
-- `rr test -- tests/foo.py -k bond` runs `pytest 'tests/foo.py' '-k' 'bond' -n 4 | tail -20`
-- `rr test` with no args uses the `{args:-default}` default: `pytest tests/ -n 4 | tail -20`. The default ends at the first `}`, so it can't contain one
+- `rr test -- tests/foo.py -k bond` runs `set -o pipefail; pytest 'tests/foo.py' '-k' 'bond' -n 4 | tail -20`
+- `rr test` with no args uses the `{args:-default}` default, `tests/`. The default ends at the first `}`, so it can't contain one
+- `set -o pipefail;` keeps pytest's exit code. Without it a failed run exits with `tail`'s 0 (see [Exit codes and pipes](#exit-codes-and-pipes))
 - Args are shell-quoted before substitution
 - Without a placeholder, args are appended (quoted) to simple commands;
   compound commands (pipes, `&&`, redirections, `$()`) reject extra args

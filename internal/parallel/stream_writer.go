@@ -2,16 +2,18 @@ package parallel
 
 import (
 	"bytes"
+	"io"
 	"sync"
 )
 
 // streamWriter collects what a running task writes and passes each complete
-// line to the output manager as it arrives. It's safe to write from one
+// line to the output manager and the task's log as it arrives. It's safe to write from one
 // goroutine while another calls finish.
 type streamWriter struct {
 	outputMgr *OutputManager // nil shows nothing
 	task      TaskInfo
 	isStderr  bool
+	log       io.Writer // nil for none
 
 	mu       sync.Mutex
 	output   []byte
@@ -19,9 +21,23 @@ type streamWriter struct {
 	finished bool
 }
 
-// newStreamWriter returns a writer for task's stdout, or for its stderr.
-func newStreamWriter(outputMgr *OutputManager, task TaskInfo, isStderr bool) *streamWriter {
-	return &streamWriter{outputMgr: outputMgr, task: task, isStderr: isStderr}
+// newStreamWriter returns a writer for task's stdout, or for its stderr. Both
+// can share a log, since each write to it is whole lines.
+func newStreamWriter(outputMgr *OutputManager, task TaskInfo, isStderr bool, log io.Writer) *streamWriter {
+	return &streamWriter{outputMgr: outputMgr, task: task, isStderr: isStderr, log: log}
+}
+
+// openLog opens the log a task's output is written to while it runs, nil for
+// none, and returns the func that closes it.
+func (c Config) openLog(task TaskInfo) (io.Writer, func()) {
+	if c.OpenLog == nil {
+		return nil, func() {}
+	}
+	log := c.OpenLog(task)
+	if log == nil {
+		return nil, func() {}
+	}
+	return log, func() { _ = log.Close() }
 }
 
 // Write never fails. After finish it drops p: a command rr gave up waiting for
@@ -54,6 +70,9 @@ func (w *streamWriter) finish() []byte {
 func (w *streamWriter) showUpTo(end int) {
 	lines := w.output[w.shown:end]
 	w.shown = end
+	if w.log != nil && len(lines) > 0 {
+		_, _ = w.log.Write(lines) // the whole output is saved again when the task ends
+	}
 	if w.outputMgr == nil {
 		return
 	}

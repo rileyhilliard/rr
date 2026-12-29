@@ -165,10 +165,13 @@ func (o *Orchestrator) failStranded() {
 	}
 }
 
-// record shows a task as done and keeps its result. A failure ends the run
-// when fail-fast is on.
+// record shows a task as done, reports it, and keeps its result. A failure
+// ends the run when fail-fast is on.
 func (o *Orchestrator) record(result TaskResult) {
 	o.outputMgr.TaskCompleted(result)
+	if o.config.OnTaskDone != nil {
+		o.config.OnTaskDone(result)
+	}
 
 	o.resultsMu.Lock()
 	o.results = append(o.results, result)

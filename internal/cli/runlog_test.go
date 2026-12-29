@@ -123,6 +123,12 @@ func TestAttachRunOutcomePipedExitCode(t *testing.T) {
 			wantPiped: false,
 		},
 		{
+			name:      "piped run with failed tests",
+			command:   "uv run pytest tests/ | tail -8",
+			log:       "collected 2 items\n\n===== 1 failed, 1 passed in 0.10s =====\n",
+			wantPiped: true,
+		},
+		{
 			name:      "logical or is not a pipe",
 			command:   "uv run pytest -k classify || true",
 			log:       noTestsLog,
@@ -142,6 +148,53 @@ func TestAttachRunOutcomePipedExitCode(t *testing.T) {
 			assert.Equal(t, tt.wantPiped, present && piped)
 		})
 	}
+}
+
+// A pipe can give a run with failed tests exit code 0. The result says it
+// failed, lists the tests and says why the exit code doesn't.
+func TestRunTask_PipeHidesFailedTests(t *testing.T) {
+	const report = `printf '=== short test summary info ===\nFAILED tests/a.py::test_x - assert 1 == 2\n1 failed in 0.10s\n'`
+	tests := []struct {
+		name, run  string
+		wantStatus string
+		wantCode   int
+		wantPiped  bool
+	}{
+		{"piped", "true pytest; (" + report + "; exit 1) | tail -5", "failed", 0, true},
+		{"pipe that keeps the exit code", "true pytest; " + report + " | (cat; exit 1)", "failed", 1, false},
+		{"passed", "true pytest; echo '1 passed in 0.10s' | tail -5", "success", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+			writeTasks(t, projectDir, lockCfg, "  suite:\n    run: |-\n      "+tt.run)
+			t.Chdir(projectDir)
+
+			var code int
+			var err error
+			_, stderr := runCaptured(t, func() { code, err = RunTask(TaskOptions{TaskName: "suite"}) })
+			require.NoError(t, err, stderr)
+			assert.Equal(t, tt.wantCode, code, stderr)
+
+			result := resultEvent(t, parseEvents(t, stderr))
+			assert.Equal(t, tt.wantStatus, result.Status, stderr)
+			piped, _ := result.Details["piped_exit_code"].(bool)
+			assert.Equal(t, tt.wantPiped, piped)
+			if tt.wantStatus == "failed" {
+				assert.Len(t, result.Details["failures"], 1)
+			}
+		})
+	}
+
+	t.Run("--pretty", func(t *testing.T) {
+		withPrettyOutput(t)
+		projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+		writeTasks(t, projectDir, lockCfg, "  suite:\n    run: |-\n      "+tests[0].run)
+		t.Chdir(projectDir)
+		stdout, stderr := runCaptured(t, func() { _, _ = RunTask(TaskOptions{TaskName: "suite"}) })
+		assert.Contains(t, stdout+stderr, "Tests failed, but the exit code is 0")
+	})
 }
 
 // TestAttachRunOutcomeFailures checks the JSON renderer of the shared

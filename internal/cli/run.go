@@ -767,6 +767,8 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
+	reportTasks(&parallelCfg, logWriter, len(tasks))
+
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
 

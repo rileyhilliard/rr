@@ -3,9 +3,12 @@ package parallel
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
@@ -79,6 +82,16 @@ type Config struct {
 	// isn't called once the user stopped the run, which also ends ctx.
 	// Fail-fast doesn't end it: a failed task's files are worth having.
 	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
+
+	// OpenLog, if set, returns where a task's output goes line by line while
+	// its command runs, so a long task can be followed. It's called each time
+	// the command starts, which can be again on another host. The writer gets
+	// stdout and stderr mixed, from several goroutines, and nil turns it off.
+	OpenLog func(task TaskInfo) io.WriteCloser
+
+	// OnTaskDone, if set, is called with each result as soon as there is one,
+	// also for a task that never ran. Workers call it concurrently.
+	OnTaskDone func(result TaskResult)
 
 	// OnRequeue, if set, is called when a task has to go to another host, so
 	// the CLI can report it as a structured event. With MissingRequirements
@@ -228,17 +241,34 @@ type TaskInfo struct {
 	Estimate time.Duration
 }
 
-// withTimeout bounds ctx by the shorter of the run's per-task timeout and the
-// task's own.
-func (c Config) withTimeout(ctx context.Context, task TaskInfo) (context.Context, context.CancelFunc) {
-	limit := c.Timeout
-	if task.Timeout > 0 && (limit <= 0 || task.Timeout < limit) {
-		limit = task.Timeout
+// timeoutFor is the shorter of the run's per-task timeout and the task's own,
+// 0 for none.
+func (c Config) timeoutFor(task TaskInfo) time.Duration {
+	if task.Timeout > 0 && (c.Timeout <= 0 || task.Timeout < c.Timeout) {
+		return task.Timeout
 	}
-	if limit <= 0 {
+	return max(c.Timeout, 0)
+}
+
+// withTimeout bounds ctx by the task's timeout.
+func (c Config) withTimeout(ctx context.Context, task TaskInfo) (context.Context, context.CancelFunc) {
+	limit := c.timeoutFor(task)
+	if limit == 0 {
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, limit)
+}
+
+// timeoutError says that the task's timeout stopped it. cause is the ended
+// context's error.
+func (c Config) timeoutError(task TaskInfo, cause error) error {
+	limit := c.timeoutFor(task).String()
+	if strings.HasSuffix(limit, "m0s") {
+		limit = strings.TrimSuffix(limit, "0s") // 5m, not 5m0s
+	}
+	return errors.WrapWithCode(cause, errors.ErrExec,
+		fmt.Sprintf("Task '%s' was stopped after its %s timeout", task.Name, limit),
+		"Check the log for where it hung, or raise the timeout in .rr.yaml.")
 }
 
 // AllowsHost reports whether this task may run on the named host.

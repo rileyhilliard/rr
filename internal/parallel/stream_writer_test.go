@@ -169,7 +169,7 @@ func TestStreamWriter_ShowsWholeLines(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			o, out := newStreamOrchestrator()
-			w := newStreamWriter(o.outputMgr, TaskInfo{Name: "task"}, false)
+			w := newStreamWriter(o.outputMgr, TaskInfo{Name: "task"}, false, nil)
 			onScreen := func() string { return strings.ReplaceAll(out.String(), "[:task] ", "") }
 
 			last := ""
@@ -190,7 +190,7 @@ func TestStreamWriter_ShowsWholeLines(t *testing.T) {
 // result rr already has nor the screen, and the command gets no write error.
 func TestStreamWriter_DropsWritesAfterFinish(t *testing.T) {
 	o, out := newStreamOrchestrator()
-	w := newStreamWriter(o.outputMgr, TaskInfo{Name: "task"}, false)
+	w := newStreamWriter(o.outputMgr, TaskInfo{Name: "task"}, false, nil)
 
 	// Keeps writing across finish, for the race detector.
 	started, stop, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})

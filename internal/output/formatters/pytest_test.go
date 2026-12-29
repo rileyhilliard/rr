@@ -1,9 +1,12 @@
 package formatters
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/rileyhilliard/rr/internal/output"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -390,9 +393,9 @@ tests/test_math.py::test_add[0-0-0] PASSED                               [100%]
 	}
 
 	results := f.GetResults()
-	// Note: parametrized tests may not parse perfectly with current regex
-	// The important thing is we don't crash and get reasonable results
-	assert.GreaterOrEqual(t, len(results), 0)
+	require.Len(t, results, 3)
+	assert.Equal(t, "test_add[1-2-3]", results[0].Name)
+	assert.Equal(t, "PASSED", results[0].Status)
 }
 
 func TestPytestErrorTests(t *testing.T) {
@@ -551,4 +554,180 @@ func TestPytestRanNothingResetClears(t *testing.T) {
 
 	f.Reset()
 	assert.False(t, f.RanNothing(), "Reset must clear the no-tests state")
+}
+
+func parsePytestFixture(t *testing.T, name string) Outcome {
+	t.Helper()
+	log, err := os.ReadFile(filepath.Join("testdata", name))
+	require.NoError(t, err)
+	return ParseRunOutcome("pytest", "", log)
+}
+
+// TestPytestListsEveryFailure runs real pytest output: the number of failures
+// listed has to match pytest's own count of failed tests and errors.
+func TestPytestListsEveryFailure(t *testing.T) {
+	const seeded, classes = "scripts/tests/test_zz_seeded.py", "t/test_cls.py"
+	tests := []struct {
+		name, fixture string
+		wantSummary   TestSummary
+		want          []output.TestFailure
+	}{
+		{
+			name:        "parametrized test and fixture error with --tb=short",
+			fixture:     "pytest-short.txt",
+			wantSummary: TestSummary{Passed: 3, Failed: 4, Errors: 1},
+			want: []output.TestFailure{
+				{TestName: "test_uses_fixture", File: seeded, Line: 8, Message: "RuntimeError: fixture could not connect to db at localhost:5432"},
+				{TestName: "test_param[3]", File: seeded, Line: 18, Message: "assert 3 < 3"},
+				{TestName: "test_raises", File: seeded, Line: 14, Message: "KeyError: 'customer_id'"},
+				{TestName: "test_dict", File: seeded, Line: 11, Message: "AssertionError: assert {'a': 1, 'b':... 3], 'c': 'x'} == {'a': 1, 'b':... 4], 'c': 'x'}\n\n" +
+					"  Omitting 2 identical items, use -vv to show\n  Differing items:\n  {'b': [1, 2, 3]} != {'b': [1, 2, 4]}\n  Use -v to get more diff"},
+				{TestName: "test_compare", File: seeded, Line: 10, Message: "AssertionError: assert 6 == 7\n +  where 6 = total([{'price': 2, 'qty': 3}])"},
+			},
+		},
+		{
+			name:        "test classes and parameters with spaces",
+			fixture:     "pytest-classes-long.txt",
+			wantSummary: TestSummary{Failed: 4},
+			want: []output.TestFailure{
+				{TestName: "TestOrder::test_total", File: classes, Line: 4, Message: "AssertionError: order total is wrong\nassert 6 == 7"},
+				{TestName: "TestGroup::TestInner::test_deep", File: classes, Line: 7, Message: "ValueError: deep"},
+				{TestName: "test_names[a b]", File: classes, Line: 9, Message: "AssertionError: assert 'a b' == 'zz'\n\n  - zz\n  + a b"},
+				{TestName: `test_names[\xfc]`, File: classes, Line: 9, Message: "AssertionError: assert 'ü' == 'zz'\n\n  - zz\n  + ü"},
+			},
+		},
+		{
+			name:        "file that fails to import",
+			fixture:     "pytest-collect-error.txt",
+			wantSummary: TestSummary{Errors: 1},
+			want: []output.TestFailure{
+				{TestName: seeded, File: seeded, Line: 1, Message: "ModuleNotFoundError: No module named 'nope_mod'"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := parsePytestFixture(t, tt.fixture)
+			require.NotNil(t, o.Summary)
+			assert.Equal(t, tt.wantSummary, *o.Summary)
+			assert.Equal(t, tt.want, o.Failures)
+		})
+	}
+}
+
+func TestPytestFailureDetails(t *testing.T) {
+	tests := []struct {
+		name string
+		log  string
+		want []output.TestFailure
+	}{
+		{
+			name: "only the short summary, with a dash in a parameter",
+			log: `=== short test summary info ===
+SKIPPED [1] tests/a.py:3: no database
+FAILED tests/a.py::TestA::test_x[a - b] - assert 1 == 2
+FAILED tests/a.py::test_no_message
+ERROR tests/b.py - NameError: name 'x' is not defined
+2 failed, 1 skipped, 1 error in 0.10s`,
+			want: []output.TestFailure{
+				{TestName: "TestA::test_x[a - b]", File: "tests/a.py", Message: "assert 1 == 2"},
+				{TestName: "test_no_message", File: "tests/a.py"},
+				{TestName: "tests/b.py", File: "tests/b.py", Message: "NameError: name 'x' is not defined"},
+			},
+		},
+		{
+			name: "same test name in two files",
+			log: `=== FAILURES ===
+___ test_x ___
+tests/b.py:2: in test_x
+E   assert 1 == 2
+___ test_x ___
+tests/a.py:9: in test_x
+E   assert 3 == 4
+=== short test summary info ===
+FAILED tests/a.py::test_x - assert 3 == 4
+FAILED tests/b.py::test_x - assert 1 == 2
+2 failed in 0.10s`,
+			want: []output.TestFailure{
+				{TestName: "test_x", File: "tests/b.py", Line: 2, Message: "assert 1 == 2"},
+				{TestName: "test_x", File: "tests/a.py", Line: 9, Message: "assert 3 == 4"},
+			},
+		},
+		{
+			name: "failure in a helper points to the test",
+			log: `=== FAILURES ===
+___ test_x ___
+
+    def test_x():
+>       load()
+
+tests/a.py:5: 
+_ _ _ _ _ _ _ _ _
+
+    def load():
+>       raise ValueError("bad")
+E       ValueError: bad
+
+src/load.py:12: ValueError
+=== short test summary info ===
+FAILED tests/a.py::test_x - ValueError: bad
+=== 1 failed in 0.10s ===`,
+			want: []output.TestFailure{{TestName: "test_x", File: "tests/a.py", Line: 5, Message: "ValueError: bad"}},
+		},
+		{
+			name: "what a test printed isn't read as its error",
+			log: `=== FAILURES ===
+___ test_x ___
+tests/a.py:5: in test_x
+E   assert 1 == 2
+----- Captured stdout call -----
+=== banner ===
+E   not an error
+other.py:99: not a location
+___ TestB.test_y ___
+tests/a.py:8: in test_y
+E   assert 3 == 4
+=== warnings summary ===
+tests/a.py:8: DeprecationWarning
+=== short test summary info ===
+FAILED tests/a.py::test_x - assert 1 == 2
+FAILED tests/a.py::TestB::test_y - assert 3 == 4
+=== 2 failed in 0.10s ===`,
+			want: []output.TestFailure{
+				{TestName: "test_x", File: "tests/a.py", Line: 5, Message: "assert 1 == 2"},
+				{TestName: "TestB::test_y", File: "tests/a.py", Line: 8, Message: "assert 3 == 4"},
+			},
+		},
+		{
+			name: "no short summary",
+			log: `=== FAILURES ===
+___ TestB.test_y[1.5] ___
+tests/a.py:8: in test_y
+E   assert 3 == 4
+=== 1 failed in 0.10s ===`,
+			want: []output.TestFailure{{TestName: "TestB::test_y[1.5]", File: "tests/a.py", Line: 8, Message: "assert 3 == 4"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := ParseRunOutcome("pytest", "", []byte(tt.log))
+			require.NotNil(t, o.Summary)
+			assert.Equal(t, tt.want, o.Failures)
+		})
+	}
+}
+
+// TestPytestCountsOfLongRun: from a minute on, pytest adds the time in hours
+// to its summary line.
+func TestPytestCountsOfLongRun(t *testing.T) {
+	want := TestSummary{Passed: 2278, Failed: 2}
+	for _, line := range []string{
+		"2 failed, 2278 passed in 81.42s (0:01:21)",
+		"======= 2 failed, 2278 passed in 81.42s (0:01:21) =======",
+		"2 failed, 2278 passed in 90061.00s (1 day, 1:01:01)",
+	} {
+		o := ParseRunOutcome("pytest", "", []byte(line))
+		require.NotNil(t, o.Summary, line)
+		assert.Equal(t, want, *o.Summary, line)
+	}
 }

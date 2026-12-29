@@ -179,7 +179,7 @@ Named tasks are unaffected: `rr test` runs the same way from any directory. The 
 ```yaml
 tasks:
   test:
-    run: pytest {args:-.} -n 4 | tail -20
+    run: set -o pipefail; pytest {args:-.} -n 4 | tail -20
 ```
 
 **Worktrees get their own remote directory.** In a linked git worktree, `${PROJECT}` expands to `repo@worktree-name`. The first sync from an existing worktree is a cold sync into the new directory, and the old shared directory is left in place for you to delete. To keep the old layout, set `sync.worktree_isolation: false`.

@@ -42,7 +42,9 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 
 	// One writer for both, so the command gets one pipe and its output keeps
 	// its order.
-	output := newStreamWriter(w.orchestrator.outputMgr, task, false)
+	log, closeLog := w.orchestrator.config.openLog(task)
+	defer closeLog()
+	output := newStreamWriter(w.orchestrator.outputMgr, task, false, log)
 	cmd := w.command(w.orchestrator.config.Subdir.Enter(task.WorkDir, task.Command), task.Env)
 	cmd.Stdout = output
 	cmd.Stderr = output
@@ -60,6 +62,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 		result.Error = err
 		if stderrors.Is(err, context.DeadlineExceeded) {
 			result.ExitCode = config.TimeoutExitCode
+			result.Error = w.orchestrator.config.timeoutError(task, err)
 		} else if result.ExitCode <= 0 {
 			result.ExitCode = 1
 		}

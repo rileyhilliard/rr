@@ -565,7 +565,7 @@ The task's `run` has a pipe, `&&`, `;`, redirection, or `$()`, so appended args 
 ```yaml
 tasks:
   test:
-    run: pytest {args:-tests/} -n 4 | tail -20
+    run: set -o pipefail; pytest {args:-tests/} -n 4 | tail -20
 ```
 
 ### Relative path works locally but not through rr

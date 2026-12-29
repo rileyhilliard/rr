@@ -236,6 +236,7 @@ func RunTask(opts TaskOptions) (int, error) {
 		renderTaskSummary(wf.PhaseDisplay, result, opts.TaskName, time.Since(wf.StartTime), execDuration, wf.Conn.Name)
 		repeatFallbackWarning(wf.ResultDetails)
 		warnNoTests(wf.ResultDetails)
+		warnHiddenFailure(wf.ResultDetails)
 		if failureHint != "" {
 			fmt.Printf("\n%s\n", lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(failureHint))
 		}
@@ -1285,6 +1286,8 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	} else {
 		parallelCfg.LogDir = logWriter.Dir()
 	}
+
+	reportTasks(&parallelCfg, logWriter, len(tasks))
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
