@@ -252,3 +252,51 @@ func TestTruncateFailureMessage(t *testing.T) {
 	// Cutting inside a multi-byte character doesn't leave invalid UTF-8.
 	assert.True(t, utf8.ValidString(truncateFailureMessage(strings.Repeat("⎯", maxFailureMessageLen))))
 }
+
+func TestNoTestsMessage(t *testing.T) {
+	withStructuredOutput(t)
+	const vitest = "No test files found, exiting with code 0\n"
+	const playwright = "Error: No tests found.\n"
+	for _, tt := range []struct{ command, log, selection string }{
+		{"vitest run '-t' 'typo'", vitest, "-t 'typo'"},
+		{"uv run pytest tests/ -k 'no match'", "collected 0 items\nno tests ran in 0.05s\n", "-k 'no match'"},
+		{"npx playwright test --grep typo", playwright, "--grep 'typo'"},
+		{"playwright test --grep=x", playwright, "--grep 'x'"},
+		{"vitest run 'src/not here.test.ts'", vitest, "'src/not here.test.ts'"},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "run.log")
+			require.NoError(t, os.WriteFile(path, []byte(tt.log), 0o600))
+			wf := &WorkflowContext{}
+			wf.AddResultDetail("message", "Saved the log.")
+			attachRunOutcome(wf, tt.command, path, 0)
+			stderr := captureStderr(t, func() { (&StructuredReporter{}).CommandComplete(0, "mini", 0, 0, wf.ResultDetails) })
+			event := resultEvent(t, parseEvents(t, stderr))
+			require.Equal(t, true, event.Details["no_tests"], stderr)
+			assert.Equal(t, 0, *event.ExitCode)
+			want := "Saved the log. No tests ran: nothing matched " + tt.selection + ". Check the filter."
+			assert.Equal(t, want, event.Details["message"])
+		})
+	}
+	assert.Empty(t, testSelection("vitest run --config vitest.unit.ts"))
+	assert.Equal(t, "-run '^NoSuchTest$'", testSelection("go test ./... -run '^NoSuchTest$'"))
+}
+
+func TestNoTestsPrettyAndJSON(t *testing.T) {
+	shardedProject(t, "[dev]", `  unit:
+    run: ./vitest run
+`)
+	require.NoError(t, os.WriteFile("vitest", []byte("#!/bin/sh\necho 'No test files found, exiting with code 0'\n"), 0o700))
+	run := func() {
+		code, err := RunTask(TaskOptions{TaskName: "unit", Args: []string{"-t", "typo"}})
+		require.NoError(t, err)
+		require.Zero(t, code)
+	}
+	_, stderr := runCaptured(t, run)
+	details := resultEvent(t, parseEvents(t, stderr)).Details
+	const want = "No tests ran: nothing matched -t 'typo'. Check the filter."
+	assert.Equal(t, want, details["message"])
+	withPrettyOutput(t)
+	stdout, stderr := runCaptured(t, run)
+	assert.Contains(t, stdout+stderr, want)
+}

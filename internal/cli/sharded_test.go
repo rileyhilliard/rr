@@ -486,3 +486,51 @@ tasks:
 		})
 	}
 }
+
+func TestFilteredShardMessages(t *testing.T) {
+	run, _ := shardedProject(t, "[dev]", `  unit:
+    run: ./pytest
+    shards: 2
+    shard_with_args: true
+  other:
+    run: ./pytest
+  api:
+    run: ./pytest
+  group:
+    parallel: [unit, other, api]
+    forward_args: true
+`)
+	const script = `#!/bin/sh
+case "$*" in
+  *--shard=2/2*match*) echo '1 passed in 0.03s' ;;
+  *) echo 'no tests ran in 0.03s' ;;
+esac
+`
+	require.NoError(t, os.WriteFile("pytest", []byte(script), 0o700))
+	for _, tt := range []struct {
+		task, filter string
+		empty        []interface{}
+	}{
+		{"unit", "match", nil},
+		{"unit", "typo", []interface{}{"unit-1-of-2", "unit-2-of-2"}},
+		{"group", "match", []interface{}{"other", "api"}},
+	} {
+		t.Run(tt.task+" "+tt.filter, func(t *testing.T) {
+			stderr, err := run(tt.task, "--", "-k", tt.filter)
+			require.NoError(t, err, stderr)
+			event := resultEvent(t, parseEvents(t, stderr))
+			assert.Equal(t, 0, *event.ExitCode)
+			if len(tt.empty) == 0 {
+				assert.NotContains(t, event.Details, "no_tests")
+				assert.NotContains(t, event.Details, "no_tests_tasks")
+				assert.NotContains(t, event.Details, "message")
+				return
+			}
+			assert.Equal(t, true, event.Details["no_tests"])
+			assert.ElementsMatch(t, tt.empty, event.Details["no_tests_tasks"])
+			for _, task := range tt.empty {
+				assert.Contains(t, event.Details["message"], task)
+			}
+		})
+	}
+}

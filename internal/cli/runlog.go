@@ -73,6 +73,9 @@ func attachRunOutcome(wf *WorkflowContext, command, logPath string, exitCode int
 	for k, v := range outcomeDetails(outcome, exitCode) {
 		wf.AddResultDetail(k, v)
 	}
+	if outcome.NoTests {
+		addNoTestsMessage(wf.ResultDetails, command)
+	}
 	return outcome
 }
 

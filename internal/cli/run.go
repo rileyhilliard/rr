@@ -773,7 +773,8 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 		parallelCfg.LogDir = logWriter.Dir()
 	}
 
-	reportUnstarted := reportTasks(&parallelCfg, logWriter, len(tasks), resolved.ProjectRoot)
+	reports := make(taskReports, len(tasks))
+	reportUnstarted := reports.reportTasks(&parallelCfg, logWriter, resolved.ProjectRoot)
 
 	// Cleanup old logs
 	_ = logs.Cleanup(resolved.Global.Logs)
@@ -796,5 +797,5 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFla
 
 	warnMissingSubdir(result, subdir)
 
-	return renderParallelResult(result, resolved.ProjectRoot, logWriter, "repeat", target.reason, true), nil
+	return reports.renderParallelResult(result, logWriter, "repeat", target.reason, true), nil
 }
