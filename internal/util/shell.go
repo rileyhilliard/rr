@@ -173,9 +173,9 @@ func IsCompoundCommand(cmd string) bool {
 	return false
 }
 
-// pipefailPattern matches turning pipefail on: "set -euo pipefail",
-// "bash -o pipefail -c", or zsh's "setopt pipefail".
-var pipefailPattern = regexp.MustCompile(`(?:^|\s)(?:-\w*o|setopt)\s+pipe_?fail\b`)
+// pipefailPattern matches the command that turns pipefail on for what follows:
+// "set -euo pipefail", or zsh's "setopt pipefail".
+var pipefailPattern = regexp.MustCompile(`^[\s({]*(?:set\s(?:.*\s)?-\w*o|setopt)\s+pipe_?fail\b`)
 
 // outputReaders are commands that only print or filter text. Test output they
 // feed into a pipe is from an earlier run, so no runner's exit code is lost.
@@ -190,11 +190,11 @@ var outputReaders = map[string]bool{
 // on purpose (`|| true`), and when all it pipes is text. A runner can be
 // behind any other name ("make test"), so those count.
 func PipeHidesExitCode(cmd string) bool {
-	if pipefailPattern.MatchString(cmd) {
-		return false
-	}
 	stages := splitShellList(cmd)
 	for i, stage := range stages {
+		if pipefailPattern.MatchString(stage.text) {
+			return false
+		}
 		if stage.next != "|" || stage.onlyReads() {
 			continue
 		}

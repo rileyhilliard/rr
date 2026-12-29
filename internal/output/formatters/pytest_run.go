@@ -209,6 +209,9 @@ func (r *pytestRun) repeats(earlier *pytestRun) bool {
 	if r.started || len(r.reports) > 0 || len(r.entries)+len(r.results) == 0 {
 		return false
 	}
+	if len(r.results) > 0 && r.counts != "" {
+		return false
+	}
 	if r.counts != "" && strings.Trim(r.counts, "= ") != strings.Trim(earlier.counts, "= ") {
 		return false
 	}

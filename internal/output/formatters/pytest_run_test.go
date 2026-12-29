@@ -133,6 +133,8 @@ func TestPytestSeveralRunsInOneLog(t *testing.T) {
 		{"no counts", noCounts + strings.ReplaceAll(noCounts, "test_fail.py", "test_more.py"), 6, "0/6/0"},
 		{"no counts, same tests", noCounts + noCounts, 6, "0/6/0"},
 		{"second cut off, verbose", passed + "b.py::test_x PASSED [ 50%]\nb.py::test_y FAILED [100%]\n", 0, "3/1/0"},
+		{"verbose, same names in two classes", "a.py::A::test_x PASSED [100%]\n1 passed in 0.1s\na.py::B::test_x PASSED [100%]\n1 passed in 0.1s\n", 0, "2/0/0"},
+		{"-rP, then quiet", "=== PASSES ===\n___ test_x ___\n--- Captured stdout call ---\nhi\n=== 1 passed in 0.1s ===\n.. [100%]\n2 passed in 0.1s\n", 0, "3/0/0"},
 		{"the end of the same run again", failed + tail, 3, "0/3/0"},
 		{"the failures of the same run again", failed + strings.Join(lines[len(lines)-4:len(lines)-1], "\n"), 3, "0/3/0"},
 		{"quiet runs", "FAILED a.py::test_x\n1 failed in 0.1s\n.. [100%]\n2 passed in 0.1s\n", 1, "2/1/0"},
@@ -173,6 +175,10 @@ func TestPytestIgnoresReportATestPrinted(t *testing.T) {
 	inner := strings.ReplaceAll(readPytestLog(t, "cov"), "two/", "inner/")
 	failures, counts = pytestOutcome("pytest -rA", strings.Replace(readPytestLog(t, "ra"), "\nfine\n", "\n"+inner, 1))
 	assert.Equal(t, threeFailures, failures, "a run in a passed test, shown by -rA")
+	assert.Equal(t, "1/3/0", counts)
+
+	failures, counts = pytestOutcome("pytest -rA", strings.Replace(readPytestLog(t, "ra"), "\nfine\n", "\n"+quiet, 1))
+	assert.Equal(t, threeFailures, failures, "a quiet run in a passed test")
 	assert.Equal(t, "1/3/0", counts)
 }
 

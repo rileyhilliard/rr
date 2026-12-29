@@ -261,7 +261,9 @@ func (f *PytestFormatter) startRun() {
 // only pytest's own if nothing else of the run follows: without a short
 // summary (-rN), that output is the last thing before the counts.
 func (f *PytestFormatter) endRun(counts string) {
-	if f.run.done {
+	// With -rP the last thing before the counts is a passed test's output, so
+	// a second line with counts is another run's.
+	if f.run.done || (f.section == pytestPasses && f.run.counts != "") {
 		f.startRun()
 	}
 	f.run.counts = counts
@@ -290,8 +292,8 @@ func (f *PytestFormatter) startSection(title string) bool {
 		}
 		return true
 	case title == "FAILURES" || title == "ERRORS":
-		if f.inCaptured() && f.run.counts == "" && (title == f.title || title == "ERRORS") {
-			f.nested = true // ERRORS come first, and each title is there once
+		if f.inCaptured() && f.run.counts == "" && (title == f.title || title == "ERRORS" || f.section == pytestPasses) {
+			f.nested = true // the order is ERRORS, FAILURES, PASSES, each once
 			return true
 		}
 		next = pytestFailures
