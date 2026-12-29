@@ -32,6 +32,7 @@ func TestKilledRR_StopsRemoteCommand(t *testing.T) {
 	bin := buildRRBinary(t) // before HOME changes, or go build fills the new one
 	observer := GetSSHConnection(t)
 	RequireRemoteRsync(t, observer)
+	waitForWatchers(t, observer, false)
 	home := setupParallelSSHHome(t)
 	seedKnownHosts(t, home)
 
@@ -47,37 +48,56 @@ func TestKilledRR_StopsRemoteCommand(t *testing.T) {
 		".rr.yaml": fmt.Sprintf("version: 1\nhost: h\nlock:\n  dir: %s-locks\n", dir),
 	})
 
-	tests := []struct {
-		name string
-		when func(t *testing.T) // returns when it's time to kill rr
-	}{
-		{name: "with the watcher up", when: func(t *testing.T) { waitForWatchers(t, observer, true) }},
-		// #351: the watcher hasn't started yet.
-		{name: "right after the first output", when: func(*testing.T) {}},
+	stdout := &lockedBuffer{}
+	rr := exec.Command(bin, "run", printShellAndJob)
+	rr.Dir = project
+	rr.Env = append(os.Environ(), "HOME="+home)
+	rr.Stdout, rr.Stderr = stdout, os.Stderr
+	require.NoError(t, rr.Start())
+	t.Cleanup(func() { _ = rr.Process.Kill() })
+
+	pids := strings.Fields(waitForLine(t, stdout))
+	require.Len(t, pids, 2)
+	killRemoteAtEnd(t, observer, pids...)
+	waitForWatchers(t, observer, true)
+
+	require.NoError(t, rr.Process.Kill())
+	_ = rr.Wait()
+
+	for i, what := range []string{"the command", "its background process"} {
+		assert.Eventually(t, func() bool { return !remoteRunning(t, observer, pids[i]) },
+			15*time.Second, 200*time.Millisecond, "%s (pid %s) outlived rr", what, pids[i])
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			waitForWatchers(t, observer, false)
-			stdout := &lockedBuffer{}
-			rr := exec.Command(bin, "run", printShellAndJob)
-			rr.Dir = project
-			rr.Env = append(os.Environ(), "HOME="+home)
-			rr.Stdout, rr.Stderr = stdout, os.Stderr
-			require.NoError(t, rr.Start())
-			t.Cleanup(func() { _ = rr.Process.Kill() })
+}
 
-			pids := strings.Fields(waitForLine(t, stdout))
-			tt.when(t)
-			require.NoError(t, rr.Process.Kill())
-			_ = rr.Wait()
-			require.Len(t, pids, 2)
-			killRemoteAtEnd(t, observer, pids...)
+// rr can die before the watcher is up (#351). Here it never is, because the
+// connection has no session left for it.
+func TestClosedConnection_StopsCommandWithoutWatcher(t *testing.T) {
+	observer := GetSSHConnection(t)
+	waitForWatchers(t, observer, false)
+	client := dialSecond(t)
+	for range maxSessions - 1 {
+		_, err := client.NewSession()
+		require.NoError(t, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-			for i, what := range []string{"the command", "its background process"} {
-				assert.Eventually(t, func() bool { return !remoteRunning(t, observer, pids[i]) },
-					15*time.Second, 200*time.Millisecond, "%s (pid %s) outlived rr", what, pids[i])
-			}
-		})
+	stdout := &lockedBuffer{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.ExecStreamContext(ctx, printShellAndJob, stdout, io.Discard)
+		done <- err
+	}()
+	pids := strings.Fields(waitForLine(t, stdout))
+	require.Len(t, pids, 2)
+	killRemoteAtEnd(t, observer, pids...)
+
+	client.Close()
+	assert.True(t, sshutil.IsConnectionLost(<-done))
+	for i, what := range []string{"the command", "its background process"} {
+		assert.Eventually(t, func() bool { return !remoteRunning(t, observer, pids[i]) },
+			15*time.Second, 200*time.Millisecond, "%s (pid %s) outlived the connection", what, pids[i])
 	}
 }
 
