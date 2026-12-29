@@ -142,7 +142,7 @@ var (
 	// "   Duration  ...", "     Import  ..." (Tests is matched on its own).
 	vitestSummaryLinePattern = regexp.MustCompile(`^\s*(Test Files|Tests|Start at|Duration|Import|Type Errors|Errors)\s{2,}\S`)
 	// " RUN  v3.2.4 /path" or " RERUN  tests/a.test.ts x2" starts a run.
-	vitestRunHeaderPattern = regexp.MustCompile(`^\s*RE?RUN\s{2,}\S`)
+	vitestRunHeaderPattern = regexp.MustCompile(`^\s*(?:RE)?RUN\s{2,}\S`)
 
 	// Stack trace indicator (line starting with "at ")
 	jestStackTracePattern = regexp.MustCompile(`^\s+at\s+`)
@@ -252,9 +252,8 @@ func (f *JestFormatter) ProcessLine(line string) string {
 // It returns true when the line belongs to vitest's failure listing, so the
 // jest patterns (which read " FAIL  file" as a suite line) skip it.
 func (f *JestFormatter) processVitestLine(line string) bool {
-	if f.vitestSummary && vitestRunHeaderPattern.MatchString(line) {
-		// A new run after a finished one (watch mode, a rerun) in the same
-		// log: counts and failures describe the last run only.
+	if vitestRunHeaderPattern.MatchString(line) && strings.HasPrefix(strings.TrimSpace(line), "RERUN") {
+		// Watch mode replaces the current run, including its failures.
 		f.Reset()
 		return true
 	}
