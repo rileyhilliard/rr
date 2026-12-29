@@ -141,7 +141,7 @@ func TestYield_ItsDirectoryStaysReserved(t *testing.T) {
 	writeTicket(t, cfg, "1000000001-7-aaaaaaaa-w644870f4", "{}")
 	sameDir := &Ticket{conn: connIn(repoDir), dir: queueDir(cfg), name: "1000000001-7-aaaaaaaa-w644870f4", content: "{}"}
 	other := connIn(otherDir)
-	waiter := JoinQueue(other, cfg, "waiter")
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 	reserved := func(cmd string) {
 		assert.True(t, len(resumeTickets(cfg)) == 1 || holderCommand(other, cfg) == "gate",
@@ -175,7 +175,7 @@ func TestYield_ListedAsResuming(t *testing.T) {
 	conn := connIn(repoDir)
 	held := holdLock(t, conn, cfg)
 	other := connIn(otherDir)
-	waiter := JoinQueue(other, cfg, "waiter")
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 	var runs []QueuedRun
 	_, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
@@ -213,7 +213,7 @@ func TestYield_SameLockKeepsWorking(t *testing.T) {
 			require.NoError(t, held.SetJobPGID(4242))
 			started := held.Info.Started
 			other := connIn(otherDir)
-			waiter := JoinQueue(other, cfg, "waiter")
+			waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 			yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
 				useHost(t, other, cfg, waiter)
@@ -288,7 +288,7 @@ func TestYield_StopsWithoutTheHost(t *testing.T) {
 			held := holdLock(t, conn, cfg)
 			held.StartHeartbeat()
 			other := connIn(otherDir)
-			waiter := JoinQueue(other, cfg, "waiter")
+			waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -322,7 +322,7 @@ func TestYield_FailedReleaseCanBeRetried(t *testing.T) {
 	conn, client := scriptedConn(repoDir)
 	held := holdLock(t, conn, cfg)
 	other := connIn(otherDir)
-	waiter := JoinQueue(other, cfg, "waiter")
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 	client.refuse = removesLock
 
 	yielded, err := held.Yield(context.Background(), cfg)
@@ -427,7 +427,7 @@ func TestYield_AfterItsLockWasStolen(t *testing.T) {
 			thief := stealStale(t, connIn(otherDir), cfg, "thief")
 			var queuedRun *Ticket
 			if othersQueued {
-				queuedRun = JoinQueue(third, cfg, "third")
+				queuedRun = JoinQueue(t.Context(), third, cfg, "third")
 			}
 
 			waits := 0
@@ -521,7 +521,7 @@ func TestYield_WarnsAboutAStolenLock(t *testing.T) {
 	cfg, _ := freeLocalLock(t, time.Second)
 	held := holdLock(t, connIn(repoDir), cfg)
 	other := connIn(otherDir)
-	waiter := JoinQueue(other, cfg, "waiter")
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 	var warnings []string
 	yielded, err := held.Yield(context.Background(), cfg,
@@ -566,7 +566,7 @@ func TestYield_StopsWithItsContextArgument(t *testing.T) {
 		cfg, _ := freeLocalLock(t, time.Second)
 		held := holdLock(t, connIn(repoDir), cfg)
 		other := connIn(otherDir)
-		waiter := JoinQueue(other, cfg, "waiter")
+		waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 		yielded, err := held.Yield(context.Background(), cfg, WithContext(cancelled),
 			WithWaitFunc(func(*LockInfo) { useHost(t, other, cfg, waiter) }))

@@ -1,0 +1,124 @@
+package host
+
+// Bounds how long rr waits for a host that let it connect but may not answer.
+
+import (
+	"context"
+	stderrors "errors"
+	"fmt"
+	"time"
+
+	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
+)
+
+// stopGrace is how long a command that's under way gets to finish once the
+// caller's context has ended. A host that works needs milliseconds, and cutting
+// a lock command short would leave rr not knowing what it did.
+const stopGrace = 3 * time.Second
+
+// Answer is what a command printed and how it exited.
+type Answer struct {
+	Stdout, Stderr []byte
+	ExitCode       int
+}
+
+// Await runs ask and returns what it returns, but waits no longer than limit,
+// or than stopGrace once ctx has ended. It then returns an error that wraps
+// sshutil.ErrNoAnswer, and ctx's error too if that's why it stopped. ask goes
+// on in the background, so it mustn't write to anything the caller reads.
+func Await[T any](ctx context.Context, limit time.Duration, ask func() (T, error)) (T, error) {
+	type outcome struct {
+		value T
+		err   error
+	}
+	answered := make(chan outcome, 1) // buffered, so a late answer doesn't keep the goroutine around
+	go func() {
+		value, err := ask()
+		answered <- outcome{value, err}
+	}()
+
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case o := <-answered:
+		return o.value, o.err
+	case <-timer.C:
+		var none T
+		return none, sshutil.ErrNoAnswer
+	case <-ctx.Done():
+	}
+
+	grace := time.NewTimer(min(stopGrace, limit))
+	defer grace.Stop()
+	select {
+	case o := <-answered:
+		return o.value, o.err
+	case <-grace.C:
+		var none T
+		return none, stderrors.Join(ctx.Err(), sshutil.ErrNoAnswer)
+	}
+}
+
+// Within is Await for a question to c's host that rr can't go on without. When
+// the host doesn't answer, it closes the connection, and every later question
+// on it fails at once with the same error. So a hung host costs one limit, not
+// one for each command.
+//
+// The error is ErrSSH, or ErrInterrupted when ctx ended first. Both wrap
+// sshutil.ErrNoAnswer. Don't use it beside a command of the user's on the same
+// connection, which closing it would end.
+func Within[T any](ctx context.Context, c *Connection, limit time.Duration, ask func() (T, error)) (T, error) {
+	if err := c.givenUp(); err != nil {
+		var none T
+		return none, err
+	}
+	value, err := Await(ctx, limit, ask)
+	if !stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return value, err
+	}
+	// ask can say so itself, before limit or after ctx ended. Either way the
+	// caller gets the one error that names the host.
+	return value, c.giveUp(noAnswerError(c.Name, limit, ctx.Err()))
+}
+
+// Ask runs a short command on c's host, under Within's rules. A non-zero exit
+// isn't an error.
+func (c *Connection) Ask(ctx context.Context, limit time.Duration, cmd string) (Answer, error) {
+	return Within(ctx, c, limit, func() (Answer, error) {
+		stdout, stderr, exitCode, err := c.Client.Exec(cmd)
+		return Answer{Stdout: stdout, Stderr: stderr, ExitCode: exitCode}, err
+	})
+}
+
+// givenUp returns why rr gave up on the connection, nil if it hasn't.
+func (c *Connection) givenUp() error {
+	c.noAnswerMu.Lock()
+	defer c.noAnswerMu.Unlock()
+	return c.noAnswer
+}
+
+// giveUp closes the connection because of err, and returns the first reason
+// rr gave up on it.
+func (c *Connection) giveUp(err error) error {
+	c.noAnswerMu.Lock()
+	defer c.noAnswerMu.Unlock()
+	if c.noAnswer == nil {
+		c.noAnswer = err
+		_ = c.Close() // the connection is of no use, whatever closing it says
+	}
+	return c.noAnswer
+}
+
+// noAnswerError says that hostName didn't answer within limit, or before
+// stopped, the caller's context error, ended the wait.
+func noAnswerError(hostName string, limit time.Duration, stopped error) error {
+	if stopped != nil {
+		return errors.WrapWithCode(stderrors.Join(stopped, sshutil.ErrNoAnswer), errors.ErrInterrupted,
+			fmt.Sprintf("Stopped while waiting for '%s' to answer", hostName),
+			"The host accepted the connection but no command came back. Run the command again when you want it to run.")
+	}
+	return errors.WrapWithCode(sshutil.ErrNoAnswer, errors.ErrSSH,
+		fmt.Sprintf("'%s' didn't answer within %s", hostName, limit),
+		"It accepts SSH connections, but commands don't come back, so it may be hung or overloaded. Use another host until it recovers.")
+}

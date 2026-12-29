@@ -4,6 +4,7 @@ package lock
 // place, leave it, and tell whose turn it is.
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -48,8 +49,9 @@ type Ticket struct {
 // command as what it says it's waiting to run. The caller passes the ticket
 // to TryAcquire with WithTicket on each attempt, and calls Leave when it
 // stops waiting. If the ticket can't be written, the returned ticket holds no
-// place and its run competes for the lock without waiting its turn.
-func JoinQueue(conn *host.Connection, cfg config.LockConfig, command string) *Ticket {
+// place and its run competes for the lock without waiting its turn. That goes
+// for a host that doesn't answer before ctx ends, too.
+func JoinQueue(_ context.Context, conn *host.Connection, cfg config.LockConfig, command string) *Ticket {
 	return joinQueue(conn, cfg, newQueuedRun(command, runDir(conn), false), 0)
 }
 

@@ -65,12 +65,12 @@ func queued(t *testing.T, cfg config.LockConfig) []string {
 // tries first, and the next one gets it after that.
 func TestTryAcquire_TicketsGoInOrder(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
-	first := JoinQueue(conn, cfg, "go test ./...")
+	first := JoinQueue(t.Context(), conn, cfg, "go test ./...")
 	require.NotEmpty(t, first.name)
-	second := JoinQueue(conn, cfg, "go test ./...")
+	second := JoinQueue(t.Context(), conn, cfg, "go test ./...")
 	for second.name < first.name { // same second, sorted the other way
 		second.Leave()
-		second = JoinQueue(conn, cfg, "go test ./...")
+		second = JoinQueue(t.Context(), conn, cfg, "go test ./...")
 	}
 
 	_, err := TryAcquire(conn, cfg, "second", WithTicket(second))
@@ -191,7 +191,7 @@ func TestMustWait_RestoresLostTicket(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, conn := freeLocalLock(t, time.Second)
-			ticket := JoinQueue(conn, cfg, `go test -run 'A|B' "$PKG" \n`)
+			ticket := JoinQueue(t.Context(), conn, cfg, `go test -run 'A|B' "$PKG" \n`)
 			path := filepath.Join(queueDir(cfg), ticket.name)
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -211,7 +211,7 @@ func TestMustWait_RestoresLostTicket(t *testing.T) {
 // Polling keeps a waiting run's ticket alive.
 func TestMustWait_RefreshesTicket(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
-	ticket := JoinQueue(conn, cfg, "make test")
+	ticket := JoinQueue(t.Context(), conn, cfg, "make test")
 	path := filepath.Join(queueDir(cfg), ticket.name)
 	old := time.Now().Add(-ticketTTL + 5*time.Second)
 	require.NoError(t, os.Chtimes(path, old, old))
@@ -246,7 +246,7 @@ func writeTicket(t *testing.T, cfg config.LockConfig, name, content string) {
 func TestJoinQueue_TicketSaysWhoWaitsAndWhere(t *testing.T) {
 	cfg, _ := freeLocalLock(t, time.Second)
 	started := time.Now()
-	ticket := JoinQueue(connIn(repoDir+"/"), cfg, "rr test")
+	ticket := JoinQueue(t.Context(), connIn(repoDir+"/"), cfg, "rr test")
 
 	// 644870f4 is printf /srv/rr/repo | shasum -a 256, cut to 8 digits.
 	assert.Regexp(t, `^\d{10}-`+strconv.Itoa(os.Getpid())+`-[0-9a-f]{8}`+machineHash()+`-w644870f4$`, ticket.name)
@@ -518,8 +518,8 @@ func TestQueue_WorksInEveryShell(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, queued(t, cfg), "the expired ticket is gone")
 
-			waiter := JoinQueue(other, cfg, `printf '%s\n' "it's"`)
-			sameDir := JoinQueue(repo, cfg, "same directory")
+			waiter := JoinQueue(t.Context(), other, cfg, `printf '%s\n' "it's"`)
+			sameDir := JoinQueue(t.Context(), repo, cfg, "same directory")
 			runs, err := ListQueue(repo, cfg)
 			require.NoError(t, err)
 			require.Len(t, runs, 2)

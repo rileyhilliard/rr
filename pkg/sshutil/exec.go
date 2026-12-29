@@ -353,6 +353,10 @@ func waitResult(runErr error) (int, error) {
 // keepalive), as opposed to one that dropped mid-command.
 var ErrConnectionLost = stderrors.New("connection lost")
 
+// ErrNoAnswer marks a host that accepted the connection but didn't answer in
+// time. The connection may still work: a hung host can answer keepalives.
+var ErrNoAnswer = stderrors.New("the host stopped answering")
+
 // IsConnectionLost reports whether err means the connection dropped: either
 // mid-command (the session ended without an exit status) or between commands
 // (ErrConnectionLost).

@@ -121,6 +121,9 @@ type Connection struct {
 	// a local host's connection standing in for one, and empty when the
 	// host was chosen normally.
 	LocalReason string
+
+	noAnswerMu sync.Mutex
+	noAnswer   error // why rr gave up on the host, once it stopped answering (see Within)
 }
 
 // InPlace reports whether commands on this connection run in the local

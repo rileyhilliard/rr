@@ -27,6 +27,7 @@ type acquireOptions struct {
 	ticket   *Ticket
 	returns  bool
 	patience func() bool
+	slowFunc func()
 }
 
 // WithWarnFunc sets a callback for user-visible warnings: a stolen stale lock,
@@ -259,7 +260,7 @@ func waitForLock(conn *host.Connection, cfg config.LockConfig, info *LockInfo, o
 		if !waiting {
 			waiting = true
 			if ticket == nil {
-				joined = JoinQueue(conn, cfg, info.Command)
+				joined = JoinQueue(options.ctx, conn, cfg, info.Command)
 				ticket = joined
 			}
 			if options.waitFunc != nil {

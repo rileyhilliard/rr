@@ -90,14 +90,14 @@ hosts:
 	assert.Equal(t, []psReportHost{{Name: "up", Status: "free", Waiting: []psReportRun{}}, down}, hosts)
 
 	inDir := func(dir string) *host.Connection {
-		other := *conn
+		other := &host.Connection{Name: conn.Name, Alias: conn.Alias, Client: conn.Client, Host: conn.Host}
 		other.Host.Dir = dir
-		return &other
+		return other
 	}
 	held, err := lock.TryAcquire(inDir("/srv/rr/app"), lockCfg, "rr test")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = held.Release() })
-	ticket := lock.JoinQueue(inDir("/srv/rr/web"), lockCfg, "rr lint")
+	ticket := lock.JoinQueue(t.Context(), inDir("/srv/rr/web"), lockCfg, "rr lint")
 	t.Cleanup(ticket.Leave)
 
 	hosts, code = ps(t)

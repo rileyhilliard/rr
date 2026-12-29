@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/logger"
 	"golang.org/x/crypto/ssh"
@@ -327,6 +328,10 @@ func (w *watcher) send() {
 		_ = w.session.Signal(ssh.SIGKILL)
 	}
 }
+
+// sessionOpenLimit is how long a host gets to open a session. It takes one round
+// trip. A var so tests can shorten it.
+var sessionOpenLimit = 15 * time.Second
 
 // openSession opens a session for a command. When the host refuses one more,
 // it takes back the watcher's and tries again: running a command matters more

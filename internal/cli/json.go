@@ -202,6 +202,9 @@ func publicCode(err *errors.Error) string {
 
 // probeCodes returns the different codes of the failed probes under err.
 func probeCodes(err error) []string {
+	if err == sshutil.ErrNoAnswer { //nolint:errorlint // walks the chain itself
+		return []string{ErrCodeSSHTimeout}
+	}
 	switch e := err.(type) { //nolint:errorlint // walks the chain itself
 	case *host.ProbeError:
 		return []string{probeCode(e.Reason)}
