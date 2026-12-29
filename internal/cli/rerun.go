@@ -51,7 +51,11 @@ func rerunCommand(name string, task *config.TaskConfig, command, root string, fa
 	for i, file := range files {
 		files[i] = shellArg(file)
 	}
-	return "rr " + shellArg(name) + " " + strings.Join(files, " ")
+	command = "rr " + shellArg(name)
+	if task.ShardWithArgs {
+		command += " --shards 1" // Vitest fails when there are more shards than files
+	}
+	return command + " " + strings.Join(files, " ")
 }
 
 var simpleShellArg = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)

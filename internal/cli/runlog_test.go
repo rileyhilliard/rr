@@ -278,6 +278,7 @@ func TestNoTestsMessage(t *testing.T) {
 			assert.Equal(t, want, event.Details["message"])
 		})
 	}
+	assert.Empty(t, testSelection("vitest run --config vitest.unit.ts"))
 	assert.Equal(t, "-run '^NoSuchTest$'", testSelection("go test ./... -run '^NoSuchTest$'"))
 }
 

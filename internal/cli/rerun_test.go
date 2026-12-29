@@ -47,6 +47,8 @@ func TestRerunFiles(t *testing.T) {
 	failures := []output.TestFailure{{File: "src/b.test.ts"}, {File: "src/a.test.ts"}, {File: "src/b.test.ts", Line: 5}}
 	task := &config.TaskConfig{Run: "vitest run"}
 	assert.Equal(t, "rr test src/b.test.ts src/a.test.ts", rerunCommand("test", task, task.Run, root, failures))
+	split := &config.TaskConfig{Run: "vitest run", Shards: 4, ShardWithArgs: true}
+	assert.Equal(t, "rr test --shards 1 src/b.test.ts", rerunCommand("test", split, "vitest run --shard=1/4", root, failures[:1]))
 	assert.Empty(t, rerunCommand("test", task, "vitest run --root=src", root, failures))
 	assert.Empty(t, rerunCommand("test", task, task.Run, root, append(failures, output.TestFailure{})))
 	t.Chdir(filepath.Join(root, "src"))

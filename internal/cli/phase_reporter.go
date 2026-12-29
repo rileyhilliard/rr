@@ -138,7 +138,10 @@ func addNoTestsMessage(details map[string]interface{}, command string) {
 	details["message"] = msg
 }
 
-// Prefer a name filter to a path. A path alone may cover a whole suite.
+// testSelection is the filter or path that command gave its runner, as written
+// there. It prefers a name filter to a path, which may cover a whole suite. A
+// word after another flag can be that flag's value (--config x.ts), so it
+// isn't taken for a path.
 func testSelection(command string) string {
 	words := commandWords(command)
 	var path string
@@ -153,7 +156,7 @@ func testSelection(command string) string {
 				return flag + " " + util.ShellQuote(value)
 			}
 		default:
-			if i > 0 && !strings.HasPrefix(word, "-") && (strings.Contains(word, "/") || filepath.Ext(word) != "") {
+			if i > 0 && !strings.HasPrefix(word, "-") && !strings.HasPrefix(words[i-1], "-") && (strings.Contains(word, "/") || filepath.Ext(word) != "") {
 				path = util.ShellQuote(word)
 			}
 		}
