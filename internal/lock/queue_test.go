@@ -198,7 +198,7 @@ func TestMustWait_RestoresLostTicket(t *testing.T) {
 			require.NotEmpty(t, before)
 
 			tt.lose(t, path)
-			assert.False(t, mustWait(conn, cfg, ticket))
+			assert.False(t, background(conn).mustWait(cfg, ticket))
 
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestMustWait_RefreshesTicket(t *testing.T) {
 	old := time.Now().Add(-ticketTTL + 5*time.Second)
 	require.NoError(t, os.Chtimes(path, old, old))
 
-	assert.False(t, mustWait(conn, cfg, ticket))
+	assert.False(t, background(conn).mustWait(cfg, ticket))
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
