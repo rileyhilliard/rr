@@ -77,6 +77,7 @@ type WorkflowContext struct {
 	cancel          context.CancelFunc
 	closeOnce       sync.Once
 	releaseReported atomic.Bool
+	slowReported    sync.Map // names of the hosts slowCandidate has reported
 }
 
 // AddResultDetail records an extra key for the final result envelope.
@@ -757,6 +758,20 @@ func (w *WorkflowContext) lockWarnings(warn func(string)) lock.AcquireOption {
 	return lock.WithWarnFunc(func(msg string) {
 		if !w.releaseReported.Load() {
 			warn(msg)
+		}
+	})
+}
+
+// slowCandidate is slowHostNotice for a host that load balancing asks again
+// and again. A host that takes long for every answer is reported once, unless
+// a spinner shows it.
+func (w *WorkflowContext) slowCandidate(hostName string, spinner *ui.Spinner) lock.AcquireOption {
+	if spinner != nil {
+		return slowHostNotice("connect", hostName, spinner)
+	}
+	return lock.WithSlowFunc(func() {
+		if _, reported := w.slowReported.LoadOrStore(hostName, true); !reported {
+			hostSlowEvent("connect", hostName)
 		}
 	})
 }

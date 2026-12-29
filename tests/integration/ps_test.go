@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -98,7 +99,7 @@ hosts:
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = held.Release() })
 	ticket := lock.JoinQueue(t.Context(), inDir("/srv/rr/web"), lockCfg, "rr lint")
-	t.Cleanup(ticket.Leave)
+	t.Cleanup(func() { ticket.Leave(context.Background()) })
 
 	hosts, code = ps(t)
 	assert.Equal(t, 0, code)

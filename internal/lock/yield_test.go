@@ -51,7 +51,7 @@ func useHost(t *testing.T, conn *host.Connection, cfg config.LockConfig, ticket 
 	t.Helper()
 	held, err := TryAcquire(conn, cfg, "waiter", WithTicket(ticket))
 	if assert.NoError(t, err, "the waiting run gets the host") {
-		ticket.Leave()
+		ticket.Leave(t.Context())
 		assert.NoError(t, held.Release())
 	}
 }
@@ -295,7 +295,7 @@ func TestYield_StopsWithoutTheHost(t *testing.T) {
 			yielded, err := held.Yield(ctx, cfg, WithWaitFunc(func(*LockInfo) {
 				next, err := TryAcquire(other, cfg, "waiter", WithTicket(waiter))
 				if assert.NoError(t, err) {
-					waiter.Leave()
+					waiter.Leave(t.Context())
 					t.Cleanup(func() { _ = next.Release() })
 				}
 				tt.stop(cancel)
@@ -529,7 +529,7 @@ func TestYield_WarnsAboutAStolenLock(t *testing.T) {
 		WithWaitFunc(func(*LockInfo) {
 			_, err := TryAcquire(other, cfg, "waiter", WithTicket(waiter))
 			assert.NoError(t, err)
-			waiter.Leave()
+			waiter.Leave(t.Context())
 			makeStale(t, cfg)
 		}))
 	require.NoError(t, err)

@@ -247,13 +247,13 @@ func noHostReached(result *parallel.Result) bool {
 // checkTaskTools returns a parallel.Config.CheckTask that fails when the host
 // misses a tool the project, the host or the task requires, as a plain run of
 // the task would.
-func checkTaskTools(resolved *config.ResolvedConfig) func(*host.Connection, parallel.TaskInfo) error {
-	return func(conn *host.Connection, task parallel.TaskInfo) error {
+func checkTaskTools(resolved *config.ResolvedConfig) func(context.Context, *host.Connection, parallel.TaskInfo) error {
+	return func(ctx context.Context, conn *host.Connection, task parallel.TaskInfo) error {
 		reqs := require.Merge(resolved.Project.Require, conn.Host.Require, task.Require)
 		if len(reqs) == 0 {
 			return nil
 		}
-		results, err := require.CheckAll(context.Background(), conn, reqs, require.GlobalCache())
+		results, err := require.CheckAll(ctx, conn, reqs, require.GlobalCache())
 		if err != nil {
 			return err
 		}

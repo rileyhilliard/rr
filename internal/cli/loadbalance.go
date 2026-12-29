@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,7 +289,7 @@ func tryHosts(ctx *WorkflowContext, opts WorkflowOptions, hostNames []string, co
 // stops the search. Other failures belong to this host alone.
 func (a *hostAttempt) tryLock(ctx *WorkflowContext, cfg config.LockConfig, command string) (*lock.Lock, error) {
 	lck, err := lock.TryAcquire(a.conn, cfg, command, lock.WithContext(ctx.Context()),
-		ctx.lockWarnings(lockStealWarn), slowHostNotice("connect", a.hostName, nil))
+		ctx.lockWarnings(lockStealWarn), ctx.slowCandidate(a.hostName, nil))
 	if err == nil {
 		return lck, nil
 	}
@@ -485,10 +486,13 @@ func startHostWait(holders []lockHolderDetail, waitTimeout time.Duration) *ui.Sp
 }
 
 // finishHostWait leaves every queue before closing the connections it needs.
-func finishHostWait(hosts []hostAttempt, tickets []*lock.Ticket, spinner *ui.Spinner, chosen *host.Connection) {
+// It leaves them at the same time, so hung hosts cost one answer limit.
+func finishHostWait(ctx context.Context, hosts []hostAttempt, tickets []*lock.Ticket, spinner *ui.Spinner, chosen *host.Connection) {
+	var leaves sync.WaitGroup
 	for _, ticket := range tickets {
-		ticket.Leave()
+		leaves.Go(func() { ticket.Leave(ctx) })
 	}
+	leaves.Wait()
 	closeHostsExcept(hosts, chosen)
 	if spinner == nil {
 		return
@@ -519,7 +523,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 	var chosen *host.Connection
 	defer func() {
 		ctx.durations.Queue += time.Since(waitStart)
-		finishHostWait(lockedHosts, tickets, spinner, chosen)
+		finishHostWait(ctx.Context(), lockedHosts, tickets, spinner, chosen)
 	}()
 
 	waitCtx := ctx.Context()
@@ -544,7 +548,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 			}
 			lck, err := lock.TryAcquire(attempt.conn, lockCfg, command,
 				ctx.lockWarnings(lockStealWarn), lock.WithTicket(tickets[i]), lock.WithContext(waitCtx),
-				slowHostNotice("connect", attempt.hostName, spinner))
+				ctx.slowCandidate(attempt.hostName, spinner))
 			if spinner != nil {
 				spinner.SetLabel(waitMessage(holders, waitTimeout))
 			}
@@ -554,7 +558,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 				return &findAvailableHostResult{conn: chosen, lock: lck, hostsState: allAttempts}, nil
 			}
 			if waitCtx.Err() == nil && !errors.Is(err, lock.ErrLocked) {
-				lockedHosts[i].dropFromWait(tickets[i], err, allAttempts)
+				lockedHosts[i].dropFromWait(waitCtx, tickets[i], err, allAttempts)
 			}
 		}
 
@@ -572,14 +576,14 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 
 // dropFromWait records a host's failure in both the wait and the run's
 // history. A dead connection tells us nothing about the host's lock.
-func (a *hostAttempt) dropFromWait(ticket *lock.Ticket, err error, attempts []hostAttempt) {
+func (a *hostAttempt) dropFromWait(ctx context.Context, ticket *lock.Ticket, err error, attempts []hostAttempt) {
 	if errors.Is(err, sshutil.ErrNoAnswer) || !a.conn.Alive() {
 		a.connErr = err
 	} else {
 		a.lockErr = err
 	}
 	a.warnHostSkipped()
-	ticket.Leave()
+	ticket.Leave(ctx)
 	a.conn.Close()
 	a.conn = nil
 	for i := range attempts {

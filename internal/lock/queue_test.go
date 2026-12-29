@@ -69,7 +69,7 @@ func TestTryAcquire_TicketsGoInOrder(t *testing.T) {
 	require.NotEmpty(t, first.name)
 	second := JoinQueue(t.Context(), conn, cfg, "go test ./...")
 	for second.name < first.name { // same second, sorted the other way
-		second.Leave()
+		second.Leave(t.Context())
 		second = JoinQueue(t.Context(), conn, cfg, "go test ./...")
 	}
 
@@ -78,7 +78,7 @@ func TestTryAcquire_TicketsGoInOrder(t *testing.T) {
 
 	held, err := TryAcquire(conn, cfg, "first", WithTicket(first))
 	require.NoError(t, err)
-	first.Leave()
+	first.Leave(t.Context())
 	_, err = TryAcquire(conn, cfg, "second", WithTicket(second))
 	require.ErrorIs(t, err, ErrLocked, "the first run holds it")
 
@@ -533,13 +533,13 @@ func TestQueue_WorksInEveryShell(t *testing.T) {
 				if !errors.Is(err, ErrLocked) {
 					complaints = append(complaints, "the same directory's run got in")
 				}
-				sameDir.Leave()
+				sameDir.Leave(t.Context())
 				held, err := TryAcquire(other, cfg, "waiter", WithTicket(waiter))
 				if err != nil {
 					complaints = append(complaints, "the waiting run didn't get in: "+err.Error())
 					return
 				}
-				waiter.Leave()
+				waiter.Leave(t.Context())
 				_ = held.Release()
 			}))
 			require.NoError(t, err)

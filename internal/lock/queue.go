@@ -111,10 +111,11 @@ func machineHash() string {
 	return dirHash(token)
 }
 
-// Leave gives up the ticket's place. Idempotent, and safe on a nil ticket.
-func (t *Ticket) Leave() {
+// Leave gives up the ticket's place. Idempotent, and safe on a nil ticket. A
+// host still gets the command when ctx has ended, but less time to answer it.
+func (t *Ticket) Leave(ctx context.Context) {
 	if t != nil {
-		t.leave(background(t.conn))
+		t.leave(&asker{conn: t.conn, ctx: ctx})
 	}
 }
 

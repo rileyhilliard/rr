@@ -71,10 +71,10 @@ func (f *lockFleet) queueLength(name string) int {
 
 // firstTask runs one task that starts another run behind itself and ends when
 // that run is in line.
-func (f *lockFleet) firstTask(name, dir string, j journal, use func()) (TaskInfo, func(*host.Connection, TaskInfo) error) {
+func (f *lockFleet) firstTask(name, dir string, j journal, use func()) (TaskInfo, func(context.Context, *host.Connection, TaskInfo) error) {
 	task := TaskInfo{Name: "one", Command: f.untilQueued(name) + "; " + j.note("one")}
 	queued := false
-	return task, func(*host.Connection, TaskInfo) error {
+	return task, func(context.Context, *host.Connection, TaskInfo) error {
 		if !queued { // the host is locked by now, so the other run has to wait
 			queued = true
 			f.queueUp(name, dir, use)
@@ -179,9 +179,9 @@ func TestYield_OtherHostsFinishTheRunMeanwhile(t *testing.T) {
 		}
 		runIsOver := make(chan struct{})
 		one, startOther := f.firstTask("a", t.TempDir(), newJournal(t), heldUntil(t, runIsOver))
-		check := func(conn *host.Connection, task TaskInfo) error {
+		check := func(ctx context.Context, conn *host.Connection, task TaskInfo) error {
 			if conn.Name == "a" {
-				return startOther(conn, task)
+				return startOther(ctx, conn, task)
 			}
 			return nil
 		}
@@ -199,7 +199,7 @@ func TestYield_OtherHostsFinishTheRunMeanwhile(t *testing.T) {
 func TestYield_AfterARefusedTask(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
 	j := newJournal(t)
-	check := func(_ *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, _ *host.Connection, task TaskInfo) error {
 		if task.Name != "refused" {
 			return nil
 		}
@@ -256,9 +256,9 @@ func TestYield_HostThatHadTheLockWaitsLongerThanTheTimeout(t *testing.T) {
 	})
 	one.AllowedHosts = []string{"a"}
 	f.dialing["b"] = func() { f.until("a goes to the first run", f.yielded("a")) }
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(ctx context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" {
-			return startOther(conn, task)
+			return startOther(ctx, conn, task)
 		}
 		return nil
 	}

@@ -94,7 +94,7 @@ func TestStalledHostHandsOnTasks(t *testing.T) {
 			cfg := Config{MaxParallel: 1, OnHostSlow: func(name string) { slow = append(slow, name) }}
 			cfg.OnTaskDone = func(TaskResult) { recorded.Store(true) }
 			if step == "check tools" {
-				cfg.CheckTask = func(conn *host.Connection, _ TaskInfo) error {
+				cfg.CheckTask = func(_ context.Context, conn *host.Connection, _ TaskInfo) error {
 					_, err := conn.Ask(t.Context(), 500*time.Millisecond, "command -v go")
 					return err
 				}
@@ -154,7 +154,7 @@ func TestStalledWaitGetsWorkAgain(t *testing.T) {
 	})
 	f.dialing["a"] = func() { f.until("b tries to lock", waiting.Load) }
 	f.dialing["c"] = func() { f.until("b gives up the task", f.requeued("b")) }
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "moves" {
 			f.until("b's lock wait closes its connection", f.dead["b"])
 			return noTool("a")
@@ -192,7 +192,7 @@ func TestStalledMarkerReadHandsOnTheTask(t *testing.T) {
 	synced := filepath.Join(bin, "synced")
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\ntouch '"+synced+"'\n"), 0o700))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cfg := Config{CheckTask: func(conn *host.Connection, _ TaskInfo) error {
+	cfg := Config{CheckTask: func(_ context.Context, conn *host.Connection, _ TaskInfo) error {
 		if conn.Name == "a" {
 			conn.Client = &markerTimeoutClient{SSHClient: conn.Client, synced: synced}
 		}

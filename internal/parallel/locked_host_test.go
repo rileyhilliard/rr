@@ -358,7 +358,7 @@ func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
 	f := newLockFleet(t, 100*time.Millisecond, "a", "b", "c")
 	f.hold("c")
 	var onB atomic.Pointer[lock.Lock]
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "moves" {
 			f.until("b runs its task and unlocks", func() bool { return f.ended(1) && !f.isLocked("b") })
 			onB.Store(f.hold("b"))

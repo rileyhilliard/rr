@@ -74,8 +74,9 @@ type Config struct {
 
 	// CheckTask, if set, reports whether a connected host can run a task (its
 	// required tools are there). On an error that task stays off that host for
-	// the rest of the run and goes to another; the host still gets others.
-	CheckTask func(conn *host.Connection, task TaskInfo) error
+	// the rest of the run and goes to another; the host still gets others. ctx
+	// ends when the user stops the run.
+	CheckTask func(ctx context.Context, conn *host.Connection, task TaskInfo) error
 
 	// AfterTask, if set, is called on the worker after each task that ran on
 	// a host, while the worker still holds that host's lock. The CLI pulls

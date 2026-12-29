@@ -212,7 +212,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		return false
 	}
 	if check := w.orchestrator.config.CheckTask; check != nil {
-		if err := check(w.conn, task.TaskInfo); err != nil {
+		if err := check(ctx, w.conn, task.TaskInfo); err != nil {
 			return w.failedCheck(ctx, task, err)
 		}
 	}

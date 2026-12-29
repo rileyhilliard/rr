@@ -357,7 +357,7 @@ func TestStalled_JoiningTheQueueEnds(t *testing.T) {
 		soon(t, "JoinQueue", func() { ticket = JoinQueue(t.Context(), conn, cfg, "make test") })
 
 		assert.Empty(t, ticket.name, "it has no place in line")
-		soon(t, "Leave", ticket.Leave)
+		soon(t, "Leave", func() { ticket.Leave(t.Context()) })
 	})
 
 	t.Run("when the context ends", func(t *testing.T) {

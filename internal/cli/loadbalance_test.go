@@ -215,6 +215,8 @@ func waitedOnHost(t *testing.T, name, state string) hostAttempt {
 		})
 	case "disconnected":
 		require.NoError(t, client.Close())
+	case "hung":
+		return hostAttempt{hostName: name, conn: stalledHost(t, name)}
 	default:
 		t.Fatalf("unknown host state %q", state)
 	}
@@ -266,6 +268,13 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 			wantSkipped: []string{"one", "two"},
 		},
 		{
+			name:        "the other host hangs",
+			states:      []string{"hung", "full disk"},
+			wantCode:    errors.ErrLockFailed,
+			wantErr:     "on two: mkdir: No space left on device",
+			wantSkipped: []string{"one", "two"},
+		},
+		{
 			name:        "every host disconnects",
 			states:      []string{"disconnected", "disconnected"},
 			wantCode:    errors.ErrSSH,
@@ -284,6 +293,7 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			withStructuredOutput(t)
+			t.Cleanup(lock.SetAnswerLimitForTesting(300 * time.Millisecond))
 			lockCfg := config.LockConfig{Enabled: true, WaitTimeout: time.Second, Stale: time.Minute, Dir: mockLockDir}
 			locked := []hostAttempt{waitedOnHost(t, "one", tt.states[0]), waitedOnHost(t, "two", tt.states[1])}
 			attempts := slices.Concat(tt.firstPass, locked)

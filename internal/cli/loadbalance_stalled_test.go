@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/parallel"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
@@ -181,6 +183,126 @@ func TestStalledHost_JoinQueuesTogether(t *testing.T) {
 	ctx.Conn, ctx.Lock = result.conn, result.lock
 	assert.Equal(t, "one", result.conn.Name, "the first host only answers once the second queue join starts")
 	assert.False(t, second.conn.Alive())
+}
+
+// Waiting for a hung host to put us in its queue is part of wait_timeout.
+func TestStalledHost_JoinsCountTowardsTheWait(t *testing.T) {
+	ctx := stalledWorkflow(t, config.LocalFallbackNever)
+	t.Cleanup(lock.SetAnswerLimitForTesting(1800 * time.Millisecond))
+	cfg := ctx.Resolved.Project.Lock
+	cfg.WaitTimeout = 2 * time.Second
+	locked := []hostAttempt{waitedOnHost(t, "hung", "hung"), waitedOnHost(t, "held", "held")}
+	start := time.Now()
+	_, err := roundRobinWait(ctx, locked, cfg, "rr test", locked, nil)
+	require.Error(t, err)
+	assert.True(t, errors.IsCode(err, errors.ErrLock), err)
+	assert.Less(t, time.Since(start), 3*time.Second, "the joins took 1.8s of the 2s")
+}
+
+// isLeave tells the command that gives up a place in the queue from the rest.
+func isLeave(cmd string) bool { return strings.HasPrefix(cmd, "rm -f ") }
+
+// queuedOnHost is a held host that gives the run a place in its queue.
+func queuedOnHost(t *testing.T, name string, onExec func(cmd string)) hostAttempt {
+	t.Helper()
+	a := waitedOnHost(t, name, "held")
+	client := a.conn.Client.(*sshtesting.MockClient)
+	client.SetCommandResponse("^content=", sshtesting.CommandResponse{Stdout: []byte("1-1-ab-w-cd\n")})
+	a.conn.Client = hookedClient{MockClient: client, onExec: onExec}
+	return a
+}
+
+func TestStalledHost_LeaveQueuesTogether(t *testing.T) {
+	ctx := stalledWorkflow(t, config.LocalFallbackNever)
+	t.Cleanup(lock.SetAnswerLimitForTesting(time.Minute)) // or rr gives up on "one" and asks "two" while it waits
+	otherLeaves := make(chan struct{})
+	left := sync.OnceFunc(func() { close(otherLeaves) })
+	var together atomic.Bool
+	one := queuedOnHost(t, "one", func(cmd string) {
+		if !isLeave(cmd) {
+			return
+		}
+		select {
+		case <-otherLeaves:
+			together.Store(true)
+		case <-time.After(2 * time.Second):
+		}
+	})
+	two := queuedOnHost(t, "two", func(cmd string) {
+		if isLeave(cmd) {
+			left()
+		}
+	})
+	locked := []hostAttempt{one, two, waitedOnHost(t, "free", "free")}
+	result, err := roundRobinWait(ctx, locked, ctx.Resolved.Project.Lock, "rr test", locked, nil)
+	require.NoError(t, err)
+	ctx.Conn, ctx.Lock = result.conn, result.lock
+	assert.True(t, together.Load(), "the first host only answers once the second is asked")
+}
+
+// After Ctrl+C a host that hangs on leaving its queue gets the short grace.
+func TestStalledHost_StopWhileLeavingAQueue(t *testing.T) {
+	ctx := stalledWorkflow(t, config.LocalFallbackNever)
+	t.Cleanup(lock.SetAnswerLimitForTesting(time.Minute))
+	t.Cleanup(host.SetStopGraceForTesting(50 * time.Millisecond))
+	ctx.ctx, ctx.cancel = context.WithCancel(t.Context())
+	block := blockCommand(t)
+	var left atomic.Bool
+	locked := []hostAttempt{queuedOnHost(t, "held", func(cmd string) {
+		if isLeave(cmd) {
+			left.Store(true)
+			block(cmd)
+		} else if strings.HasPrefix(cmd, makeMockLock) {
+			ctx.cancel()
+		}
+	})}
+	start := time.Now()
+	_, err := roundRobinWait(ctx, locked, ctx.Resolved.Project.Lock, "rr test", locked, nil)
+	assert.True(t, left.Load(), "a stopped run still gives up its place")
+	assert.Equal(t, "INTERRUPTED", ErrorToJSON(err).Code)
+	assert.Less(t, time.Since(start), 10*time.Second)
+}
+
+// A busy host that takes long for every answer is one notice, however often
+// the run asks it.
+func TestStalledHost_SlowHostReportedOnce(t *testing.T) {
+	ctx := stalledWorkflow(t, config.LocalFallbackNever)
+	t.Cleanup(lock.SetAnswerLimitForTesting(time.Second)) // slow after a quarter of it
+	ctx.Resolved.Project.Lock.WaitTimeout = 500 * time.Millisecond
+	slow := waitedOnHost(t, "slow", "held")
+	asked := 0
+	slow.conn.Client = hookedClient{MockClient: slow.conn.Client.(*sshtesting.MockClient), onExec: func(cmd string) {
+		if strings.HasPrefix(cmd, makeMockLock) {
+			asked++
+			<-time.After(400 * time.Millisecond)
+		}
+	}}
+	stderr := captureStderr(t, func() {
+		_, err := tryHosts(ctx, WorkflowOptions{}, []string{"slow"}, func(string) (*host.Connection, error) { return slow.conn, nil })
+		assert.Error(t, err)
+	})
+	require.GreaterOrEqual(t, asked, 2, "the first look and the wait")
+	var named []string
+	for _, ev := range eventsWith(parseEvents(t, stderr), "connect", "waiting") {
+		if ev.Host != "" {
+			named = append(named, ev.Host)
+		}
+	}
+	assert.Equal(t, []string{"slow"}, named)
+}
+
+// One Ctrl+C ends a tool check on a hung host in a parallel run too.
+func TestStalledHost_StopDuringToolCheck(t *testing.T) {
+	t.Cleanup(host.SetStopGraceForTesting(50 * time.Millisecond))
+	project := config.DefaultConfig()
+	project.Require = []string{"go"}
+	check := checkTaskTools(&config.ResolvedConfig{Global: &config.GlobalConfig{}, Project: project})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	start := time.Now()
+	err := check(ctx, stalledHost(t, "hung"), parallel.TaskInfo{Name: "suite"})
+	assert.Equal(t, "INTERRUPTED", ErrorToJSON(err).Code)
+	assert.Less(t, time.Since(start), 10*time.Second)
 }
 
 func TestStalledHost_OnlyHostHangsJoiningQueue(t *testing.T) {

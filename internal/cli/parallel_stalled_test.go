@@ -128,7 +128,7 @@ func stallAfterLastShard(t *testing.T, cfg *parallel.Config, signal bool) {
 		resume()
 	}
 	client := &stalledReleaseClient{signal: signal, noticed: noticed, ctx: t.Context()}
-	cfg.CheckTask = func(conn *host.Connection, task parallel.TaskInfo) error {
+	cfg.CheckTask = func(_ context.Context, conn *host.Connection, task parallel.TaskInfo) error {
 		if task.Index == 0 {
 			client.SSHClient, conn.Client = conn.Client, client
 		}
