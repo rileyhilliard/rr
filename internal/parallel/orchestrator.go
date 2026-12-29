@@ -253,7 +253,9 @@ func (o *Orchestrator) othersAtWork(hostName string) bool {
 // task is the one that moves to another host because of it, nil when there is
 // none.
 func (o *Orchestrator) reportUnavailable(hostName string, reason RequeueReason, cause error, task *TaskInfo) {
-	if sshutil.IsConnectionLost(cause) {
+	if stderrors.Is(cause, sshutil.ErrNoAnswer) {
+		reason = NotAnswering
+	} else if sshutil.IsConnectionLost(cause) {
 		reason = ConnectionLost
 	}
 	taskName := ""

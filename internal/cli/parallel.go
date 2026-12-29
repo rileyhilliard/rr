@@ -196,11 +196,23 @@ func executeParallel(orchestrator *parallel.Orchestrator, syncNotices *parallelS
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	sigChan := make(chan os.Signal, 1)
+	sigChan := make(chan os.Signal, 2)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	done := make(chan struct{})
+	defer func() {
+		signal.Stop(sigChan)
+		close(sigChan)
+		<-done
+	}()
 	go func() {
-		<-sigChan
+		defer close(done)
+		if _, ok := <-sigChan; !ok {
+			return
+		}
 		cancel()
+		if _, ok := <-sigChan; ok {
+			forceQuit()
+		}
 	}()
 
 	result, err = orchestrator.Run(ctx)
@@ -273,10 +285,11 @@ func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *Para
 // setParallelEventHooks makes structured mode report re-queues, lock waits and
 // lock warnings as events, the way a single run does, and turns off human
 // progress: stdout then carries only the subtasks' output. An explicit stream
-// or verbose mode still prints task output. Pretty mode needs no hooks, since
-// the output manager prints these as warning lines above its live display.
+// or verbose mode still prints task output. In pretty mode the output manager
+// prints all but the slow host notice above its live display.
 // lockTimeout is how long a worker waits for a host's lock.
 func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
+	cfg.OnHostSlow = func(hostName string) { hostSlowEvent("lock", hostName) }
 	if PrettyMode() {
 		return
 	}

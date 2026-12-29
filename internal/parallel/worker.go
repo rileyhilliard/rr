@@ -29,9 +29,10 @@ type hostWorker struct {
 	host         config.Host
 	conn         *host.Connection
 	// hostLock is nil while the host isn't locked, or locking is off. After a
-	// release that failed it's still set, for the next one to try again.
-	hostLock *lock.Lock
-	hadLock  bool // whether it ever got the host's lock in this run
+	// release that can be retried it's still set for the next attempt.
+	hostLock    *lock.Lock
+	hadLock     bool // whether it ever got the host's lock in this run
+	unavailable bool // the worker already reported the host leaving the run
 
 	// What's done on the host under the lock it holds now (see release).
 	synced bool
@@ -113,6 +114,7 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 			onWait()
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
+		lock.WithSlowFunc(w.reportHostSlow),
 		// While other hosts work, waiting on costs the run nothing, and this
 		// host can still take over what's left.
 		lock.WithPatience(func() bool { return w.orchestrator.othersAtWork(w.hostName) }),
@@ -144,25 +146,22 @@ func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
 			onWait()
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
+		lock.WithSlowFunc(w.reportHostSlow),
 	)
 	if err != nil {
 		return err
 	}
-	if yielded && !w.markerUnchanged() {
+	if !yielded || w.conn.InPlace() {
+		return nil
+	}
+	marker, err := rrsync.MarkerStamp(w.conn)
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return err
+	}
+	if err != nil || marker == "" || marker != w.marker {
 		w.forgetSync()
 	}
 	return nil
-}
-
-// markerUnchanged reports whether the sync marker is still the one our sync
-// left. Not being able to tell counts as no. A host that runs in place is
-// never synced to.
-func (w *hostWorker) markerUnchanged() bool {
-	if w.conn.InPlace() {
-		return true
-	}
-	marker, err := rrsync.MarkerStamp(w.conn)
-	return err == nil && marker != "" && marker == w.marker
 }
 
 // forgetSync makes the next task sync and set up again.
@@ -188,28 +187,43 @@ func (w *hostWorker) claimHost(task string) error {
 }
 
 // release gives up the host's lock. Another run may use the directory from
-// here on, so whatever runs next has to lock, sync and set up again.
-func (w *hostWorker) release() {
+// here on, so whatever runs next has to lock, sync and set up again. It
+// reports failures and returns the cause if the host can't be used again.
+func (w *hostWorker) release() error {
 	w.forgetSync()
 	w.orchestrator.setAtWork(w.hostName, false)
-	if w.hostLock == nil {
-		return
+	err := w.hostLock.Release()
+	if err == nil {
+		w.hostLock = nil
+		return nil
 	}
-	if err := w.hostLock.Release(); err != nil {
-		if w.conn.Alive() { // a dead one is already reported as lost
-			w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s", w.hostName, errorMessage(err)))
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		w.hostLock = nil // the connection is closed, so there's no retry
+		if !w.unavailable {
+			w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s. If it stays locked, run 'rr unlock %s' once it answers.",
+				w.hostName, errorMessage(err), w.hostName))
 		}
-		return
+		return err
 	}
-	w.hostLock = nil
+	if w.conn.Alive() {
+		w.reportLockWarning(fmt.Sprintf("Warning: couldn't release the lock on %s: %s", w.hostName, errorMessage(err)))
+	}
+	return nil
 }
 
 // close releases the lock and closes the connection.
 func (w *hostWorker) close() {
-	w.release()
+	_ = w.release() // release reports the failure and this worker is done
 	if w.conn != nil {
 		_ = w.conn.Close() // nothing is left to do on it
 		w.conn = nil
+	}
+}
+
+// reportHostSlow names the host holding up a lock command.
+func (w *hostWorker) reportHostSlow() {
+	if slow := w.orchestrator.config.OnHostSlow; slow != nil {
+		slow(w.hostName)
 	}
 }
 
@@ -294,8 +308,13 @@ func (w *hostWorker) ensureSync() error {
 	if err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions()); err != nil {
 		return err
 	}
-	w.synced = true
-	w.marker, _ = rrsync.MarkerStamp(w.conn) // unread, it only costs another sync after a yield
+	// An unreadable marker costs another sync after a yield. A host
+	// that didn't answer can't run the task at all.
+	marker, err := rrsync.MarkerStamp(w.conn)
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return err
+	}
+	w.synced, w.marker = true, marker
 	return nil
 }
 

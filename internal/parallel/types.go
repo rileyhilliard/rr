@@ -102,9 +102,9 @@ type Config struct {
 	OnRequeue func(taskName, hostName string, reason RequeueReason, cause error)
 
 	// OnLockWarn, if set, receives a host's lock warnings (a stale or
-	// dead-holder lock was stolen, or the host dropped out of the run because
-	// it didn't get its lock) so the CLI can report them as
-	// events. The output manager shows them in every mode but OutputNone.
+	// dead-holder lock was stolen, or the worker couldn't take or release
+	// the lock) so the CLI can report them as events. The output manager
+	// shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
 	// OnLockWait, if set, is called once per wait when a worker finds its
