@@ -17,18 +17,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// startCancellable runs script under ExecuteLocalContext in the background
-// once it has written its pid to dir/pid, and returns the cancel func, the
-// command's pid, and a channel that delivers the result.
-func startCancellable(t *testing.T, script string) (context.CancelFunc, int, <-chan [2]interface{}) {
+// startCancellable runs script under ExecuteLocalContext and returns once
+// the shell has installed its signal handler and written its pid.
+func startCancellable(t *testing.T, setup, script string) (context.CancelFunc, int, <-chan [2]interface{}) {
 	t.Helper()
-	cancel, pid, done := startCancellableCause(t, script)
+	cancel, pid, done := startCancellableCause(t, setup, script)
 	return func() { cancel(nil) }, pid, done
 }
 
 // startCancellableCause is startCancellable whose cancel takes a cause, as
 // rr's signal handler cancels with.
-func startCancellableCause(t *testing.T, script string) (context.CancelCauseFunc, int, <-chan [2]interface{}) {
+func startCancellableCause(t *testing.T, setup, script string) (context.CancelCauseFunc, int, <-chan [2]interface{}) {
 	t.Helper()
 	t.Setenv("SHELL", "/bin/sh")
 	dir := t.TempDir()
@@ -38,7 +37,7 @@ func startCancellableCause(t *testing.T, script string) (context.CancelCauseFunc
 	t.Cleanup(func() { cancel(nil) })
 	done := make(chan [2]interface{}, 1)
 	go func() {
-		code, err := ExecuteLocalContext(ctx, "echo $$ > '"+pidFile+"'; "+script, "", io.Discard, io.Discard)
+		code, err := ExecuteLocalContext(ctx, setup+"; echo $$ > '"+pidFile+"'; "+script, "", io.Discard, io.Discard)
 		done <- [2]interface{}{code, err}
 	}()
 
@@ -65,7 +64,7 @@ func processGone(pid int) func() bool {
 func TestExecuteLocalContext_CancelInterrupts(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "cleaned-up")
 	cancel, _, done := startCancellable(t,
-		"trap 'touch \""+marker+"\"; exit 7' INT; while :; do sleep 0.05; done")
+		"trap 'touch \""+marker+"\"; exit 7' INT", "while :; do sleep 0.05; done")
 
 	cancel()
 	select {
@@ -81,7 +80,7 @@ func TestExecuteLocalContext_CancelInterrupts(t *testing.T) {
 // A command that ignores SIGINT is killed once the grace runs out.
 func TestExecuteLocalContext_CancelKillsAfterGrace(t *testing.T) {
 	defer SetLocalInterruptGrace(200 * time.Millisecond)()
-	cancel, pid, done := startCancellable(t, "trap '' INT; while :; do sleep 0.05; done")
+	cancel, pid, done := startCancellable(t, "trap '' INT", "while :; do sleep 0.05; done")
 
 	start := time.Now()
 	cancel()
@@ -106,7 +105,7 @@ func TestExecuteLocalContext_SIGINTCauseSendsNothing(t *testing.T) {
 	defer SetLocalInterruptGrace(100 * time.Millisecond)()
 	ints := filepath.Join(t.TempDir(), "ints")
 	cancel, _, done := startCancellableCause(t,
-		"trap 'echo int >> \""+ints+"\"' INT; i=0; while [ $i -lt 10 ]; do sleep 0.05; i=$((i+1)); done; exit 4")
+		"trap 'echo int >> \""+ints+"\"' INT", "i=0; while [ $i -lt 10 ]; do sleep 0.05; i=$((i+1)); done; exit 4")
 
 	cancel(SignalCause{Signal: os.Interrupt})
 	select {
@@ -128,7 +127,7 @@ func TestExecuteLocalContext_OtherSignalCauseStops(t *testing.T) {
 			ints := filepath.Join(t.TempDir(), "ints")
 			// Records the SIGINT, then keeps running until it's killed.
 			cancel, pid, done := startCancellableCause(t,
-				"trap 'echo int >> \""+ints+"\"' INT; while :; do sleep 0.05; done")
+				"trap 'echo int >> \""+ints+"\"' INT", "while :; do sleep 0.05; done")
 
 			cancel(SignalCause{Signal: sig})
 			select {

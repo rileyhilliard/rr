@@ -318,6 +318,20 @@ func TestLockedHost_PinnedSubtaskWaitsForIt(t *testing.T) {
 	assert.Equal(t, []string{"any@b", "pinned@a"}, ranOn(result))
 }
 
+// Start a's lock timeout only once b has work, and keep b busy until a
+// has joined the queue. Otherwise a can time out during b's dial.
+func (f *lockFleet) waitWhileBWorks() Config {
+	var busy atomic.Bool
+	f.dialing["a"] = func() { f.until("b has a task", busy.Load) }
+	return Config{CheckTask: func(_ context.Context, conn *host.Connection, _ TaskInfo) error {
+		if conn.Name == "b" {
+			busy.Store(true)
+			f.until("a waits for its lock", f.waiting("a"))
+		}
+		return nil
+	}}
+}
+
 // A host that's locked for longer than lock.timeout still helps out once it's
 // free, as long as the run goes on elsewhere. It used to leave for good.
 func TestLockedHost_JoinsAfterTimeoutWhileOthersWork(t *testing.T) {
@@ -326,14 +340,14 @@ func TestLockedHost_JoinsAfterTimeoutWhileOthersWork(t *testing.T) {
 	held := f.hold("a")
 
 	// b's subtask ends only once a has run the other one.
-	onA, onB := filepath.Join(t.TempDir(), "ran-on-a"), filepath.Join(t.TempDir(), "started-on-b")
-	f.when(func() bool { _, err := os.Stat(onB); return err == nil && f.waiting("a")() }, func() {
-		time.Sleep(5 * timeout)
+	onA := filepath.Join(t.TempDir(), "ran-on-a")
+	f.when(f.waiting("a"), func() {
+		time.Sleep(5 * timeout) // well past the limit
 		_ = held.Release()
 	})
-	either := `case "$PWD" in ` + f.hosts["a"].Dir + `) touch '` + onA + `';; *) touch '` + onB + `'; while [ ! -e '` + onA + `' ]; do sleep 0.02; done;; esac`
-	result := f.run(context.Background(), Config{}, []string{"a", "b"},
-		TaskInfo{Name: "one", Command: either}, TaskInfo{Name: "two", Command: either})
+	result := f.run(context.Background(), f.waitWhileBWorks(), []string{"a", "b"},
+		TaskInfo{Name: "one", Command: "while [ ! -e '" + onA + "' ]; do sleep 0.02; done"},
+		TaskInfo{Name: "two", Command: "touch '" + onA + "'"})
 
 	assert.Equal(t, 2, result.Passed)
 	assert.ElementsMatch(t, []string{"a", "b"}, result.HostsUsed)
@@ -345,11 +359,11 @@ func TestLockedHost_JoinsAfterTimeoutWhileOthersWork(t *testing.T) {
 func TestLockedHost_TimesOutOnceTheOthersAreDone(t *testing.T) {
 	f := newLockFleet(t, 100*time.Millisecond, "a", "b")
 	f.hold("a")
-	result := f.run(context.Background(), Config{}, []string{"a", "b"},
+	result := f.run(context.Background(), f.waitWhileBWorks(), []string{"a", "b"},
 		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "sleep 1.2"})
 
 	assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
-	assert.Contains(t, f.warnings["a"], "Lock timeout after 1s", "says how long it really waited")
+	assert.Regexp(t, `Lock timeout after [1-9][0-9]*s `, f.warnings["a"], "reports the extended wait in whole seconds")
 }
 
 // Another host that waits for its lock doesn't count as at work, though it had
