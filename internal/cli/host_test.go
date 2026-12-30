@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
@@ -464,7 +467,7 @@ func TestCleanupRemoteArtifacts_NoSSHAliases(t *testing.T) {
 	}
 
 	// This should not panic or error - it just returns early
-	cleanupRemoteArtifacts("test", hostConfig)
+	require.NoError(t, cleanupRemoteArtifacts("test", hostConfig))
 }
 
 func TestCleanupRemoteArtifacts_NoDir(t *testing.T) {
@@ -475,22 +478,32 @@ func TestCleanupRemoteArtifacts_NoDir(t *testing.T) {
 	}
 
 	// This should not panic or error - it just returns early
-	cleanupRemoteArtifacts("test", hostConfig)
+	require.NoError(t, cleanupRemoteArtifacts("test", hostConfig))
 }
 
 // noDeleteClient runs commands in a real shell on this machine, except rm,
 // which it only records. Tests using it set HOME to a temp dir.
 type noDeleteClient struct {
 	sshutil.SSHClient
-	deletes []string
+	deletes  []string
+	onDelete func()
 }
 
-func (c *noDeleteClient) Exec(cmd string) ([]byte, []byte, int, error) {
+func (c *noDeleteClient) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (int, error) {
 	if strings.HasPrefix(cmd, "rm ") {
 		c.deletes = append(c.deletes, cmd)
-		return nil, nil, 0, nil
+		if c.onDelete != nil {
+			c.onDelete()
+		}
+		return 0, ctx.Err()
 	}
-	return c.SSHClient.Exec(cmd)
+	return c.SSHClient.ExecStreamContext(ctx, cmd, stdout, stderr)
+}
+
+func removeFrom(t *testing.T, client sshutil.SSHClient, dir string, lockCfg config.LockConfig) {
+	t.Helper()
+	conn := &host.Connection{Name: "box", Client: client}
+	require.NoError(t, removeSyncedFiles(context.Background(), conn, dir, lockCfg))
 }
 
 // cleanupLockConfig keeps a test off this machine's real lock, which a run of
@@ -510,13 +523,60 @@ func TestRemoveSyncedFiles_LeavesABusyHostAlone(t *testing.T) {
 	client := &noDeleteClient{SSHClient: host.NewLocalClient()}
 
 	out := captureStdout(t, func() {
-		removeSyncedFiles(client, "box", config.Host{Dir: "~/rr/app"}, lockCfg)
+		removeFrom(t, client, "~/rr/app", lockCfg)
 	})
 
 	assert.Empty(t, client.deletes)
 	assert.Contains(t, out, "nothing was deleted on 'box'")
 	assert.Contains(t, out, "rr test (other run)")
 	assert.Contains(t, out, "Synced files remain at: ~/rr/app")
+}
+
+// lock.enabled: false means nobody holds the lock, so there's none to respect.
+func TestRemoveSyncedFiles_DeletesWithLockingOff(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0o755))
+	client := &noDeleteClient{SSHClient: host.NewLocalClient()}
+
+	captureStdout(t, func() { removeFrom(t, client, "~/rr/app", config.LockConfig{Enabled: false}) })
+
+	assert.Equal(t, []string{"rm -rf ~/'rr/app'"}, client.deletes)
+}
+
+// Ctrl+C during the delete must give the host back.
+func TestRemoveSyncedFiles_Interrupted(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0o755))
+	lockCfg := cleanupLockConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &noDeleteClient{SSHClient: host.NewLocalClient(), onDelete: cancel}
+	conn := &host.Connection{Name: "box", Client: client}
+
+	var err error
+	captureStdout(t, func() { err = removeSyncedFiles(ctx, conn, "~/rr/app", lockCfg) })
+
+	require.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+	assert.Len(t, client.deletes, 1)
+	assert.NoDirExists(t, filepath.Join(lockCfg.Dir, "rr.lock"))
+}
+
+// A project config that doesn't load can't say where the host's lock is.
+func TestCleanupRemoteArtifacts_BrokenProjectConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".rr.yaml"), []byte("version: 1\nlock: [\n"), 0o600))
+
+	out := captureStdout(t, func() {
+		require.NoError(t, cleanupRemoteArtifacts("box", config.Host{SSH: []string{"host.invalid"}, Dir: "~/rr/app"}))
+	})
+
+	assert.Contains(t, out, "nothing was deleted on 'box'")
+	assert.Contains(t, out, "Synced files remain at: ~/rr/app")
+	assert.NotContains(t, out, "unreachable", "stops before it connects")
 }
 
 func TestRemoveSyncedFiles(t *testing.T) {
@@ -544,7 +604,7 @@ func TestRemoveSyncedFiles(t *testing.T) {
 			client := &noDeleteClient{SSHClient: host.NewLocalClient()}
 
 			out := captureStdout(t, func() {
-				removeSyncedFiles(client, "box", config.Host{Dir: strings.ReplaceAll(tt.dir, "HOME", home)}, cleanupLockConfig(t))
+				removeFrom(t, client, strings.ReplaceAll(tt.dir, "HOME", home), cleanupLockConfig(t))
 			})
 
 			assert.Equal(t, tt.wantDeletes, client.deletes)
@@ -566,7 +626,7 @@ func TestRemoveSyncedFiles_KeepsFilesWhenCheckFails(t *testing.T) {
 	client := &noDeleteClient{SSHClient: broken}
 
 	out := captureStdout(t, func() {
-		removeSyncedFiles(client, "box", config.Host{Dir: "~/rr/app"}, cleanupLockConfig(t))
+		removeFrom(t, client, "~/rr/app", cleanupLockConfig(t))
 	})
 
 	assert.Empty(t, client.deletes)

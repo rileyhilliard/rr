@@ -42,6 +42,7 @@ func TestCleanup_KeepsTheLogOfARunStillGoing(t *testing.T) {
 			require.NoError(t, err)
 			killed, err := NewLogWriter(baseDir, "run")
 			require.NoError(t, err)
+			require.NoError(t, killed.WriteTask("a", 0, []byte("some output")))
 			require.NoError(t, killed.inUse.Close()) // as the system does
 			for _, dir := range []string{filepath.Dir(path), killed.Dir()} {
 				makeOld(t, dir)
@@ -77,4 +78,36 @@ func TestCleanByRuns_GoesByTheEndOfTheRun(t *testing.T) {
 
 	assert.Equal(t, []string{filepath.Base(long.Dir())}, remainingNames(t, baseDir))
 	assert.Empty(t, remainingNames(t, long.Dir()), "nothing of ours stays in the directory")
+}
+
+// Another rr can look at a directory before the run that made it has locked it.
+func TestCleanAll_KeepsADirectoryWithoutALogYet(t *testing.T) {
+	baseDir := t.TempDir()
+	made := filepath.Join(baseDir, "run-20260101-000000")
+	require.NoError(t, os.Mkdir(made, 0o700))
+
+	require.NoError(t, CleanAll(baseDir))
+	assert.DirExists(t, made)
+
+	makeOld(t, made)
+	require.NoError(t, CleanAll(baseDir))
+	assert.NoDirExists(t, made)
+}
+
+// Deleting the finished logs wouldn't make a big running one any smaller.
+func TestCleanBySize_ARunningLogDoesntCostTheFinishedOnes(t *testing.T) {
+	baseDir := t.TempDir()
+	running, err := NewLogWriter(baseDir, "run")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = running.Close() })
+	require.NoError(t, running.WriteTask("big", 0, make([]byte, 2000)))
+	finished, err := NewLogWriter(baseDir, "run")
+	require.NoError(t, err)
+	require.NoError(t, finished.WriteTask("small", 0, make([]byte, 100)))
+	require.NoError(t, finished.Close())
+
+	require.NoError(t, CleanBySize(baseDir, 1000))
+
+	assert.DirExists(t, running.Dir())
+	assert.DirExists(t, finished.Dir())
 }

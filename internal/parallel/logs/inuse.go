@@ -3,6 +3,7 @@ package logs
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -18,6 +19,10 @@ const (
 	inUseAttempts = 100
 	inUseRetry    = 10 * time.Millisecond
 )
+
+// newDirGrace is how long a log directory without a log counts as in use. Its
+// run may not have locked it yet.
+const newDirGrace = 10 * time.Second
 
 // markInUse keeps cleanup away from dir until release is called with what it
 // returns. On a file system without locks, cleanup leaves dir alone for as long
@@ -58,6 +63,9 @@ func release(f *os.File) error {
 // isInUse reports whether a run is still writing to dir. Not being able to tell
 // counts as yes.
 func isInUse(dir string) bool {
+	if isNew(dir) {
+		return true
+	}
 	f, err := os.OpenFile(filepath.Join(dir, inUseFile), os.O_RDWR, 0)
 	if err != nil {
 		return !os.IsNotExist(err)
@@ -65,4 +73,17 @@ func isInUse(dir string) bool {
 	defer f.Close() // gives up our own lock
 	free, err := filelock.TryLock(f)
 	return err != nil || !free
+}
+
+// isNew reports whether dir was just made and has no log yet.
+func isNew(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || time.Since(info.ModTime()) > newDirGrace {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	return !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() != inUseFile })
 }

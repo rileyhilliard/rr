@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/rileyhilliard/rr/internal/parallel/logs"
 )
 
 // TestRunLogsList_Wording checks `rr logs list` describes the logs as coming
@@ -27,4 +29,23 @@ func TestRunLogsList_Wording(t *testing.T) {
 	assert.Contains(t, listed, "Recent Run Logs")
 	assert.Contains(t, listed, "run-20260101-120000")
 	assert.NotContains(t, listed, "Parallel")
+}
+
+// "Deleting all logs" followed by "Done." would be wrong while a run goes on.
+func TestRunLogsClean_AllSaysWhatItKept(t *testing.T) {
+	writeGlobalConfig(t, "version: 1\n")
+	logsCleanAll = true
+	t.Cleanup(func() { logsCleanAll = false })
+	running, path, err := logs.OpenRunLog(ExpandLogsDir("~/.rr/logs"), "run")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = running.Close() })
+
+	out := captureStdout(t, func() { require.NoError(t, runLogsClean(nil, nil)) })
+	assert.Contains(t, out, "Kept 1 (still running).")
+	assert.FileExists(t, path)
+
+	require.NoError(t, running.Close())
+	out = captureStdout(t, func() { require.NoError(t, runLogsClean(nil, nil)) })
+	assert.NotContains(t, out, "still running")
+	assert.NoFileExists(t, path)
 }

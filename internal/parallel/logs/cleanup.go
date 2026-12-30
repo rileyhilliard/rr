@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 
@@ -115,7 +116,7 @@ func CleanByRuns(baseDir string, keep int) error {
 		// Delete older runs
 		if len(group) > keep {
 			for _, d := range group[keep:] {
-				if _, err := deleteLogDir(d.path); err != nil {
+				if err := deleteLogDir(d.path); err != nil {
 					return err
 				}
 			}
@@ -140,7 +141,7 @@ func CleanByAge(baseDir string, maxAge time.Duration) error {
 
 	for _, d := range dirs {
 		if d.modTime.Before(cutoff) {
-			if _, err := deleteLogDir(d.path); err != nil {
+			if err := deleteLogDir(d.path); err != nil {
 				return err
 			}
 		}
@@ -149,7 +150,7 @@ func CleanByAge(baseDir string, maxAge time.Duration) error {
 	return nil
 }
 
-// CleanBySize deletes oldest logs until total size is under limit.
+// CleanBySize deletes the oldest logs until the finished ones are under the limit.
 func CleanBySize(baseDir string, maxBytes int64) error {
 	if maxBytes <= 0 {
 		return nil
@@ -159,6 +160,10 @@ func CleanBySize(baseDir string, maxBytes int64) error {
 	if err != nil {
 		return err
 	}
+
+	// A running log can't be deleted, so it doesn't count: a big one would cost
+	// every finished log.
+	dirs = slices.DeleteFunc(dirs, func(d logDir) bool { return isInUse(d.path) })
 
 	// Calculate total size
 	var totalSize int64
@@ -182,13 +187,10 @@ func CleanBySize(baseDir string, maxBytes int64) error {
 			break
 		}
 
-		deleted, err := deleteLogDir(d.path)
-		if err != nil {
+		if err := deleteLogDir(d.path); err != nil {
 			return err
 		}
-		if deleted {
-			totalSize -= d.size
-		}
+		totalSize -= d.size
 	}
 
 	return nil
@@ -196,16 +198,16 @@ func CleanBySize(baseDir string, maxBytes int64) error {
 
 // deleteLogDir deletes a log directory, unless its run is still going. The
 // result of that run points to the log, and its test summary is read from it.
-func deleteLogDir(path string) (deleted bool, err error) {
+func deleteLogDir(path string) error {
 	if isInUse(path) {
-		return false, nil
+		return nil
 	}
 	if err := os.RemoveAll(path); err != nil {
-		return false, errors.WrapWithCode(err, errors.ErrExec,
+		return errors.WrapWithCode(err, errors.ErrExec,
 			"Can't delete log directory "+path,
 			"Check your permissions.")
 	}
-	return true, nil
+	return nil
 }
 
 // CleanAll removes all log directories, except those of runs still going.
@@ -227,7 +229,7 @@ func CleanAll(baseDir string) error {
 	}
 
 	for _, d := range dirs {
-		if _, err := deleteLogDir(d.path); err != nil {
+		if err := deleteLogDir(d.path); err != nil {
 			return err
 		}
 	}

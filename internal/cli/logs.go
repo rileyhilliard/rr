@@ -158,7 +158,7 @@ func runLogsClean(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if len(kept) > 0 {
-			fmt.Printf("Kept %d of runs that are still going.\n", len(kept))
+			fmt.Printf("Kept %d (still running).\n", len(kept))
 		}
 		fmt.Println("Done.")
 		return nil

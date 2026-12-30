@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strings"
@@ -511,7 +514,9 @@ func hostRemove(name string) error {
 	}
 
 	// Try to clean up remote artifacts before removing from config
-	cleanupRemoteArtifacts(name, hostConfig)
+	if err := cleanupRemoteArtifacts(name, hostConfig); err != nil {
+		return err
+	}
 
 	// Remove the host
 	delete(cfg.Hosts, name)
@@ -727,11 +732,23 @@ func testConnectionForAdd(sshHost string) error {
 }
 
 // cleanupRemoteArtifacts attempts to remove synced files from the remote host.
-// If the host is unreachable, it logs a warning but doesn't fail.
-func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
+// If the host is unreachable, it logs a warning but doesn't fail. The only error
+// is ErrInterrupted, see removeSyncedFiles.
+func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) error {
 	if len(hostConfig.SSH) == 0 || hostConfig.Dir == "" {
-		return
+		return nil
 	}
+
+	// The project says where the host's lock is and what ${PROJECT} stands for.
+	// Without it, rr could delete files a run is using.
+	resolved, err := config.LoadResolved(Config())
+	if err != nil {
+		fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
+		fmt.Println(err)
+		fmt.Printf("    Synced files remain at: %s\n", hostConfig.Dir)
+		return nil
+	}
+	remoteDir := config.ExpandRemote(hostConfig.Dir)
 
 	// Try each SSH alias until one works
 	var client *sshutil.Client
@@ -744,44 +761,41 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
 	}
 
 	if connErr != nil {
-		remoteDir := config.ExpandRemote(hostConfig.Dir)
 		fmt.Printf("  %s Host '%s' is unreachable, skipping remote cleanup\n", ui.SymbolWarning, hostName)
 		fmt.Printf("    Synced files remain at: %s\n", remoteDir)
-		return
+		return nil
 	}
 	defer client.Close()
 
-	removeSyncedFiles(client, hostName, hostConfig, currentLockConfig())
-}
-
-// currentLockConfig is the lock config of the project rr was started in, or the
-// defaults outside one. A host can be removed from anywhere, so a project
-// config that doesn't load is no reason to stop.
-func currentLockConfig() config.LockConfig {
-	resolved, err := config.LoadResolved(Config())
-	if err != nil || resolved.Project == nil {
-		return config.DefaultConfig().Lock
-	}
-	return resolved.Project.Lock
-}
-
-// removeSyncedFiles deletes the host's dir over client, holding the host's lock.
-// It deletes nothing when another run has the host, or when the dir isn't safe
-// to delete (see rrsync.CheckRemoteDir). Every failure
-// is printed, not returned: a dir rr can't clean up is no reason to keep the
-// host in the config.
-func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig config.Host, lockCfg config.LockConfig) {
-	remoteDir := config.ExpandRemote(hostConfig.Dir)
-
+	ctx, release := stopContext()
+	defer release()
 	conn := &host.Connection{Name: hostName, Client: client, Host: hostConfig}
+	return removeSyncedFiles(ctx, conn, remoteDir, resolved.Project.Lock)
+}
+
+// removeSyncedFiles deletes remoteDir on the host behind conn, holding the
+// host's lock unless locking is off. It deletes nothing when another run holds
+// that lock, or when the dir isn't safe to delete (see rrsync.CheckRemoteDir).
+// A failure is printed, not returned: a dir rr can't clean up is no reason to
+// keep the host in the config. The only error is ErrInterrupted, when ctx ends
+// first.
+func removeSyncedFiles(ctx context.Context, conn *host.Connection, remoteDir string, lockCfg config.LockConfig) error {
+	hostName := conn.Name
 	if err := rrsync.CheckRemoteDir(conn, remoteDir); err != nil {
 		fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
 		fmt.Println(err)
-		return
+		return nil
 	}
 
 	if lockCfg.Enabled {
-		hostLock, err := lock.TryAcquire(conn, lockCfg, "host remove", lock.WithWarnFunc(lockWarn(hostName)))
+		hostLock, err := lock.TryAcquire(conn, lockCfg, "host remove",
+			lock.WithContext(ctx), lock.WithWarnFunc(lockWarn(hostName)))
+		if ctx.Err() != nil {
+			if err == nil {
+				releaseCleanupLock(hostLock, hostName)
+			}
+			return removeInterruptedError(ctx.Err(), hostName)
+		}
 		if err != nil {
 			reason := err.Error()
 			if stderrors.Is(err, lock.ErrLocked) {
@@ -790,7 +804,7 @@ func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig con
 			fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
 			fmt.Printf("    %s\n", reason)
 			fmt.Printf("    Synced files remain at: %s\n", remoteDir)
-			return
+			return nil
 		}
 		hostLock.StartHeartbeat()
 		defer releaseCleanupLock(hostLock, hostName)
@@ -802,18 +816,30 @@ func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig con
 	spinner := ui.NewSpinner("Cleaning up remote files")
 	spinner.Start()
 
-	_, stderr, exitCode, err := client.Exec(rmCmd)
+	var stderr bytes.Buffer
+	exitCode, err := conn.Client.ExecStreamContext(ctx, rmCmd, io.Discard, &stderr)
+	if ctx.Err() != nil {
+		spinner.Fail()
+		return removeInterruptedError(ctx.Err(), hostName)
+	}
 	if err != nil || exitCode != 0 {
 		spinner.Fail()
-		errMsg := strings.TrimSpace(string(stderr))
+		errMsg := strings.TrimSpace(stderr.String())
 		if err != nil {
 			errMsg = err.Error()
 		}
 		fmt.Printf("  %s Remote cleanup failed: %s\n", ui.SymbolWarning, errMsg)
 		fmt.Printf("    Synced files remain at: %s\n", remoteDir)
-		fmt.Printf("    To remove manually: ssh %s 'rm -rf %s'\n", sshutil.SSHCommandTarget(hostConfig.SSH[0]), remoteDir)
-		return
+		fmt.Printf("    To remove manually: ssh %s 'rm -rf %s'\n", sshutil.SSHCommandTarget(conn.Host.SSH[0]), remoteDir)
+		return nil
 	}
 
 	spinner.Success()
+	return nil
+}
+
+func removeInterruptedError(cause error, hostName string) error {
+	return errors.WrapWithCode(cause, errors.ErrInterrupted,
+		fmt.Sprintf("Removing host '%s' was interrupted", hostName),
+		"The host is still in your config, and some of its synced files may be gone. Run the command again to finish.")
 }
