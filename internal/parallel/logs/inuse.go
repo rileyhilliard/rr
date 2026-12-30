@@ -16,8 +16,9 @@ const inUseFile = ".in-use"
 
 // A cleanup that looks at the directory right now holds the lock for a moment.
 const (
-	inUseAttempts = 100
-	inUseRetry    = 10 * time.Millisecond
+	inUseAttempts  = 100
+	inUseRetry     = 10 * time.Millisecond
+	inUseMaxErrors = 5 // then the file system probably has no locks
 )
 
 // newDirGrace is how long a log directory without a log counts as in use. Its
@@ -34,13 +35,24 @@ func markInUse(dir string) (*os.File, error) {
 			"Can't write to log directory "+dir,
 			"Check your permissions and that the disk isn't full.")
 	}
+	keepTrying(func() (bool, error) { return filelock.TryLock(f) })
+	return f, nil
+}
+
+// keepTrying calls lock until it reports true. It gives up without an error,
+// because a log that cleanup might delete is better than no log.
+func keepTrying(lock func() (bool, error)) {
+	failed := 0
 	for range inUseAttempts {
-		if locked, err := filelock.TryLock(f); locked || err != nil {
-			break
+		locked, err := lock()
+		if err != nil {
+			failed++
+		}
+		if locked || failed == inUseMaxErrors {
+			return
 		}
 		time.Sleep(inUseRetry)
 	}
-	return f, nil
 }
 
 // release lets cleanup have the directory again. Removing the file also makes

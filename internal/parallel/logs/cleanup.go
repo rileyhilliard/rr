@@ -116,7 +116,7 @@ func CleanByRuns(baseDir string, keep int) error {
 		// Delete older runs
 		if len(group) > keep {
 			for _, d := range group[keep:] {
-				if err := deleteLogDir(d.path); err != nil {
+				if _, err := deleteUnchanged(d); err != nil {
 					return err
 				}
 			}
@@ -141,7 +141,7 @@ func CleanByAge(baseDir string, maxAge time.Duration) error {
 
 	for _, d := range dirs {
 		if d.modTime.Before(cutoff) {
-			if err := deleteLogDir(d.path); err != nil {
+			if _, err := deleteUnchanged(d); err != nil {
 				return err
 			}
 		}
@@ -187,13 +187,30 @@ func CleanBySize(baseDir string, maxBytes int64) error {
 			break
 		}
 
-		if err := deleteLogDir(d.path); err != nil {
+		deleted, err := deleteUnchanged(d)
+		if err != nil {
 			return err
 		}
-		totalSize -= d.size
+		if deleted {
+			totalSize -= d.size
+		}
 	}
 
 	return nil
+}
+
+// deleteUnchanged deletes d, unless its run ended after d was listed. The policy
+// picked d by a time that's no longer right then.
+func deleteUnchanged(d logDir) (deleted bool, err error) {
+	if isInUse(d.path) {
+		return false, nil
+	}
+	// After the check: a run that ends changes the time before it lets go.
+	info, err := os.Stat(d.path)
+	if err != nil || !info.ModTime().Equal(d.modTime) {
+		return false, nil //nolint:nilerr // another cleanup deleted it
+	}
+	return true, deleteLogDir(d.path)
 }
 
 // deleteLogDir deletes a log directory, unless its run is still going. The

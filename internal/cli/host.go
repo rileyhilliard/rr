@@ -779,9 +779,15 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) error {
 // A failure is printed, not returned: a dir rr can't clean up is no reason to
 // keep the host in the config. The only error is ErrInterrupted, when ctx ends
 // first.
-func removeSyncedFiles(ctx context.Context, conn *host.Connection, remoteDir string, lockCfg config.LockConfig) error {
+func removeSyncedFiles(ctx context.Context, conn *host.Connection, remoteDir string, lockCfg config.LockConfig) (err error) {
 	hostName := conn.Name
-	err := rrsync.CheckRemoteDir(conn, remoteDir)
+	defer func() {
+		if err == nil && ctx.Err() != nil { // such as while giving the lock back
+			err = removeInterruptedError(ctx.Err(), hostName)
+		}
+	}()
+
+	err = rrsync.CheckRemoteDir(conn, remoteDir)
 	if ctx.Err() != nil {
 		return removeInterruptedError(ctx.Err(), hostName)
 	}

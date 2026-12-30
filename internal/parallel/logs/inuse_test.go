@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,4 +111,39 @@ func TestCleanBySize_ARunningLogDoesntCostTheFinishedOnes(t *testing.T) {
 
 	assert.DirExists(t, running.Dir())
 	assert.DirExists(t, finished.Dir())
+}
+
+// The policy judged the run by when it started writing, not by when it ended.
+func TestDeleteUnchanged_KeepsARunThatEndedMeanwhile(t *testing.T) {
+	baseDir := t.TempDir()
+	w, err := NewLogWriter(baseDir, "run")
+	require.NoError(t, err)
+	require.NoError(t, w.WriteTask("a", 0, nil))
+	makeOld(t, w.Dir())
+	listed, err := listLogDirs(baseDir)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.NoError(t, w.Close())
+
+	deleted, err := deleteUnchanged(listed[0])
+	require.NoError(t, err)
+	assert.False(t, deleted)
+	assert.DirExists(t, w.Dir())
+}
+
+func TestKeepTrying(t *testing.T) {
+	failure := errors.New("no locks available")
+	calls := 0
+	keepTrying(func() (bool, error) {
+		calls++
+		if calls == 1 {
+			return false, failure
+		}
+		return true, nil
+	})
+	assert.Equal(t, 2, calls, "one failure isn't the end")
+
+	calls = 0
+	keepTrying(func() (bool, error) { calls++; return false, failure })
+	assert.Equal(t, inUseMaxErrors, calls, "a file system without locks doesn't hold the run up")
 }

@@ -566,6 +566,37 @@ func TestRemoveSyncedFiles_Interrupted(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(lockCfg.Dir, "rr.lock"))
 }
 
+// cancelOnReleaseClient cancels once the files are gone and the lock is next.
+type cancelOnReleaseClient struct {
+	*noDeleteClient
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnReleaseClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if len(c.deletes) > 0 {
+		c.cancel()
+	}
+	return c.noDeleteClient.Exec(cmd)
+}
+
+func TestRemoveSyncedFiles_InterruptedDuringTheRelease(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0o755))
+	lockCfg := cleanupLockConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := &cancelOnReleaseClient{noDeleteClient: &noDeleteClient{SSHClient: host.NewLocalClient()}, cancel: cancel}
+
+	var err error
+	captureStdout(t, func() {
+		err = removeSyncedFiles(ctx, &host.Connection{Name: "box", Client: client}, "~/rr/app", lockCfg)
+	})
+
+	require.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
+	assert.NoDirExists(t, filepath.Join(lockCfg.Dir, "rr.lock"))
+}
+
 // A host that fails while rr is being stopped isn't one rr gave up on: it stays
 // in the config.
 func TestRemoveSyncedFiles_InterruptedDuringTheCheck(t *testing.T) {
