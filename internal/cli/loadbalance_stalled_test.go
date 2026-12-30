@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -323,6 +324,11 @@ func TestStalledHost_OnlyHostHangsJoiningQueue(t *testing.T) {
 // The first host stops answering after the joins. The other host has a
 // ticket on disk by then and must be left with no ticket after the wait.
 func TestStalledHost_DuringWait(t *testing.T) {
+	// Only the blocked host should advance the slow host timer.
+	synctest.Test(t, testStalledHostDuringWait)
+}
+
+func testStalledHostDuringWait(t *testing.T) {
 	dir := t.TempDir()
 	ctx := stalledWorkflow(t, config.LocalFallbackNever)
 	cfg := ctx.Resolved.Project.Lock

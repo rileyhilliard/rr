@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -134,20 +135,22 @@ func TestStalled_TakingTheLockEnds(t *testing.T) {
 	for name, acquire := range bothAcquires {
 		for n := 1; n <= commandsToTakeALock(t, acquire); n++ {
 			t.Run(fmt.Sprintf("%s/command %d", name, n), func(t *testing.T) {
-				defer SetAnswerLimitForTesting(100 * time.Millisecond)()
-				cfg, conn := freeLocalLock(t, time.Minute)
-				client := stalling(t, conn)
-				client.stallWhen(nthCommand(n, nil))
+				synctest.Test(t, func(t *testing.T) {
+					defer SetAnswerLimitForTesting(100 * time.Millisecond)()
+					cfg, conn := freeLocalLock(t, time.Minute)
+					client := stalling(t, conn)
+					client.stallWhen(nthCommand(n, nil))
 
-				var lck *Lock
-				var err error
-				soon(t, name, func() { lck, err = acquire(conn, cfg, "make test") })
+					var lck *Lock
+					var err error
+					soon(t, name, func() { lck, err = acquire(conn, cfg, "make test") })
 
-				assert.Nil(t, lck)
-				require.ErrorIs(t, err, sshutil.ErrNoAnswer)
-				assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
-				assert.Contains(t, err.Error(), "'"+conn.Name+"' didn't answer within 100ms")
-				assert.Equal(t, n, client.commands(), "nothing is asked of a host that was given up")
+					assert.Nil(t, lck)
+					require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+					assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+					assert.Contains(t, err.Error(), "'"+conn.Name+"' didn't answer within 100ms")
+					assert.Equal(t, n, client.commands(), "nothing is asked of a host that was given up")
+				})
 			})
 		}
 	}
@@ -182,22 +185,24 @@ func TestStalled_TakingTheLockStopsOnCancel(t *testing.T) {
 func TestStalled_LateLockNamesItsHolder(t *testing.T) {
 	for name, acquire := range bothAcquires {
 		t.Run(name, func(t *testing.T) {
-			defer SetAnswerLimitForTesting(100 * time.Millisecond)()
-			cfg, conn := freeLocalLock(t, time.Minute)
-			client := stalling(t, conn)
-			client.stallWhen(func(cmd string) bool { return makesLockDir(cfg, cmd) })
-			soon(t, name, func() {
-				_, err := acquire(conn, cfg, "make test")
-				require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+			synctest.Test(t, func(t *testing.T) {
+				defer SetAnswerLimitForTesting(100 * time.Millisecond)()
+				cfg, conn := freeLocalLock(t, time.Minute)
+				client := stalling(t, conn)
+				client.stallWhen(func(cmd string) bool { return makesLockDir(cfg, cmd) })
+				soon(t, name, func() {
+					_, err := acquire(conn, cfg, "make test")
+					require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+				})
+				require.NoDirExists(t, LockDir(cfg))
+
+				client.recover()
+				client.late.Wait()
+
+				require.DirExists(t, LockDir(cfg), "the late command ran")
+				other := host.NewLocalHostConnection("dev", config.Host{Local: true})
+				assert.Equal(t, "make test", holderCommand(other, cfg))
 			})
-			require.NoDirExists(t, LockDir(cfg))
-
-			client.recover()
-			client.late.Wait()
-
-			require.DirExists(t, LockDir(cfg), "the late command ran")
-			other := host.NewLocalHostConnection("dev", config.Host{Local: true})
-			assert.Equal(t, "make test", holderCommand(other, cfg))
 		})
 	}
 }
@@ -228,7 +233,6 @@ func TestFailedLockCommandLeavesTheHoldersLock(t *testing.T) {
 
 // The slow notice is for a host that keeps rr waiting, not for a lock that does.
 func TestSlowNotice(t *testing.T) {
-	const limit = 2 * time.Second // so the notice comes after 500ms
 	tests := []struct {
 		name  string
 		delay time.Duration // before every command
@@ -236,34 +240,34 @@ func TestSlowNotice(t *testing.T) {
 		want  int32
 	}{
 		{name: "fast host", want: 0},
-		{name: "slow host", delay: 700 * time.Millisecond, want: 1},
+		{name: "slow host", delay: host.SlowAnswer + time.Second, want: 1},
 		{name: "fast host with a held lock", held: true, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			defer SetAnswerLimitForTesting(limit)()
-			defer SetRetryIntervalForTesting(20 * time.Millisecond)()
-			cfg, conn := freeLocalLock(t, time.Second)
-			if tt.held {
-				holder, err := TryAcquire(conn, cfg, "other")
-				require.NoError(t, err)
-				defer func() { _ = holder.Release() }()
-			}
-			scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-				time.Sleep(tt.delay)
-				return local.Exec(cmd)
+			synctest.Test(t, func(t *testing.T) {
+				cfg, conn := freeLocalLock(t, host.SlowAnswer+time.Second)
+				if tt.held {
+					holder, err := TryAcquire(conn, cfg, "other")
+					require.NoError(t, err)
+					defer func() { _ = holder.Release() }()
+				}
+				scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
+					time.Sleep(tt.delay)
+					return local.Exec(cmd)
+				})
+				var notices atomic.Int32
+
+				lck, err := Acquire(conn, cfg, "make test", WithSlowFunc(func() { notices.Add(1) }))
+
+				if tt.held {
+					require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+				} else {
+					require.NoError(t, err)
+					defer func() { _ = lck.Release() }()
+				}
+				assert.Equal(t, tt.want, notices.Load())
 			})
-			var notices atomic.Int32
-
-			lck, err := Acquire(conn, cfg, "make test", WithSlowFunc(func() { notices.Add(1) }))
-
-			if tt.held {
-				require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
-			} else {
-				require.NoError(t, err)
-				defer func() { _ = lck.Release() }()
-			}
-			assert.Equal(t, tt.want, notices.Load())
 		})
 	}
 }
@@ -271,7 +275,6 @@ func TestSlowNotice(t *testing.T) {
 func TestStalled_ReleaseEnds(t *testing.T) {
 	for _, heartbeatStuck := range []bool{false, true} {
 		t.Run(fmt.Sprintf("heartbeat stuck: %t", heartbeatStuck), func(t *testing.T) {
-			defer SetAnswerLimitForTesting(200 * time.Millisecond)()
 			defer SetHeartbeatIntervalForTesting(10 * time.Millisecond)()
 			cfg, conn := freeLocalLock(t, time.Second)
 			client := stalling(t, conn)
@@ -279,6 +282,7 @@ func TestStalled_ReleaseEnds(t *testing.T) {
 			require.NoError(t, err)
 			before := client.commands()
 			client.stallWhen(everyCommand)
+			defer SetAnswerLimitForTesting(200 * time.Millisecond)()
 			if heartbeatStuck {
 				lck.StartHeartbeat()
 				require.Eventually(t, func() bool { return client.commands() > before }, 5*time.Second, time.Millisecond)
@@ -296,50 +300,52 @@ func TestStalled_ReleaseEnds(t *testing.T) {
 // The heartbeat runs beside the user's command, on the same connection. A
 // machine that's too busy to answer it in time must not lose that command.
 func TestStalled_HeartbeatLeavesTheRunAlone(t *testing.T) {
-	const limit = 100 * time.Millisecond
-	defer SetAnswerLimitForTesting(limit)()
-	defer SetHeartbeatIntervalForTesting(10 * time.Millisecond)()
-	cfg, conn := freeLocalLock(t, time.Second)
-	client := stalling(t, conn)
-	lck, err := TryAcquire(conn, cfg, "one")
-	require.NoError(t, err)
-	stuck := make(chan struct{})
-	client.stallWhen(func(string) bool { // only the first command from here on
-		select {
-		case <-stuck:
-			return false
-		default:
-			close(stuck)
-			return true
-		}
-	})
-	lck.StartHeartbeat()
-	<-stuck
+	synctest.Test(t, func(t *testing.T) {
+		cfg, conn := freeLocalLock(t, time.Second)
+		client := stalling(t, conn)
+		lck, err := TryAcquire(conn, cfg, "one")
+		require.NoError(t, err)
+		stuck := make(chan struct{})
+		client.stallWhen(func(string) bool { // only the first command from here on
+			select {
+			case <-stuck:
+				return false
+			default:
+				close(stuck)
+				return true
+			}
+		})
+		lck.StartHeartbeat()
+		defer lck.StopHeartbeat()
+		<-stuck
 
-	soon(t, "UpdateCommand", func() { require.NoError(t, lck.UpdateCommand("two")) })
-	assert.Equal(t, "two", holderCommand(conn, cfg))
-	time.Sleep(3 * limit) // the beat's limit passes, which nothing shows
-	assert.False(t, client.closed.Load(), "the connection is still open")
+		require.NoError(t, lck.UpdateCommand("two"))
+		assert.Equal(t, "two", holderCommand(conn, cfg))
+		time.Sleep(answerLimit)
+		synctest.Wait()
+		assert.False(t, client.closed.Load(), "the connection is still open")
 
-	client.recover()
-	client.stallWhen(nil)
-	infoFile := filepath.Join(LockDir(cfg), "info.json")
-	old := time.Now().Add(-time.Hour)
-	require.NoError(t, os.Chtimes(infoFile, old, old))
-	require.Eventually(t, func() bool {
+		client.recover()
+		client.late.Wait()
+		infoFile := filepath.Join(LockDir(cfg), "info.json")
+		old := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(infoFile, old, old))
+		time.Sleep(heartbeatInterval)
+		synctest.Wait()
 		info, err := os.Stat(infoFile)
-		return err == nil && info.ModTime().After(old.Add(time.Minute))
-	}, 5*time.Second, 10*time.Millisecond, "the heartbeat goes on once the host answers")
-	require.NoError(t, lck.Release())
+		require.NoError(t, err)
+		assert.True(t, info.ModTime().After(old.Add(time.Minute)), "the heartbeat goes on once the host answers")
+		require.NoError(t, lck.Release())
+	})
 }
 
 func TestStalled_UpdateCommandEnds(t *testing.T) {
-	defer SetAnswerLimitForTesting(100 * time.Millisecond)()
 	cfg, conn := freeLocalLock(t, time.Second)
 	client := stalling(t, conn)
 	lck, err := TryAcquire(conn, cfg, "one")
 	require.NoError(t, err)
 	client.stallWhen(everyCommand)
+	defer SetAnswerLimitForTesting(100 * time.Millisecond)()
 
 	soon(t, "UpdateCommand", func() { err = lck.UpdateCommand("two") })
 
