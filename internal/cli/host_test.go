@@ -532,14 +532,17 @@ func TestRemoveSyncedFiles_LeavesABusyHostAlone(t *testing.T) {
 	assert.Contains(t, out, "Synced files remain at: ~/rr/app")
 }
 
-// lock.enabled: false means nobody holds the lock, so there's none to respect.
+// With lock.enabled: false, a lock that's there doesn't count.
 func TestRemoveSyncedFiles_DeletesWithLockingOff(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0o755))
 	client := &noDeleteClient{SSHClient: host.NewLocalClient()}
+	lockCfg := cleanupLockConfig(t)
+	holdMachineLock(t, lockCfg) // from before locking was turned off
+	lockCfg.Enabled = false
 
-	captureStdout(t, func() { removeFrom(t, client, "~/rr/app", config.LockConfig{Enabled: false}) })
+	captureStdout(t, func() { removeFrom(t, client, "~/rr/app", lockCfg) })
 
 	assert.Equal(t, []string{"rm -rf ~/'rr/app'"}, client.deletes)
 }
@@ -561,6 +564,19 @@ func TestRemoveSyncedFiles_Interrupted(t *testing.T) {
 	require.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
 	assert.Len(t, client.deletes, 1)
 	assert.NoDirExists(t, filepath.Join(lockCfg.Dir, "rr.lock"))
+}
+
+// A host that fails while rr is being stopped isn't one rr gave up on: it stays
+// in the config.
+func TestRemoveSyncedFiles_InterruptedDuringTheCheck(t *testing.T) {
+	broken := sshtesting.NewMockClient("box")
+	require.NoError(t, broken.Close())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := removeSyncedFiles(ctx, &host.Connection{Name: "box", Client: broken}, "~/rr/app", cleanupLockConfig(t))
+
+	require.True(t, rrerrors.IsCode(err, rrerrors.ErrInterrupted), "got %v", err)
 }
 
 // A project config that doesn't load can't say where the host's lock is.

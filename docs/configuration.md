@@ -90,7 +90,7 @@ logs:
 | `logs.dir` | string | `~/.rr/logs` | Where run logs are written (single runs and parallel tasks). |
 | `logs.keep_runs` | int | `10` | Keep this many recent runs per task. `0` disables count-based cleanup. |
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
-| `logs.max_size_mb` | int | `0` | Delete the oldest logs to stay under this total size. `0` disables it. |
+| `logs.max_size_mb` | int | `0` | Delete the oldest logs to keep the finished ones under this total size. `0` disables it. |
 
 Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`. The log of a run that's still going is never deleted. Cleanup leaves other folders and symlinks alone, so don't keep folders with names like that in `logs.dir`.
 

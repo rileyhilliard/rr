@@ -781,7 +781,11 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) error {
 // first.
 func removeSyncedFiles(ctx context.Context, conn *host.Connection, remoteDir string, lockCfg config.LockConfig) error {
 	hostName := conn.Name
-	if err := rrsync.CheckRemoteDir(conn, remoteDir); err != nil {
+	err := rrsync.CheckRemoteDir(conn, remoteDir)
+	if ctx.Err() != nil {
+		return removeInterruptedError(ctx.Err(), hostName)
+	}
+	if err != nil {
 		fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
 		fmt.Println(err)
 		return nil

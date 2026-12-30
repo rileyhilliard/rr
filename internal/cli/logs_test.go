@@ -41,7 +41,7 @@ func TestRunLogsClean_AllSaysWhatItKept(t *testing.T) {
 	t.Cleanup(func() { _ = running.Close() })
 
 	out := captureStdout(t, func() { require.NoError(t, runLogsClean(nil, nil)) })
-	assert.Contains(t, out, "Kept 1 (still running).")
+	assert.Contains(t, out, "Kept 1 (still running or just started).")
 	assert.FileExists(t, path)
 
 	require.NoError(t, running.Close())
