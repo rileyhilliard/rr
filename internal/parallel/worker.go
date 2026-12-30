@@ -342,13 +342,18 @@ func (w *hostWorker) ensureSync(ctx context.Context) error {
 	return nil
 }
 
-// syncOptions returns the caller-supplied sync options for this host, or nil
-// when the caller didn't set Config.SyncOptions.
+// syncOptions returns the caller's sync options for this host, with what the
+// worker knows about its lock.
 func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
-	if w.orchestrator.config.SyncOptions == nil {
-		return nil
+	var opts *rrsync.SyncOptions
+	if w.orchestrator.config.SyncOptions != nil {
+		opts = w.orchestrator.config.SyncOptions(w.hostName)
 	}
-	return w.orchestrator.config.SyncOptions(w.hostName)
+	if opts == nil {
+		opts = &rrsync.SyncOptions{}
+	}
+	opts.HoldsLock = w.hostLock != nil
+	return opts
 }
 
 // ensureSetup runs the setup commands task needs, each once for as long as the

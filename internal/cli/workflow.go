@@ -512,9 +512,7 @@ func syncStructured(ctx *WorkflowContext, syncStart time.Time) error {
 	reporter := ctx.GetReporter()
 	reporter.PhaseStart("sync")
 
-	syncCfg := resolveSyncConfig(ctx)
-
-	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, syncCfg, nil, structuredSyncOptions("", config.PruneIdleAfter(ctx.Resolved))))
+	err := syncToHost(ctx, nil, structuredSyncOptions("", config.PruneIdleAfter(ctx.Resolved)))
 	if err != nil {
 		reporter.PhaseFailed("sync", err)
 		return err
@@ -626,16 +624,21 @@ func resolveSyncConfig(ctx *WorkflowContext) config.SyncConfig {
 	return config.DefaultConfig().Sync
 }
 
+// syncToHost syncs the project to the run's host with opts, and reports a host
+// the run lost meanwhile.
+func syncToHost(ctx *WorkflowContext, progress io.Writer, opts *rrsync.SyncOptions) error {
+	opts.HoldsLock = ctx.Lock != nil
+	return ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, resolveSyncConfig(ctx), progress, opts))
+}
+
 // syncWithProgress syncs files with progress bar display.
 func syncWithProgress(ctx *WorkflowContext, syncStart time.Time) error {
-	syncCfg := resolveSyncConfig(ctx)
-
 	syncProgress := ui.NewInlineProgress("Syncing files", os.Stdout)
 	syncProgress.SetUseFakeProgress(false) // Use real rsync progress
 	progressWriter := ui.NewProgressWriter(syncProgress, nil)
 	syncProgress.Start()
 
-	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, syncCfg, progressWriter, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved))))
+	err := syncToHost(ctx, progressWriter, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved)))
 	if err != nil {
 		syncProgress.Fail()
 		return err
@@ -648,12 +651,10 @@ func syncWithProgress(ctx *WorkflowContext, syncStart time.Time) error {
 
 // syncQuiet syncs files with minimal output (spinner only).
 func syncQuiet(ctx *WorkflowContext, syncStart time.Time) error {
-	syncCfg := resolveSyncConfig(ctx)
-
 	syncSpinner := ui.NewSpinner("Syncing files")
 	syncSpinner.Start()
 
-	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, syncCfg, nil, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved))))
+	err := syncToHost(ctx, nil, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved)))
 	if err != nil {
 		syncSpinner.Fail()
 		return err

@@ -136,7 +136,9 @@ func Sync(opts SyncOptions) error {
 		progress = itemized
 	}
 
-	err = lck.OrLost(rrsync.SyncWithOptions(ctx, conn, workDir, syncCfg, progress, syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))))
+	syncOpts := syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))
+	syncOpts.HoldsLock = lck != nil
+	err = lck.OrLost(rrsync.SyncWithOptions(ctx, conn, workDir, syncCfg, progress, syncOpts))
 	if err != nil {
 		syncing.fail(err)
 		return err

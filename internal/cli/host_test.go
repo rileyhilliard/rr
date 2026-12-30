@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
@@ -492,6 +493,32 @@ func (c *noDeleteClient) Exec(cmd string) ([]byte, []byte, int, error) {
 	return c.SSHClient.Exec(cmd)
 }
 
+// cleanupLockConfig keeps a test off this machine's real lock, which a run of
+// these tests through rr holds.
+func cleanupLockConfig(t *testing.T) config.LockConfig {
+	t.Helper()
+	return config.LockConfig{Enabled: true, Timeout: time.Second, Stale: time.Minute, Dir: filepath.Join(t.TempDir(), "locks")}
+}
+
+// Another run may be using the files.
+func TestRemoveSyncedFiles_LeavesABusyHostAlone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0o755))
+	lockCfg := cleanupLockConfig(t)
+	holdMachineLock(t, lockCfg)
+	client := &noDeleteClient{SSHClient: host.NewLocalClient()}
+
+	out := captureStdout(t, func() {
+		removeSyncedFiles(client, "box", config.Host{Dir: "~/rr/app"}, lockCfg)
+	})
+
+	assert.Empty(t, client.deletes)
+	assert.Contains(t, out, "nothing was deleted on 'box'")
+	assert.Contains(t, out, "rr test (other run)")
+	assert.Contains(t, out, "Synced files remain at: ~/rr/app")
+}
+
 func TestRemoveSyncedFiles(t *testing.T) {
 	const skipped = "nothing was deleted on 'box'"
 	tests := []struct {
@@ -517,7 +544,7 @@ func TestRemoveSyncedFiles(t *testing.T) {
 			client := &noDeleteClient{SSHClient: host.NewLocalClient()}
 
 			out := captureStdout(t, func() {
-				removeSyncedFiles(client, "box", config.Host{Dir: strings.ReplaceAll(tt.dir, "HOME", home)})
+				removeSyncedFiles(client, "box", config.Host{Dir: strings.ReplaceAll(tt.dir, "HOME", home)}, cleanupLockConfig(t))
 			})
 
 			assert.Equal(t, tt.wantDeletes, client.deletes)
@@ -539,7 +566,7 @@ func TestRemoveSyncedFiles_KeepsFilesWhenCheckFails(t *testing.T) {
 	client := &noDeleteClient{SSHClient: broken}
 
 	out := captureStdout(t, func() {
-		removeSyncedFiles(client, "box", config.Host{Dir: "~/rr/app"})
+		removeSyncedFiles(client, "box", config.Host{Dir: "~/rr/app"}, cleanupLockConfig(t))
 	})
 
 	assert.Empty(t, client.deletes)

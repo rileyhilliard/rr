@@ -14,6 +14,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/rileyhilliard/rr/internal/util"
@@ -750,20 +751,49 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
 	}
 	defer client.Close()
 
-	removeSyncedFiles(client, hostName, hostConfig)
+	removeSyncedFiles(client, hostName, hostConfig, currentLockConfig())
 }
 
-// removeSyncedFiles deletes the host's dir over client. It deletes nothing
-// when the dir isn't safe to delete (see rrsync.CheckRemoteDir). Every failure
+// currentLockConfig is the lock config of the project rr was started in, or the
+// defaults outside one. A host can be removed from anywhere, so a project
+// config that doesn't load is no reason to stop.
+func currentLockConfig() config.LockConfig {
+	resolved, err := config.LoadResolved(Config())
+	if err != nil || resolved.Project == nil {
+		return config.DefaultConfig().Lock
+	}
+	return resolved.Project.Lock
+}
+
+// removeSyncedFiles deletes the host's dir over client, holding the host's lock.
+// It deletes nothing when another run has the host, or when the dir isn't safe
+// to delete (see rrsync.CheckRemoteDir). Every failure
 // is printed, not returned: a dir rr can't clean up is no reason to keep the
 // host in the config.
-func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig config.Host) {
+func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig config.Host, lockCfg config.LockConfig) {
 	remoteDir := config.ExpandRemote(hostConfig.Dir)
 
-	if err := rrsync.CheckRemoteDir(&host.Connection{Name: hostName, Client: client, Host: hostConfig}, remoteDir); err != nil {
+	conn := &host.Connection{Name: hostName, Client: client, Host: hostConfig}
+	if err := rrsync.CheckRemoteDir(conn, remoteDir); err != nil {
 		fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
 		fmt.Println(err)
 		return
+	}
+
+	if lockCfg.Enabled {
+		hostLock, err := lock.TryAcquire(conn, lockCfg, "host remove", lock.WithWarnFunc(lockWarn(hostName)))
+		if err != nil {
+			reason := err.Error()
+			if stderrors.Is(err, lock.ErrLocked) {
+				reason = "In use: " + describeBusyHost(conn, lockCfg)
+			}
+			fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
+			fmt.Printf("    %s\n", reason)
+			fmt.Printf("    Synced files remain at: %s\n", remoteDir)
+			return
+		}
+		hostLock.StartHeartbeat()
+		defer releaseCleanupLock(hostLock, hostName)
 	}
 
 	// Build rm command with proper quoting for tilde expansion

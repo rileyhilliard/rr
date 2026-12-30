@@ -581,6 +581,8 @@ defaults:
   prune_idle_days: 30
 ```
 
+A sync cleans up only while it holds the host's lock, so not with `lock.enabled: false`.
+
 `prune_worktrees: false` in `.rr.yaml` turns cleanup off after this project's syncs and keeps other projects' syncs away from its directories.
 
 Files that exist only in a removed directory are lost, including `preserve`d ones.
@@ -686,6 +688,8 @@ Disable locking if you're the only user of a remote host:
 lock:
   enabled: false
 ```
+
+Syncs don't [clean up the host](#remote-cleanup) then, because rr can't tell whether another run is using a directory. Run `rr prune` when nothing else uses the host.
 
 ## Tasks
 

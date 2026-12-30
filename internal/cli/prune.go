@@ -159,7 +159,7 @@ func pruneConnectedHost(conn *host.Connection, projectRoot string, lockCfg confi
 			return outcome
 		}
 		hostLock.StartHeartbeat()
-		defer releasePruneLock(hostLock, conn.Name)
+		defer releaseCleanupLock(hostLock, conn.Name)
 	}
 
 	removed, err := rrsync.Prune(conn, projectRoot, opts)
@@ -185,9 +185,9 @@ func describeBusyHost(conn *host.Connection, lockCfg config.LockConfig) string {
 	return "another run is about to use it"
 }
 
-// releasePruneLock gives the host back. When that fails, the pruning is still
+// releaseCleanupLock gives the host back. When that fails, the cleanup is still
 // done, so it's only a warning.
-func releasePruneLock(hostLock *lock.Lock, hostName string) {
+func releaseCleanupLock(hostLock *lock.Lock, hostName string) {
 	if err := hostLock.Release(); err != nil {
 		lockWarn(hostName)(fmt.Sprintf("Couldn't release the lock on %s: %v", hostName, err))
 	}
