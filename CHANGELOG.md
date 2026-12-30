@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Canceling an SSH login while the agent signs a key could report a closed socket instead of cancellation.
+- Log cleanup deleted folders that weren't rr's when `logs.dir` held other things and a folder was named like a log, such as `backup-20250101-120000`. This could happen after any run. Cleanup now also checks that the folder holds only files rr writes. `rr logs clean --older` refuses a value like `1oopsd`, which it read as one day. (#379)
+- `rr sync`, `rr pull` and the sync of a run waited without end for a host that froze or dropped off the network. rr now gives up when the host hasn't answered for about a minute. Slow transfers aren't cut off. (#380)
 
 ## [0.32.2] - 2026-12-30
 

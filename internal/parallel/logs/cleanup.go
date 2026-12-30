@@ -14,10 +14,15 @@ import (
 
 // logDirNamePattern matches the directory names NewLogWriter creates:
 // <task>-YYYYMMDD-HHMMSS, plus ".N" when a run in the same second already
-// took the name. Cleanup and listing only touch names that match, so a
-// logs.dir shared with other data keeps that data. The first group is the
-// task name.
+// took the name. Other tools name backups and exports like that too, so a match
+// isn't enough to delete one (see holdsOnlyLogs). The first group is the task
+// name.
 var logDirNamePattern = regexp.MustCompile(`(?s)^(.+)-\d{8}-\d{6}(?:\.\d+)?$`)
+
+// logFilePattern matches the files rr writes to a log directory: output.log for
+// a single run, <task>_N.log and summary.json for a parallel one, and the marker
+// of a run that's still going. Finder adds .DS_Store.
+var logFilePattern = regexp.MustCompile(`(?s)^(?:output\.log|.+_\d+\.log|summary\.json|` + regexp.QuoteMeta(inUseFile) + `|\.DS_Store)$`)
 
 // logDir represents a log directory with metadata for cleanup decisions.
 type logDir struct {
@@ -276,6 +281,9 @@ func listLogDirs(baseDir string) ([]logDir, error) {
 		}
 
 		path := filepath.Join(baseDir, entry.Name())
+		if !holdsOnlyLogs(path) {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil {
 			continue // Skip entries we can't stat
@@ -292,6 +300,15 @@ func listLogDirs(baseDir string) ([]logDir, error) {
 	}
 
 	return dirs, nil
+}
+
+// holdsOnlyLogs reports whether everything in dir is a file rr could have
+// written there. A directory it can't read counts as someone else's.
+func holdsOnlyLogs(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return !e.Type().IsRegular() || !logFilePattern.MatchString(e.Name())
+	})
 }
 
 // calculateDirSize returns the total size of all files in a directory.

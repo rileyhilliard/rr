@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,4 +49,17 @@ func TestRunLogsClean_AllSaysWhatItKept(t *testing.T) {
 	out = captureStdout(t, func() { require.NoError(t, runLogsClean(nil, nil)) })
 	assert.NotContains(t, out, "still running")
 	assert.NoFileExists(t, path)
+}
+
+// --older deletes logs, so a value rr can't make sense of deletes nothing.
+func TestParseDurationWithDays(t *testing.T) {
+	for in, want := range map[string]time.Duration{"7d": 7 * 24 * time.Hour, "24h": 24 * time.Hour, "30m": 30 * time.Minute} {
+		got, err := parseDurationWithDays(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{"1oopsd", "1.5d", "d", "213504d", "99999999999999999999d", "7", ""} {
+		_, err := parseDurationWithDays(in)
+		assert.Error(t, err, in)
+	}
 }

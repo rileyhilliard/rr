@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -23,8 +24,18 @@ import (
 )
 
 // answerLimit is how long a host gets to answer a sync's own short commands.
-// rsync itself has no limit. A var so tests can shorten it.
+// rsync has keepAliveOptions instead. A var so tests can shorten it.
 var answerLimit = host.AnswerLimit
+
+// deleteLimit is how long a host gets to delete a stale directory. A big
+// node_modules on a slow disk can take minutes. A var so tests can shorten it.
+var deleteLimit = 10 * time.Minute
+
+// keepAliveOptions end rsync's ssh once the host has left four checks in a row
+// unanswered, about a minute in all. Without them a sync to a host that froze or
+// dropped off the network waits until TCP gives up, which can take hours. A slow
+// transfer isn't cut off: sshd answers the checks however busy rsync is.
+const keepAliveOptions = "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 
 // controlSocketDir is the directory for SSH ControlMaster sockets.
 // Uses /tmp with per-user namespacing to keep paths short (macOS has a 104-byte
@@ -77,7 +88,7 @@ func controlOptions(entry string) string {
 // so rsync inherits ProxyCommand, IdentityFile, and other host-specific settings.
 // A port in the entry goes here because an rsync path can't hold one.
 func buildSSHCmd(entry string) string {
-	cmd := fmt.Sprintf("ssh %s -o BatchMode=yes", controlOptions(entry))
+	cmd := fmt.Sprintf("ssh %s -o BatchMode=yes %s", controlOptions(entry), keepAliveOptions)
 	if port := sshutil.ParseTarget(entry).Port; port != "" {
 		cmd += " -p " + port
 	}
@@ -307,17 +318,18 @@ func cutRsyncPath(flags []string) (program string, others []string) {
 // execRecorded runs program, shell words that name a program and its arguments,
 // on the host like Client.Exec does. It's for what changes the project's
 // directory: like rsync, it's on record while it runs, and returns an ErrLock
-// error instead of running when this run lost the host.
-func execRecorded(conn *host.Connection, program string) (stdout, stderr []byte, exitCode int, err error) {
+// error instead of running when this run lost the host. The host gets limit to
+// finish, under host.Within's rules.
+func execRecorded(conn *host.Connection, limit time.Duration, program string) (stdout, stderr []byte, exitCode int, err error) {
 	refused := neverRefused
 	if recorder, ok := conn.Client.(sshutil.JobRecorder); ok {
 		program, refused = recorder.RecordedProgram(program)
 	}
-	stdout, stderr, exitCode, err = conn.Client.Exec(program)
-	if refusal := refused(string(stderr)); refusal != nil {
+	answer, err := conn.Ask(context.Background(), limit, program)
+	if refusal := refused(string(answer.Stderr)); refusal != nil {
 		return nil, nil, -1, refusal
 	}
-	return stdout, stderr, exitCode, err
+	return answer.Stdout, answer.Stderr, answer.ExitCode, err
 }
 
 // neverRefused is recordServer's refused for an rsync that isn't on record.
@@ -855,8 +867,8 @@ func invalidateStaleDirectories(conn *host.Connection, localDir string, invalida
 				}
 
 				rmCmd := fmt.Sprintf("rm -rf %s", util.ShellQuotePreserveTilde(remotePath))
-				_, rmStderr, rmExit, rmErr := execRecorded(conn, rmCmd)
-				if errors.IsCode(rmErr, errors.ErrLock) {
+				_, rmStderr, rmExit, rmErr := execRecorded(conn, deleteLimit, rmCmd)
+				if errors.IsCode(rmErr, errors.ErrLock) || stderrors.Is(rmErr, sshutil.ErrNoAnswer) {
 					return rmErr
 				}
 				if rmErr != nil {

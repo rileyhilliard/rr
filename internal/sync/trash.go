@@ -1,6 +1,7 @@
 package sync
 
 import (
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // This file removes directories on a host. Deleting a big node_modules can
@@ -155,7 +157,7 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 	for _, arg := range args {
 		command += " " + util.ShellQuote(arg)
 	}
-	stdout, stderr, exitCode, err := execRecorded(conn, command)
+	stdout, stderr, exitCode, err := execRecorded(conn, answerLimit, command)
 	if err != nil {
 		return "", err
 	}
@@ -166,9 +168,10 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 }
 
 // scriptError is runScript's err as an ErrSync error. One that says this run
-// lost the host stays as it is, for callers to tell apart.
+// lost the host, or that the host doesn't answer, stays as it is, for callers to
+// tell apart.
 func scriptError(err error, message, suggestion string) error {
-	if errors.IsCode(err, errors.ErrLock) {
+	if errors.IsCode(err, errors.ErrLock) || stderrors.Is(err, sshutil.ErrNoAnswer) {
 		return err
 	}
 	return errors.WrapWithCode(err, errors.ErrSync, message, suggestion)

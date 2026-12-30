@@ -1,13 +1,16 @@
 package logs
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/parallel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -163,7 +166,7 @@ func TestCleanBySize_RespectsLimit(t *testing.T) {
 		dir := filepath.Join(baseDir, d.name)
 		require.NoError(t, os.MkdirAll(dir, 0755))
 		// Create a file with the specified size
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), make([]byte, d.size), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), make([]byte, d.size), 0644))
 		require.NoError(t, os.Chtimes(dir, d.modTime, d.modTime))
 	}
 
@@ -202,7 +205,7 @@ func TestCleanBySize_UnderLimit(t *testing.T) {
 
 	dir := filepath.Join(baseDir, "test-20240101-100000")
 	require.NoError(t, os.MkdirAll(dir, 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), []byte("small"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), []byte("small"), 0644))
 
 	// Limit much higher than content
 	err := CleanBySize(baseDir, 1024*1024)
@@ -221,7 +224,7 @@ func TestCleanup_PriorityOrder(t *testing.T) {
 		tm := time.Now().Add(time.Duration(-i) * time.Hour)
 		dir := filepath.Join(baseDir, "task-"+tm.Format("20060102-150405"))
 		require.NoError(t, os.MkdirAll(dir, 0755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), make([]byte, 100), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), make([]byte, 100), 0644))
 		require.NoError(t, os.Chtimes(dir, tm, tm))
 	}
 
@@ -295,7 +298,7 @@ func TestListLogDirs(t *testing.T) {
 	for _, tm := range times {
 		dir := filepath.Join(baseDir, "task-"+tm.Format("20060102-150405"))
 		require.NoError(t, os.MkdirAll(dir, 0755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "log"), []byte("data"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), []byte("data"), 0644))
 		require.NoError(t, os.Chtimes(dir, tm, tm))
 	}
 
@@ -395,6 +398,14 @@ var ownedLogDirNames = []string{
 	"a-20240101-100001.13",
 }
 
+// foreignFiles are the contents of directories that only have the name of a log
+// directory.
+var foreignFiles = map[string]string{
+	"backup-20240101-120000":  "photo.jpg",
+	"export-20240101-120000":  "nested/output.log",
+	"rotated-20240101-120000": "output.log.1",
+}
+
 // foreignDirNames live in a logs.dir that something else shares. None of them
 // is a name NewLogWriter produces, and each one is old and large enough that
 // every retention rule would pick it.
@@ -425,8 +436,17 @@ func seedLogsDir(t *testing.T, baseDir string) string {
 		modTime := old.Add(time.Duration(i) * time.Minute)
 		dir := filepath.Join(baseDir, name)
 		require.NoError(t, os.MkdirAll(dir, 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), make([]byte, 1024), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), make([]byte, 1024), 0o644))
 		require.NoError(t, os.Chtimes(dir, modTime, modTime))
+	}
+
+	for name, file := range foreignFiles {
+		path := filepath.Join(baseDir, name, file)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, make([]byte, 1024), 0o644))
+		// A log beside someone else's file doesn't make it rr's.
+		require.NoError(t, os.WriteFile(filepath.Join(baseDir, name, "summary.json"), nil, 0o644))
+		require.NoError(t, os.Chtimes(filepath.Join(baseDir, name), old, old))
 	}
 
 	outside := t.TempDir()
@@ -474,6 +494,7 @@ func TestCleanup_OnlyDeletesDirsRRCreated(t *testing.T) {
 			require.NoError(t, tt.clean(baseDir))
 
 			want := append([]string{"linked-20240101-100000"}, foreignDirNames...)
+			want = slices.AppendSeq(want, maps.Keys(foreignFiles))
 			want = append(want, tt.wantOwned...)
 			assert.ElementsMatch(t, want, remainingNames(t, baseDir))
 
@@ -527,6 +548,30 @@ func TestCleanAll_FindsDirsNewLogWriterCreates(t *testing.T) {
 		listed[d.Name] = d.TaskName
 	}
 	assert.Equal(t, created, listed)
+
+	require.NoError(t, CleanAll(baseDir))
+	assert.Empty(t, remainingNames(t, baseDir))
+}
+
+// Cleanup has to recognize everything rr leaves in a log directory, a run that
+// was killed included, or old logs would pile up.
+func TestCleanAll_DeletesEveryKindOfRunLog(t *testing.T) {
+	baseDir := t.TempDir()
+	group, err := NewLogWriter(baseDir, "all")
+	require.NoError(t, err)
+	require.NoError(t, group.WriteTask("test/unit", 12, []byte("x")))
+	require.NoError(t, group.WriteSummary(&parallel.Result{}, "all"))
+	require.NoError(t, group.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(group.Dir(), ".DS_Store"), nil, 0o600))
+
+	single, _, err := OpenRunLog(baseDir, "run")
+	require.NoError(t, err)
+	require.NoError(t, single.Close())
+
+	killed := filepath.Join(baseDir, "run-20240101-120000")
+	require.NoError(t, os.Mkdir(killed, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(killed, inUseFile), nil, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(killed, "output.log"), nil, 0o600))
 
 	require.NoError(t, CleanAll(baseDir))
 	assert.Empty(t, remainingNames(t, baseDir))
