@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -495,4 +496,126 @@ func TestSchedule_TakeUnstartedLeavesRunningTasks(t *testing.T) {
 	assert.Equal(t, "a", unstarted[0].host)
 	assert.Equal(t, errBusy, unstarted[0].cause)
 	assert.Empty(t, s.takeUnstarted())
+}
+
+// onHosts gives a task the same estimates that runs taking those seconds on
+// each host would.
+func onHosts(name string, seconds map[string]int) TaskInfo {
+	task := TaskInfo{Name: name, HostEstimates: make(map[string]HostEstimate)}
+	for host, s := range seconds {
+		took := time.Duration(s) * time.Second
+		task.HostEstimates[host] = HostEstimate{Duration: took, Samples: 1}
+		task.Estimate = max(task.Estimate, took)
+	}
+	return task
+}
+
+// Issue #364: a is much faster at browser, and about the same at lint.
+func browserAndLint() []TaskInfo {
+	return []TaskInfo{
+		onHosts("lint", map[string]int{"a": 10, "b": 12}),
+		onHosts("browser", map[string]int{"a": 40, "b": 120}),
+	}
+}
+
+// startedSchedule is a schedule whose hosts all have a worker.
+func startedSchedule(t *testing.T, tasks []TaskInfo, hosts ...string) *schedule {
+	t.Helper()
+	s := newSchedule(tasks, hosts, 0)
+	require.Equal(t, hosts, s.firstWorkers())
+	return s
+}
+
+func TestSchedule_TaskGoesToTheHostThatIsQuickestAtIt(t *testing.T) {
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		t.Run(order[0]+" asks first", func(t *testing.T) {
+			s := startedSchedule(t, browserAndLint(), "b", "a")
+			got := make(map[string]string)
+			for _, host := range order {
+				got[host] = mustTake(t, s, host).Name
+			}
+			assert.Equal(t, map[string]string{"a": "browser", "b": "lint"}, got)
+		})
+	}
+}
+
+// b leaves browser to a at first, but doesn't idle once nothing else is left.
+func TestSchedule_SlowHostStillRunsWhatIsLeft(t *testing.T) {
+	s := startedSchedule(t, browserAndLint(), "b", "a")
+	assert.Equal(t, []string{"lint", "browser"}, runAll(s, "b"))
+}
+
+// With the fast host gone or waiting for its lock, nothing is left to it and
+// the longest task goes first again.
+func TestSchedule_HostOutOfReachGetsNothingLeftToIt(t *testing.T) {
+	tests := map[string]func(s *schedule){
+		"unreachable":    func(s *schedule) { s.markDown("a", errUnreachable) },
+		"locked":         func(s *schedule) { s.setHeldUp("a", true) },
+		"without worker": func(s *schedule) { delete(s.working, "a") },
+	}
+	for name, lose := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := startedSchedule(t, browserAndLint(), "b", "a")
+			lose(s)
+			assert.Equal(t, []string{"browser", "lint"}, runAll(s, "b"))
+		})
+	}
+
+	t.Run("lock is free again", func(t *testing.T) {
+		s := startedSchedule(t, browserAndLint(), "b", "a")
+		s.setHeldUp("a", true)
+		s.setHeldUp("a", false)
+		assert.Equal(t, "lint", mustTake(t, s, "b").Name)
+	})
+}
+
+func TestSchedule_HostEstimatesKeepToAllowedHosts(t *testing.T) {
+	tasks := browserAndLint()
+	tasks[1].AllowedHosts = []string{"b"}
+	s := startedSchedule(t, tasks, "a", "b")
+	assert.Equal(t, "lint", mustTake(t, s, "a").Name)
+	assert.Equal(t, "browser", mustTake(t, s, "b").Name)
+}
+
+// The fast host's work adds up: with enough of it, the slow one does a share.
+func TestSchedule_SlowHostHelpsWhenTheFastOneHasPlenty(t *testing.T) {
+	s := startedSchedule(t, []TaskInfo{
+		onHosts("one", map[string]int{"a": 40, "b": 60}),
+		onHosts("two", map[string]int{"a": 39, "b": 59}),
+		onHosts("three", map[string]int{"a": 38, "b": 58}),
+	}, "a", "b")
+	assert.Equal(t, "one", mustTake(t, s, "a").Name)
+	assert.Equal(t, "two", mustTake(t, s, "b").Name, "a would be done with it at 79s")
+}
+
+// A host that hasn't run a task counts as average at it.
+func TestSchedule_NoSamplesOnAHostUsesTheTaskEstimate(t *testing.T) {
+	browser := onHosts("browser", map[string]int{"a": 40})
+	browser.Estimate = 90 * time.Second
+	assert.Equal(t, HostEstimate{Duration: 40 * time.Second, Samples: 1}, browser.EstimateOn("a"))
+	assert.Equal(t, HostEstimate{Duration: 90 * time.Second}, browser.EstimateOn("new"))
+
+	s := startedSchedule(t, []TaskInfo{browser, onHosts("lint", map[string]int{"a": 10})}, "new", "a")
+	assert.Equal(t, "lint", mustTake(t, s, "new").Name)
+	assert.Equal(t, "browser", mustTake(t, s, "a").Name)
+}
+
+// The sync and setup before a task aren't part of its estimate, so they don't
+// bring the end of the task any closer.
+func TestSchedule_TimeLeftCountsFromTheCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tasks := append(browserAndLint(), onHosts("e2e", map[string]int{"a": 100, "b": 300}))
+		s := startedSchedule(t, tasks, "a", "b")
+		e2e := mustTake(t, s, "a")
+		require.Equal(t, "e2e", e2e.Name)
+
+		time.Sleep(time.Minute) // setup
+		s.started(e2e)
+		next, _ := s.nextPending("b")
+		assert.Equal(t, "browser", next.Name, "a would be done with it at 140s, b at 120s")
+
+		time.Sleep(time.Minute)
+		next, _ = s.nextPending("b")
+		assert.Equal(t, "lint", next.Name, "a would be done with browser at 80s now")
+	})
 }

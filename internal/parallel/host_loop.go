@@ -109,7 +109,7 @@ func (w *hostWorker) awaitWork(ctx context.Context) bool {
 // waits. It returns errNothingLeft like waitWhileNeeded.
 func (w *hostWorker) lockForWork(ctx context.Context) error {
 	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
-		return w.acquireLock(waitCtx, func() { w.orchestrator.startSpares(ctx) })
+		return w.acquireLock(waitCtx, func() { w.heldUp(ctx) })
 	})
 }
 
@@ -123,8 +123,15 @@ func (w *hostWorker) letOthersIn(ctx context.Context) error {
 		return nil
 	}
 	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
-		return w.yieldLock(waitCtx, func() { w.orchestrator.startSpares(ctx) })
+		return w.yieldLock(waitCtx, func() { w.heldUp(ctx) })
 	})
+}
+
+// heldUp leaves the pending tasks to other hosts while this one waits for its
+// lock, and has a spare one step in.
+func (w *hostWorker) heldUp(ctx context.Context) {
+	w.orchestrator.schedule.setHeldUp(w.hostName, true)
+	w.orchestrator.startSpares(ctx)
 }
 
 // waitWhileNeeded runs wait, which waits for the host's lock until its context
@@ -136,6 +143,7 @@ func (w *hostWorker) waitWhileNeeded(ctx context.Context, wait func(context.Cont
 	go w.endWaitWhenNothingLeft(waitCtx, endWait)
 
 	err := wait(waitCtx)
+	w.orchestrator.schedule.setHeldUp(w.hostName, false)
 	if errors.IsCode(err, errors.ErrInterrupted) && stderrors.Is(context.Cause(waitCtx), errNothingLeft) {
 		return errNothingLeft
 	}
@@ -238,6 +246,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		result = w.newResult(task.TaskInfo)
 		result.ExitCode, result.Error, result.EndTime = 1, setupErr, time.Now()
 	} else {
+		w.orchestrator.schedule.started(task)
 		result = w.runCommand(ctx, task.TaskInfo)
 		if errors.IsCode(result.Error, errors.ErrLock) { // refused, so it never ran
 			w.leaveWithTask(ctx, task, LockLost, result.Error)

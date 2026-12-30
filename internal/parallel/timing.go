@@ -62,6 +62,28 @@ type TaskTiming struct {
 	Start *float64      `json:"start_s,omitempty"`
 	Exec  float64       `json:"exec_s"`
 	Load  *load.Summary `json:"load,omitempty"`
+	// Estimate is what the scheduler expected of the task on this host, from
+	// earlier runs. It's nil when it didn't know.
+	Estimate *TaskEstimate `json:"estimate,omitempty"`
+}
+
+// TaskEstimate is a HostEstimate for output. Source says whether it comes from
+// runs on the host ("host") or from the task's runs on any ("task").
+type TaskEstimate struct {
+	Exec    float64 `json:"exec_s"`
+	Source  string  `json:"source"`
+	Samples int     `json:"samples"`
+}
+
+func newTaskEstimate(estimate HostEstimate) *TaskEstimate {
+	if estimate.Duration <= 0 {
+		return nil
+	}
+	source := "task"
+	if estimate.Samples > 0 {
+		source = "host"
+	}
+	return &TaskEstimate{Exec: seconds(estimate.Duration), Source: source, Samples: estimate.Samples}
 }
 
 // timing walks the plan in order. Results arrive in completion order and
@@ -90,6 +112,7 @@ func (o *Orchestrator) timing(start time.Time) Timing {
 		// Sum the displayed durations so the totals agree with the subtasks.
 		elapsed := r.Duration.Round(time.Millisecond)
 		entry.Load = r.Load
+		entry.Estimate = newTaskEstimate(task.EstimateOn(r.Host))
 		entry.Start, entry.Exec = &offset, seconds(elapsed)
 		total += elapsed
 		host := o.durations[r.Host]

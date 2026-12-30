@@ -3,6 +3,7 @@ package parallel
 import (
 	"slices"
 	"sync"
+	"time"
 )
 
 // This file decides which task each host runs next. It does no I/O and starts
@@ -18,8 +19,9 @@ type schedule struct {
 	hosts       []string
 	maxRunning  int              // tasks that may run at once, 0 for no limit
 	pending     []*scheduledTask // in the order hosts take them, within each group
-	running     map[*scheduledTask]struct{}
+	running     map[*scheduledTask]runningOn
 	down        map[string]hostFault
+	heldUp      map[string]bool // hosts other runs have for now
 	working     map[string]bool // hosts that got a worker, even if it's gone
 	faultsSoFar int
 	changed     chan struct{}
@@ -30,6 +32,13 @@ type schedule struct {
 type scheduledTask struct {
 	TaskInfo
 	excluded map[string]hostFault // hosts that refused this task
+}
+
+// runningOn is where a task runs, and since when. since is zero while the host
+// still gets ready for it, with a sync or a setup.
+type runningOn struct {
+	host  string
+	since time.Time
 }
 
 // hostFault is why a host can't run something. order counts up over the run,
@@ -70,8 +79,9 @@ func newSchedule(tasks []TaskInfo, hosts []string, maxRunning int) *schedule {
 		hosts:      hosts,
 		maxRunning: maxRunning,
 		pending:    pending,
-		running:    make(map[*scheduledTask]struct{}),
+		running:    make(map[*scheduledTask]runningOn),
 		down:       make(map[string]hostFault),
+		heldUp:     make(map[string]bool),
 		working:    make(map[string]bool),
 		changed:    make(chan struct{}),
 	}
@@ -98,7 +108,8 @@ func compareStartOrder(a, b *scheduledTask) int {
 }
 
 // take hands host its next task: one pinned to hosts before one that can run
-// anywhere, since other hosts can help with the latter. It returns nil when
+// anywhere, since other hosts can help with the latter, and of those one it
+// should run rather than another host (see planned). It returns nil when
 // there's nothing the host may start now, which can change (see changes).
 func (s *schedule) take(host string) *scheduledTask {
 	s.mu.Lock()
@@ -110,9 +121,20 @@ func (s *schedule) take(host string) *scheduledTask {
 	}
 	task := s.pending[next]
 	s.pending = slices.Delete(s.pending, next, next+1)
-	s.running[task] = struct{}{}
+	s.running[task] = runningOn{host: host}
 	s.announceChange()
 	return task
+}
+
+// started notes that a taken task's command starts now. What came before isn't
+// part of the time a task is expected to take.
+func (s *schedule) started(task *scheduledTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on, isRunning := s.running[task]; isRunning {
+		on.since = time.Now()
+		s.running[task] = on
+	}
 }
 
 // atLimit reports whether as many tasks run as may run at once. The caller
@@ -124,19 +146,80 @@ func (s *schedule) atLimit() bool {
 // nextFor returns the index in pending of the task host should start next, or
 // -1 for none. The caller holds mu.
 func (s *schedule) nextFor(host string) int {
-	firstUnpinned := -1
+	var pinned, unpinned []int
+	hostHasPinned := false
 	for i, task := range s.pending {
-		if !s.canRun(task, host) {
-			continue
-		}
 		if len(task.AllowedHosts) > 0 {
-			return i
-		}
-		if firstUnpinned < 0 {
-			firstUnpinned = i
+			pinned = append(pinned, i)
+			hostHasPinned = hostHasPinned || s.canRun(task, host)
+		} else {
+			unpinned = append(unpinned, i)
 		}
 	}
-	return firstUnpinned
+	if hostHasPinned {
+		return s.planned(host, pinned)
+	}
+	return s.planned(host, append(pinned, unpinned...))
+}
+
+// planned goes through the pending tasks at order, gives each to the host that
+// would be done with it first, and returns the first one that falls to host.
+// When all of them fall to others, host helps with the one that would be done
+// last: it never idles while it can run something, since a faster host can
+// still get held up or drop out. It returns -1 when host can run none of them.
+// The caller holds mu.
+func (s *schedule) planned(host string, order []int) int {
+	busyFor := s.busyFor()
+	lastDone, lastDoneAt := -1, time.Duration(-1)
+	for _, i := range order {
+		task := s.pending[i]
+		best, doneAt := "", time.Duration(0)
+		if s.canRun(task, host) {
+			// First, so that host wins a tie.
+			best, doneAt = host, task.EstimateOn(host).Duration
+		}
+		for _, other := range s.hosts {
+			if other == host || !s.working[other] || s.heldUp[other] || !s.canRun(task, other) {
+				continue
+			}
+			if at := busyFor[other] + task.EstimateOn(other).Duration; best == "" || at < doneAt {
+				best, doneAt = other, at
+			}
+		}
+		if best == "" {
+			continue
+		}
+		if best == host {
+			return i
+		}
+		busyFor[best] = doneAt
+		if s.canRun(task, host) && doneAt > lastDoneAt {
+			lastDone, lastDoneAt = i, doneAt
+		}
+	}
+	return lastDone
+}
+
+// busyFor is how much longer each host's running task should take. The caller
+// holds mu.
+func (s *schedule) busyFor() map[string]time.Duration {
+	left := make(map[string]time.Duration)
+	for task, on := range s.running {
+		estimate := task.EstimateOn(on.host).Duration
+		if !on.since.IsZero() {
+			estimate -= time.Since(on.since)
+		}
+		left[on.host] = max(0, estimate)
+	}
+	return left
+}
+
+// setHeldUp notes whether host waits for other runs to finish with it. No task
+// is left to it meanwhile.
+func (s *schedule) setHeldUp(host string, heldUp bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.heldUp[host] = heldUp
 }
 
 // canRun reports whether host is up, allowed for task and hasn't refused it.

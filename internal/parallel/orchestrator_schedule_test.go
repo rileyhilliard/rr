@@ -254,3 +254,37 @@ func TestRunLocal_CallsAfterTask(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, after, "nothing ran, so there's nothing to follow up on")
 }
+
+// Issue #364: hosts that differ in speed get the tasks they're quick at, with
+// what the scheduler expected in the timing.
+func TestRun_PlacesTasksByHostEstimates(t *testing.T) {
+	quickOnA := func() []TaskInfo {
+		tasks := browserAndLint()
+		for i := range tasks {
+			tasks[i].Command = "sleep 0.3"
+		}
+		return tasks
+	}
+
+	t.Run("each host up", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a", "b")
+		result := f.run(context.Background(), Config{}, []string{"b", "a"}, quickOnA()...)
+		assert.Equal(t, []string{"browser@a", "lint@b"}, ranOn(result))
+		assert.Equal(t, &TaskEstimate{Exec: 12, Source: "host", Samples: 1}, result.Timing.Tasks[0].Estimate)
+		assert.Equal(t, &TaskEstimate{Exec: 40, Source: "host", Samples: 1}, result.Timing.Tasks[1].Estimate)
+	})
+
+	t.Run("the quick host is unreachable today", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a", "b")
+		f.down["a"] = true
+		result := f.run(context.Background(), Config{}, []string{"a", "b"}, quickOnA()...)
+		assert.Equal(t, []string{"browser@b", "lint@b"}, ranOn(result))
+	})
+
+	t.Run("the quick host stays locked", func(t *testing.T) {
+		f := newLockFleet(t, time.Hour, "a", "b")
+		f.hold("a")
+		result := f.run(context.Background(), Config{}, []string{"a", "b"}, quickOnA()...)
+		assert.Equal(t, []string{"browser@b", "lint@b"}, ranOn(result))
+	})
+}

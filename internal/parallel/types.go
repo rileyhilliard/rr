@@ -256,6 +256,25 @@ type TaskInfo struct {
 	// Estimate is how long the task took in earlier runs, 0 when unknown.
 	// The scheduler starts long tasks first.
 	Estimate time.Duration
+
+	// HostEstimates is the same for each host that has run the task. The
+	// scheduler leaves a task to the host that would be done with it first.
+	HostEstimates map[string]HostEstimate
+}
+
+// HostEstimate is how long a task took on one host.
+type HostEstimate struct {
+	Duration time.Duration
+	Samples  int // runs it's based on, 0 when the host hasn't run the task
+}
+
+// EstimateOn is how long the task should take on a host: what it took there
+// before, or else its overall estimate, with no samples.
+func (t TaskInfo) EstimateOn(hostName string) HostEstimate {
+	if onHost, ok := t.HostEstimates[hostName]; ok {
+		return onHost
+	}
+	return HostEstimate{Duration: t.Estimate}
 }
 
 // timeoutFor is the shorter of the run's per-task timeout and the task's own,

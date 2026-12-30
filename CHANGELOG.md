@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `--exclude-host <name>` leaves a host out of one run, for `rr run`, `rr exec` and every kind of task. Repeat it for more hosts. rr doesn't connect to an excluded host, wait for its lock or fall back to it, and `--dry-run` lists the excluded hosts. (#362)
+- Parallel runs learn how long each subtask takes on each host, and give it to the host that would be done with it first. A slower host still takes what's left when it has nothing else to do. `--dry-run` shows the time expected on each host, and `details.timing.tasks` has the `estimate` rr went by. (#364)
 
 ### Fixed
 

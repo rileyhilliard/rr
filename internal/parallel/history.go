@@ -14,8 +14,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/logger"
 )
 
-// This file remembers how long each task took, so the next run can start the
-// long ones first. The history is only a hint: when it can't be read or
+// This file remembers how long each task took, on each host and overall, so
+// the next run can start the long ones first and leave each to a host that's
+// quick at it. The history is only a hint: when it can't be read or
 // written, runs go on without it and a debug log (RR_DEBUG) says why.
 
 var historyLog = logger.NewEnvLogger("[history]")
@@ -24,12 +25,43 @@ var historyLog = logger.NewEnvLogger("[history]")
 // goroutine.
 type History struct {
 	path      string // empty when there's nowhere to keep it
-	durations map[string]time.Duration
+	durations durations
 }
 
-// historyFile is the history's format on disk.
+// durations is what the history file holds.
+type durations struct {
+	overall map[string]time.Duration           // by task
+	onHost  map[string]map[string]HostEstimate // by task, then host
+}
+
+func newDurations() durations {
+	return durations{overall: make(map[string]time.Duration), onHost: make(map[string]map[string]HostEstimate)}
+}
+
+// add averages in a result of a task that passed.
+func (d durations) add(result *TaskResult) {
+	name := result.TaskName
+	d.overall[name] = averaged(d.overall[name], result.Duration)
+	if d.onHost[name] == nil {
+		d.onHost[name] = make(map[string]HostEstimate)
+	}
+	earlier := d.onHost[name][result.Host]
+	d.onHost[name][result.Host] = HostEstimate{
+		Duration: averaged(earlier.Duration, result.Duration),
+		Samples:  earlier.Samples + 1,
+	}
+}
+
+// historyFile is the history's format on disk. Files from older versions
+// have no HostSeconds.
 type historyFile struct {
-	TaskSeconds map[string]float64 `json:"task_seconds"`
+	TaskSeconds map[string]float64                `json:"task_seconds"`
+	HostSeconds map[string]map[string]hostSeconds `json:"host_seconds,omitempty"`
+}
+
+type hostSeconds struct {
+	Seconds float64 `json:"seconds"`
+	Samples int     `json:"samples"`
 }
 
 // LoadHistory reads the durations recorded for project in ~/.rr/history. A
@@ -38,7 +70,7 @@ func LoadHistory(project string) *History {
 	path, err := historyPath(project)
 	if err != nil {
 		historyLog.Debug("no history for %q: %v", project, err)
-		return &History{durations: make(map[string]time.Duration)}
+		return &History{durations: newDurations()}
 	}
 	return &History{path: path, durations: loadDurations(path)}
 }
@@ -46,11 +78,18 @@ func LoadHistory(project string) *History {
 // Estimate returns how long the named task is expected to take, 0 when it has
 // never passed.
 func (h *History) Estimate(taskName string) time.Duration {
-	return h.durations[taskName]
+	return h.durations.overall[taskName]
+}
+
+// HostEstimates returns how long the named task is expected to take on each
+// host it has passed on.
+func (h *History) HostEstimates(taskName string) map[string]HostEstimate {
+	return h.durations.onHost[taskName]
 }
 
 // Record averages the durations of the tasks that passed into the history and
-// saves it. Failed tasks are left out: they can stop early or hang.
+// saves it. Failed tasks are left out: they can stop early or hang. So are ones
+// whose host another run took over: they may have shared it.
 func (h *History) Record(results []TaskResult) {
 	if h.path == "" {
 		return
@@ -61,10 +100,10 @@ func (h *History) Record(results []TaskResult) {
 	recorded := false
 	for i := range results {
 		result := &results[i]
-		if !result.Success() || result.Duration <= 0 {
+		if !result.Success() || result.LockLost || result.Duration <= 0 {
 			continue
 		}
-		latest[result.TaskName] = averaged(latest[result.TaskName], result.Duration)
+		latest.add(result)
 		recorded = true
 	}
 	if !recorded {
@@ -96,34 +135,55 @@ func historyPath(project string) (string, error) {
 	return filepath.Join(filepath.Dir(globalConfig), "history", fileName), nil
 }
 
-// loadDurations reads the history file, giving an empty map when there's no
+// loadDurations reads the history file, giving empty maps when there's no
 // usable one.
-func loadDurations(path string) map[string]time.Duration {
-	durations := make(map[string]time.Duration)
+func loadDurations(path string) durations {
+	loaded := newDurations()
 	data, err := os.ReadFile(path) // #nosec G304 -- path is built by historyPath
 	if err != nil {
 		if !stderrors.Is(err, fs.ErrNotExist) {
 			historyLog.Debug("ignoring task durations: %v", err)
 		}
-		return durations
+		return loaded
 	}
 	var file historyFile
 	if err := json.Unmarshal(data, &file); err != nil {
 		historyLog.Debug("ignoring task durations in %s: %v", path, err)
-		return durations
+		return loaded
 	}
 	for name, seconds := range file.TaskSeconds {
-		durations[name] = time.Duration(seconds * float64(time.Second))
+		loaded.overall[name] = fromSeconds(seconds)
 	}
-	return durations
+	for name, hosts := range file.HostSeconds {
+		loaded.onHost[name] = make(map[string]HostEstimate, len(hosts))
+		for host, recorded := range hosts {
+			if recorded.Seconds > 0 && recorded.Samples > 0 {
+				loaded.onHost[name][host] = HostEstimate{Duration: fromSeconds(recorded.Seconds), Samples: recorded.Samples}
+			}
+		}
+	}
+	return loaded
+}
+
+func fromSeconds(seconds float64) time.Duration {
+	return time.Duration(seconds * float64(time.Second))
 }
 
 // saveDurations writes the history to a temp file and renames it into place,
 // so a run reading it at the same time never sees half of it.
-func saveDurations(path string, durations map[string]time.Duration) error {
-	file := historyFile{TaskSeconds: make(map[string]float64, len(durations))}
-	for name, duration := range durations {
+func saveDurations(path string, latest durations) error {
+	file := historyFile{
+		TaskSeconds: make(map[string]float64, len(latest.overall)),
+		HostSeconds: make(map[string]map[string]hostSeconds, len(latest.onHost)),
+	}
+	for name, duration := range latest.overall {
 		file.TaskSeconds[name] = duration.Seconds()
+	}
+	for name, hosts := range latest.onHost {
+		file.HostSeconds[name] = make(map[string]hostSeconds, len(hosts))
+		for host, estimate := range hosts {
+			file.HostSeconds[name][host] = hostSeconds{Seconds: estimate.Duration.Seconds(), Samples: estimate.Samples}
+		}
 	}
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
