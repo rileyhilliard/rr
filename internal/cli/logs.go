@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -165,9 +167,9 @@ func runLogsClean(cmd *cobra.Command, args []string) error {
 	}
 
 	// Handle --older flag
-	if logsCleanOlder != "" {
+	if cmd.Flags().Changed("older") {
 		duration, err := parseDurationWithDays(logsCleanOlder)
-		if err != nil {
+		if err != nil || duration <= 0 {
 			return errors.New(errors.ErrConfig,
 				fmt.Sprintf("Invalid duration '%s'", logsCleanOlder),
 				"Use format like '7d' for days, '24h' for hours, or '30m' for minutes.")
@@ -208,12 +210,15 @@ func runLogsClean(cmd *cobra.Command, args []string) error {
 func parseDurationWithDays(s string) (time.Duration, error) {
 	// Handle 'd' suffix for days
 	if len(s) > 0 && s[len(s)-1] == 'd' {
-		days := s[:len(s)-1]
-		var d int
-		if _, err := fmt.Sscanf(days, "%d", &d); err != nil {
+		const maxDays = int(math.MaxInt64 / (24 * time.Hour))
+		days, err := strconv.Atoi(s[:len(s)-1])
+		if err != nil {
 			return 0, err
 		}
-		return time.Duration(d) * 24 * time.Hour, nil
+		if days > maxDays || days < -maxDays {
+			return 0, strconv.ErrRange
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
 	}
 
 	// Fall back to standard duration parsing

@@ -13,6 +13,11 @@ import (
 	"github.com/rileyhilliard/rr/internal/parallel"
 )
 
+const (
+	runLogFile  = "output.log"   // a single run's log
+	summaryFile = "summary.json" // a parallel run's results
+)
+
 // LogWriter writes task output to log files.
 // Each parallel execution run gets its own directory with individual task logs
 // and a summary.json file.
@@ -21,6 +26,8 @@ type LogWriter struct {
 	taskDir string   // Run-specific directory (~/.rr/logs/<task>-<timestamp>/)
 	inUse   *os.File // keeps cleanup away until Close, see markInUse
 	closed  bool
+
+	summaryFailed bool // nothing lists the logs, see Close
 }
 
 // SummaryJSON is the structure written to summary.json.
@@ -156,7 +163,7 @@ func OpenRunLog(baseDir, name string) (io.WriteCloser, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	path := filepath.Join(w.Dir(), "output.log")
+	path := filepath.Join(w.Dir(), runLogFile)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, "", stderrors.Join(err, w.Close())
@@ -244,8 +251,9 @@ func (w *LogWriter) WriteSummary(result *parallel.Result, taskName string) error
 			"This is unexpected - check the result data.")
 	}
 
-	summaryPath := filepath.Join(w.taskDir, "summary.json")
+	summaryPath := filepath.Join(w.taskDir, summaryFile)
 	if err := os.WriteFile(summaryPath, data, 0644); err != nil {
+		w.summaryFailed = true
 		return errors.WrapWithCode(err, errors.ErrExec,
 			"Can't write summary file "+summaryPath,
 			"Check your permissions.")
@@ -260,12 +268,22 @@ func (w *LogWriter) Dir() string {
 }
 
 // Close finalizes logging and lets cleanup have the directory. Closing twice
-// does nothing.
+// does nothing. Without a summary the in-use file stays, unlocked, as after a
+// killed run: cleanup has nothing else to know the logs by.
 func (w *LogWriter) Close() error {
 	if w.closed {
 		return nil
 	}
 	w.closed = true
+	if w.summaryFailed {
+		markRunEnd(w.taskDir)
+		if err := w.inUse.Close(); err != nil {
+			return errors.WrapWithCode(err, errors.ErrExec,
+				"Can't close "+w.inUse.Name(),
+				"Check that the disk isn't full.")
+		}
+		return nil
+	}
 	return release(w.inUse)
 }
 

@@ -156,3 +156,58 @@ func TestAwait_LeavesTheConnectionOpen(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "late", string(answer.Stdout))
 }
+
+// A command may take as long as it needs while the connection answers.
+func TestAskWhileAlive(t *testing.T) {
+	defer SetAliveChecksForTesting(time.Millisecond, 20*time.Millisecond)()
+
+	t.Run("waits for a slow command", func(t *testing.T) {
+		conn, client := hungConnection(t)
+		time.AfterFunc(100*time.Millisecond, func() { close(client.answer) })
+
+		answer, err := conn.AskWhileAlive("rm -rf big")
+
+		require.NoError(t, err)
+		assert.Equal(t, "late", string(answer.Stdout))
+		assert.False(t, client.closed.Load())
+	})
+
+	t.Run("gives up when the connection stops answering", func(t *testing.T) {
+		conn, client := hungConnection(t)
+		defer close(client.answer)
+		conn.Client = silentClient{client}
+
+		_, err := conn.AskWhileAlive("rm -rf big")
+
+		require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+		assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+		assert.True(t, client.closed.Load(), "the connection is closed")
+		_, again := conn.AskWhileAlive("true")
+		assert.Equal(t, err, again)
+		assert.EqualValues(t, 1, client.asked.Load(), "the second question never reached the host")
+	})
+}
+
+// The client gives up by itself when the host won't open a session.
+func TestAskWhileAlive_ClientSaysNoAnswer(t *testing.T) {
+	client := sshtesting.NewMockClient("box")
+	client.SetCommandResponse("rm -rf big", sshtesting.CommandResponse{Error: sshutil.ErrNoAnswer})
+	conn := &Connection{Name: "box", Client: client}
+
+	_, err := conn.AskWhileAlive("rm -rf big")
+
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+	assert.Contains(t, err.Error(), "'box' didn't answer")
+	_, _, reqErr := client.SendRequest("ping", true, nil)
+	assert.Error(t, reqErr, "the connection is closed")
+	_, again := conn.AskWhileAlive("true")
+	assert.Equal(t, err, again)
+}
+
+// silentClient doesn't answer keepalives until answer is closed.
+type silentClient struct{ *hungClient }
+
+func (c silentClient) SendRequest(string, bool, []byte) (accepted bool, reply []byte, err error) {
+	<-c.answer
+	return true, nil, nil
+}

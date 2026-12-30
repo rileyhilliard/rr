@@ -92,7 +92,7 @@ logs:
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
 | `logs.max_size_mb` | int | `0` | Delete the oldest logs to keep the finished ones under this total size. `0` disables it. |
 
-Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`. The log of a run that's still going is never deleted. Cleanup leaves other folders and symlinks alone, so don't keep folders with names like that in `logs.dir`.
+Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`, that holds only what a run leaves there: a single run's `output.log`, or a parallel run's `summary.json` and the logs it lists. `rr` can't tell your own folder apart if it has such a name and is empty or holds just an `output.log`, so give `logs.dir` a directory of its own. The log of a run that's still going is never deleted. Cleanup leaves other folders and symlinks alone, and also a log directory you put a file of your own in.
 
 ### Host fields
 
@@ -485,6 +485,8 @@ sync:
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
 | `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
 | `prune_worktrees` | bool | `true` | After a sync, remove the remote directories nothing needs any more. See [Remote cleanup](#remote-cleanup). |
+
+`rr sync`, `rr pull` and the sync of a run give up when the host doesn't answer for about a minute. For that `rr` passes `ConnectTimeout`, `ServerAliveInterval` and `ServerAliveCountMax` to rsync's `ssh`, and they win over the ones in your `~/.ssh/config`.
 
 ### Default excludes
 

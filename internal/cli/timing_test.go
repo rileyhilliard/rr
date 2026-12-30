@@ -159,7 +159,7 @@ func TestTimingLegacySummary(t *testing.T) {
 	const name = "suite-20250101-120000"
 	path := filepath.Join(os.Getenv("HOME"), ".rr", "logs", name)
 	require.NoError(t, os.MkdirAll(path, 0o700))
-	old := []byte(`{"duration":"2s","task_results":[{"task_name":"one","duration":"1s"}]}`)
+	old := []byte(`{"task_name":"suite","duration":"2s","task_results":[{"task_name":"one","duration":"1s"}]}`)
 	require.NoError(t, os.WriteFile(filepath.Join(path, "summary.json"), old, 0o600))
 	out := runRR(t, dir, "", "logs")
 	require.Zero(t, out.code, out.stderr)

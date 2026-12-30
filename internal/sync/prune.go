@@ -102,7 +102,7 @@ func Prune(conn *host.Connection, localDir string, opts PruneOptions) ([]PrunedD
 	})
 
 	pruned, err := pruneDirs(conn, parent, currentDir, garbage, opts)
-	if !opts.DryRun && (len(pruned) > 0 || len(trash) > 0) {
+	if !opts.DryRun && !lostHost(err) && (len(pruned) > 0 || len(trash) > 0) {
 		err = stderrors.Join(err, emptyTrash(conn, parent))
 	}
 	return pruned, stderrors.Join(err, overdueTrashError(parent, trash))
@@ -153,6 +153,9 @@ func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []Prune
 			name := strings.TrimPrefix(dir.Dir, parent+"/")
 			if err := moveToTrash(conn, parent, currentDir, name); err != nil {
 				failures = append(failures, err)
+				if lostHost(err) {
+					break // the others would fail the same way
+				}
 				continue
 			}
 		}

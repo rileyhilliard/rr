@@ -61,8 +61,7 @@ func keepTrying(lock func() (bool, error)) {
 func release(f *os.File) error {
 	// Windows can only remove the file after the lock is gone, and a cleanup
 	// may look in between.
-	now := time.Now()
-	_ = os.Chtimes(filepath.Dir(f.Name()), now, now) // removing the file does it too
+	markRunEnd(filepath.Dir(f.Name())) // removing the file does it too
 
 	err := os.Remove(f.Name())
 	_ = f.Close() // nothing was written to it
@@ -75,6 +74,12 @@ func release(f *os.File) error {
 			"Check your permissions.")
 	}
 	return nil
+}
+
+// markRunEnd makes now the directory's modification time, which cleanup goes by.
+func markRunEnd(dir string) {
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
 }
 
 // isInUse reports whether a run is still writing to dir. Not being able to tell
