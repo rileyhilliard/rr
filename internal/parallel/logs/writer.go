@@ -2,7 +2,9 @@ package logs
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -15,8 +17,9 @@ import (
 // Each parallel execution run gets its own directory with individual task logs
 // and a summary.json file.
 type LogWriter struct {
-	dir     string // Base log directory (~/.rr/logs)
-	taskDir string // Run-specific directory (~/.rr/logs/<task>-<timestamp>/)
+	dir     string   // Base log directory (~/.rr/logs)
+	taskDir string   // Run-specific directory (~/.rr/logs/<task>-<timestamp>/)
+	inUse   *os.File // keeps cleanup away until Close, see markInUse
 	closed  bool
 }
 
@@ -50,7 +53,8 @@ type TaskResultJSON struct {
 }
 
 // NewLogWriter creates a log directory for a parallel execution run.
-// The directory is created immediately so tasks can write to it.
+// The directory is created immediately so tasks can write to it. Cleanup leaves
+// it alone until Close.
 func NewLogWriter(baseDir, taskName string) (*LogWriter, error) {
 	// Expand ~ in baseDir
 	if len(baseDir) > 0 && baseDir[0] == '~' {
@@ -88,9 +92,14 @@ func NewLogWriter(baseDir, taskName string) (*LogWriter, error) {
 		taskDir = filepath.Join(baseDir, fmt.Sprintf("%s-%s.%d", taskName, timestamp, suffix))
 	}
 
+	inUse, err := markInUse(taskDir)
+	if err != nil {
+		return nil, err
+	}
 	return &LogWriter{
 		dir:     baseDir,
 		taskDir: taskDir,
+		inUse:   inUse,
 	}, nil
 }
 
@@ -140,9 +149,9 @@ func TaskLogPath(runDir, taskName string, taskIndex int) string {
 
 // OpenRunLog creates a run directory under baseDir (same layout and
 // retention as parallel runs) and returns an open output.log for streaming
-// a single run's raw output, plus its path. The caller owns closing the
-// file.
-func OpenRunLog(baseDir, name string) (*os.File, string, error) {
+// a single run's raw output, plus its path. The caller closes it, once it's done
+// reading the log too: cleanup may delete it from then on.
+func OpenRunLog(baseDir, name string) (io.WriteCloser, string, error) {
 	w, err := NewLogWriter(baseDir, name)
 	if err != nil {
 		return nil, "", err
@@ -150,9 +159,20 @@ func OpenRunLog(baseDir, name string) (*os.File, string, error) {
 	path := filepath.Join(w.Dir(), "output.log")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return nil, "", err
+		return nil, "", stderrors.Join(err, w.Close())
 	}
-	return f, path, nil
+	return &runLog{File: f, writer: w}, path, nil
+}
+
+// runLog is a single run's open output.log.
+type runLog struct {
+	*os.File
+	writer *LogWriter
+}
+
+// Close closes the file and then its directory's LogWriter.
+func (l *runLog) Close() error {
+	return stderrors.Join(l.File.Close(), l.writer.Close())
 }
 
 // WriteSummary writes summary.json with all results.
@@ -239,10 +259,14 @@ func (w *LogWriter) Dir() string {
 	return w.taskDir
 }
 
-// Close finalizes logging.
+// Close finalizes logging and lets cleanup have the directory. Closing twice
+// does nothing.
 func (w *LogWriter) Close() error {
+	if w.closed {
+		return nil
+	}
 	w.closed = true
-	return nil
+	return release(w.inUse)
 }
 
 // sanitizeFilename replaces characters that aren't safe for filenames.

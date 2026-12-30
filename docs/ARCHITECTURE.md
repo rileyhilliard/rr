@@ -1090,7 +1090,7 @@ The watcher can't know a command before its pid has gone to rr and back, so rr c
 
 **Subdirectory mapping**: when invoked from a subdirectory of the project, ad-hoc commands `cd` into the same subdirectory on the remote (a soft `cd` that falls back to the project root, reported as `details.remote_cwd`). `--cwd` sets it explicitly and fails if it escapes the project root. Named tasks run from the project root.
 
-**Run logs** (`internal/cli/runlog.go`): every run, exec and task tees raw output to `~/.rr/logs/<name>-<timestamp>/output.log` via `logs.OpenRunLog`, using the same directory layout and retention (`logs:` in the global config) as parallel runs. After the command finishes, `attachRunOutcome` reads back the tail of that log and calls `formatters.ParseRunOutcome` once to fill `details.summary`, `details.failures` and `details.no_tests`. `--tail N` reprints the last N log lines after the result. `rr logs` lists these directories and `rr logs clean` applies retention.
+**Run logs** (`internal/cli/runlog.go`): every run, exec and task tees raw output to `~/.rr/logs/<name>-<timestamp>/output.log` via `logs.OpenRunLog`, using the same directory layout and retention (`logs:` in the global config) as parallel runs. After the command finishes, `attachRunOutcome` reads back the tail of that log and calls `formatters.ParseRunOutcome` once to fill `details.summary`, `details.failures` and `details.no_tests`. While the run goes on, its directory holds a locked `.in-use` file that keeps cleanup away (`logs/inuse.go`); the system drops the lock when rr dies. `--tail N` reprints the last N log lines after the result. `rr logs` lists these directories and `rr logs clean` applies retention.
 
 ### Host Selection Flow
 

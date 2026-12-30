@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl+C or SIGTERM during a file transfer stops rsync, frees the host and exits 130, for `rr sync`, `rr pull` and every kind of run. A SIGTERM that only rr got used to leave rsync running, and `rr sync` left the host locked. (#373)
 - With `lock.enabled: false`, the cleanup after a sync could delete a directory that another run was using. A sync cleans up only while it holds the host's lock now. Without locking, run `rr prune` when nothing else uses the host. (#374)
 - `rr host remove` deleted the host's directory while another run was using it. It takes the host's lock first now. If the host is busy, it leaves the files and says where they are.
+- Log cleanup could delete the log of a run that was still going, so its result had no `summary` or `failures`. Ten short `rr run` commands beside a long one were enough. A run keeps its log until it ends. The runs beside it need this version too. (#372)
 
 ## [0.32.1] - 2026-12-30
 

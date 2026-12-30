@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rileyhilliard/rr/internal/filelock"
 )
 
 // A file's name holds the whole record. Creation and renaming each take
@@ -70,7 +72,7 @@ func transaction(ctx context.Context, dir string, update func(store) error) erro
 	}
 	defer f.Close() // no data is written to the lock
 	for {
-		ok, err := tryLock(f)
+		ok, err := filelock.TryLock(f)
 		if err != nil {
 			return err
 		}
@@ -119,7 +121,7 @@ func (s store) active(r record) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	free, err := tryLock(f)
+	free, err := filelock.TryLock(f)
 	_ = f.Close() // releases only our test lock
 	if err != nil || !free {
 		return !free, err

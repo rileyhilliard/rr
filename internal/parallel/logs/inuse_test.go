@@ -1,0 +1,80 @@
+package logs
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/rileyhilliard/rr/internal/config"
+)
+
+// makeOld sets dir's modification time to days ago.
+func makeOld(t *testing.T, dir string) {
+	t.Helper()
+	old := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, os.Chtimes(dir, old, old))
+}
+
+// A run's result points to its log, and its test summary is read from it, so
+// no cleanup may take the log before the run ends (#372). An rr that was killed
+// doesn't protect its log.
+func TestCleanup_KeepsTheLogOfARunStillGoing(t *testing.T) {
+	cleanups := map[string]func(baseDir string) error{
+		"CleanAll":    CleanAll,
+		"CleanByAge":  func(d string) error { return CleanByAge(d, time.Hour) },
+		"CleanBySize": func(d string) error { return CleanBySize(d, 1) },
+		"CleanByRuns": func(d string) error { return CleanByRuns(d, 1) },
+		"Cleanup": func(d string) error {
+			return Cleanup(config.LogsConfig{Dir: d, KeepDays: 1, KeepRuns: 1})
+		},
+	}
+	for name, clean := range cleanups {
+		t.Run(name, func(t *testing.T) {
+			baseDir := t.TempDir()
+			running, path, err := OpenRunLog(baseDir, "run")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = running.Close() })
+			_, err = running.Write([]byte("1 failed\n"))
+			require.NoError(t, err)
+			killed, err := NewLogWriter(baseDir, "run")
+			require.NoError(t, err)
+			require.NoError(t, killed.inUse.Close()) // as the system does
+			for _, dir := range []string{filepath.Dir(path), killed.Dir()} {
+				makeOld(t, dir)
+			}
+			newer, err := NewLogWriter(baseDir, "run")
+			require.NoError(t, err)
+			require.NoError(t, newer.Close())
+
+			require.NoError(t, clean(baseDir))
+
+			log, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "1 failed\n", string(log))
+			assert.NoDirExists(t, killed.Dir())
+		})
+	}
+}
+
+// A run that started first and ended last is the newest one.
+func TestCleanByRuns_GoesByTheEndOfTheRun(t *testing.T) {
+	baseDir := t.TempDir()
+	long, err := NewLogWriter(baseDir, "run")
+	require.NoError(t, err)
+	short, err := NewLogWriter(baseDir, "run")
+	require.NoError(t, err)
+	require.NoError(t, short.Close())
+	for _, w := range []*LogWriter{long, short} {
+		makeOld(t, w.Dir())
+	}
+	require.NoError(t, long.Close())
+
+	require.NoError(t, CleanByRuns(baseDir, 1))
+
+	assert.Equal(t, []string{filepath.Base(long.Dir())}, remainingNames(t, baseDir))
+	assert.Empty(t, remainingNames(t, long.Dir()), "nothing of ours stays in the directory")
+}
