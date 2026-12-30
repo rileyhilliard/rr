@@ -188,6 +188,20 @@ func TestAskWhileAlive(t *testing.T) {
 	})
 }
 
+// The client gives up by itself when the host won't open a session.
+func TestAskWhileAlive_ClientSaysNoAnswer(t *testing.T) {
+	client := sshtesting.NewMockClient("box")
+	client.SetCommandResponse("rm -rf big", sshtesting.CommandResponse{Error: sshutil.ErrNoAnswer})
+	conn := &Connection{Name: "box", Client: client}
+
+	_, err := conn.AskWhileAlive("rm -rf big")
+
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
+	assert.Contains(t, err.Error(), "'box' didn't answer")
+	_, again := conn.AskWhileAlive("true")
+	assert.Equal(t, err, again, "the connection is closed")
+}
+
 // silentClient doesn't answer keepalives until answer is closed.
 type silentClient struct{ *hungClient }
 

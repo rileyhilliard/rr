@@ -26,6 +26,8 @@ type LogWriter struct {
 	taskDir string   // Run-specific directory (~/.rr/logs/<task>-<timestamp>/)
 	inUse   *os.File // keeps cleanup away until Close, see markInUse
 	closed  bool
+
+	summaryFailed bool // nothing lists the logs, see Close
 }
 
 // SummaryJSON is the structure written to summary.json.
@@ -251,6 +253,7 @@ func (w *LogWriter) WriteSummary(result *parallel.Result, taskName string) error
 
 	summaryPath := filepath.Join(w.taskDir, summaryFile)
 	if err := os.WriteFile(summaryPath, data, 0644); err != nil {
+		w.summaryFailed = true
 		return errors.WrapWithCode(err, errors.ErrExec,
 			"Can't write summary file "+summaryPath,
 			"Check your permissions.")
@@ -265,12 +268,16 @@ func (w *LogWriter) Dir() string {
 }
 
 // Close finalizes logging and lets cleanup have the directory. Closing twice
-// does nothing.
+// does nothing. Without a summary the in-use file stays, unlocked, as after a
+// killed run: cleanup has nothing else to know the logs by.
 func (w *LogWriter) Close() error {
 	if w.closed {
 		return nil
 	}
 	w.closed = true
+	if w.summaryFailed {
+		return w.inUse.Close()
+	}
 	return release(w.inUse)
 }
 

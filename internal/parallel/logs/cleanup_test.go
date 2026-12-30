@@ -596,3 +596,20 @@ func TestCleanAll_DeletesEveryKindOfRunLog(t *testing.T) {
 	require.NoError(t, CleanAll(baseDir))
 	assert.Empty(t, remainingNames(t, baseDir))
 }
+
+// A summary that couldn't be written, on a full disk say, doesn't leave logs
+// that are never cleaned up.
+func TestCleanAll_DeletesLogsWhoseSummaryFailed(t *testing.T) {
+	baseDir := t.TempDir()
+	w, err := NewLogWriter(baseDir, "all")
+	require.NoError(t, err)
+	require.NoError(t, w.WriteTask("unit", 0, []byte("x")))
+	summary := filepath.Join(w.Dir(), summaryFile)
+	require.NoError(t, os.Mkdir(summary, 0o755)) // in the way
+	require.Error(t, w.WriteSummary(&parallel.Result{}, "all"))
+	require.NoError(t, os.Remove(summary))
+	require.NoError(t, w.Close())
+
+	require.NoError(t, CleanAll(baseDir))
+	assert.Empty(t, remainingNames(t, baseDir))
+}

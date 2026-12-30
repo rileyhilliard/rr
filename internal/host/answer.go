@@ -156,7 +156,7 @@ func (c *Connection) AskWhileAlive(cmd string) (Answer, error) {
 	for {
 		select {
 		case o := <-answered:
-			return o.answer, o.err
+			return o.answer, c.checked(o.err)
 		case <-time.After(aliveCheckInterval):
 		}
 
@@ -168,12 +168,21 @@ func (c *Connection) AskWhileAlive(cmd string) (Answer, error) {
 		}()
 		select {
 		case o := <-answered:
-			return o.answer, o.err
+			return o.answer, c.checked(o.err)
 		case <-alive:
 		case <-time.After(silenceLimit):
 			return Answer{}, c.giveUp(noAnswerError(c.Name, silenceLimit))
 		}
 	}
+}
+
+// checked is a command's err. When the client itself says the host doesn't
+// answer, because it couldn't open a session, that ends the connection too.
+func (c *Connection) checked(err error) error {
+	if !stderrors.Is(err, sshutil.ErrNoAnswer) {
+		return err
+	}
+	return c.giveUp(noAnswerError(c.Name, AnswerLimit))
 }
 
 // givenUp returns why rr gave up on the connection, nil if it hasn't.
