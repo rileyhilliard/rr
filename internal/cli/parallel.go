@@ -28,6 +28,7 @@ type ParallelTaskOptions struct {
 	TaskName    string        // Name of the parallel task
 	Host        string        // If set, only use this host
 	Tag         string        // Filter hosts by tag
+	Exclude     []string      // Hosts to leave out
 	Stream      bool          // Force stream output mode
 	Verbose     bool          // Force verbose output mode
 	Quiet       bool          // Force quiet output mode
@@ -50,7 +51,7 @@ type ParallelTaskOptions struct {
 func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 	start := time.Now()
 	// Load and validate config, and decide local vs remote
-	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag)
+	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag, opts.Exclude)
 	if err != nil {
 		return 1, err
 	}
@@ -77,7 +78,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 	// If dry run, just show the plan
 	if opts.DryRun {
-		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hostOrder, hosts, task.Setup, resolved.Project.Tasks)
+		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hostOrder, hosts, opts.Exclude, task.Setup, resolved.Project.Tasks)
 		return 0, nil
 	}
 
@@ -693,7 +694,7 @@ func checkSubtaskHosts(tasks []parallel.TaskInfo, hostOrder []string) error {
 		if !ok {
 			return errors.New(errors.ErrConfig,
 				fmt.Sprintf("Subtask '%s' can't run on the selected host(s): %s", t.Name, util.JoinOrNone(hostOrder)),
-				fmt.Sprintf("This subtask is restricted to: %s. Drop --host/--tag or include one of those hosts.", util.JoinOrNone(t.AllowedHosts)))
+				fmt.Sprintf("This subtask is restricted to: %s. Drop --host/--tag/--exclude-host or include one of those hosts.", util.JoinOrNone(t.AllowedHosts)))
 		}
 	}
 	return nil
@@ -943,7 +944,7 @@ func filterHostsByTag(hosts map[string]config.Host, hostOrder []string, tag stri
 }
 
 // renderDryRunPlan shows what would be executed without actually running.
-func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, setup string, allTasks map[string]config.TaskConfig) {
+func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, excluded []string, setup string, allTasks map[string]config.TaskConfig) {
 	fmt.Printf("Dry run for task: %s\n\n", taskName)
 
 	setups := []string{setup}
@@ -1001,6 +1002,7 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 			fmt.Println()
 		}
 	}
+	printExcludedHosts(excluded)
 
 	fmt.Println()
 	fmt.Println("No changes made (dry run).")

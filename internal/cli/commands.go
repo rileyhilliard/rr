@@ -14,6 +14,7 @@ import (
 var (
 	runHostFlag              string
 	runTagFlag               string
+	runExcludeFlags          []string
 	runProbeTimeoutFlag      string
 	runLocalFlag             bool
 	runSkipRequirementsFlag  bool
@@ -23,6 +24,7 @@ var (
 	runCwdFlag               string
 	execHostFlag             string
 	execTagFlag              string
+	execExcludeFlags         []string
 	execProbeTimeoutFlag     string
 	execLocalFlag            bool
 	execSkipRequirementsFlag bool
@@ -86,6 +88,7 @@ Examples:
 			Verb:             "run",
 			Host:             runHostFlag,
 			Tag:              runTagFlag,
+			Exclude:          runExcludeFlags,
 			ProbeTimeout:     runProbeTimeoutFlag,
 			Local:            runLocalFlag,
 			SkipRequirements: runSkipRequirementsFlag,
@@ -117,6 +120,7 @@ Examples:
 			Verb:             "exec",
 			Host:             execHostFlag,
 			Tag:              execTagFlag,
+			Exclude:          execExcludeFlags,
 			ProbeTimeout:     execProbeTimeoutFlag,
 			Local:            execLocalFlag,
 			SkipRequirements: execSkipRequirementsFlag,
@@ -596,6 +600,7 @@ func init() {
 	// run command flags
 	runCmd.Flags().StringVar(&runHostFlag, "host", "", "target host name")
 	runCmd.Flags().StringVar(&runTagFlag, "tag", "", "select host by tag")
+	addExcludeHostFlag(runCmd, &runExcludeFlags)
 	runCmd.Flags().StringVar(&runProbeTimeoutFlag, "probe-timeout", "", "SSH probe timeout (e.g., 5s, 2m)")
 	runCmd.Flags().BoolVar(&runLocalFlag, "local", false, "force local execution (skip remote hosts)")
 	runCmd.Flags().BoolVar(&runSkipRequirementsFlag, "skip-requirements", false, "skip requirement checks")
@@ -609,6 +614,7 @@ func init() {
 	// exec command flags
 	execCmd.Flags().StringVar(&execHostFlag, "host", "", "target host name")
 	execCmd.Flags().StringVar(&execTagFlag, "tag", "", "select host by tag")
+	addExcludeHostFlag(execCmd, &execExcludeFlags)
 	execCmd.Flags().StringVar(&execProbeTimeoutFlag, "probe-timeout", "", "SSH probe timeout (e.g., 5s, 2m)")
 	execCmd.Flags().BoolVar(&execSkipRequirementsFlag, "skip-requirements", false, "skip requirement checks")
 	execCmd.Flags().BoolVar(&execLocalFlag, "local", false, "force local execution (skip remote hosts)")

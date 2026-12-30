@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--exclude-host <name>` leaves a host out of one run, for `rr run`, `rr exec` and every kind of task. Repeat it for more hosts. rr doesn't connect to an excluded host, wait for its lock or fall back to it, and `--dry-run` lists the excluded hosts. (#362)
+
 ### Fixed
 
 - Canceling an SSH login while the agent signs a key could report a closed socket instead of cancellation.

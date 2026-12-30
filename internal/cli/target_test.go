@@ -350,7 +350,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		var exitCode int
 		var runErr error
 		stdout, stderr := runCaptured(t, func() {
-			exitCode, runErr = runRepeated("true", 2, "", "", true, "")
+			exitCode, runErr = runRepeated("true", 2, "", "", nil, true, "")
 		})
 		require.NoError(t, runErr)
 		assert.Equal(t, 0, exitCode)
@@ -370,7 +370,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		var exitCode int
 		var runErr error
 		stdout, stderr := runCaptured(t, func() {
-			exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", true)
+			exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", nil, true)
 		})
 		require.NoError(t, runErr)
 		assert.Equal(t, 1, exitCode)
@@ -389,7 +389,7 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 
 		var runErr error
 		stdout, _ := runCaptured(t, func() {
-			_, runErr = runRepeated("true", 2, "", "", true, "")
+			_, runErr = runRepeated("true", 2, "", "", nil, true, "")
 		})
 		require.NoError(t, runErr)
 		assert.Contains(t, stdout, "Parallel Execution Summary")
@@ -402,8 +402,8 @@ func TestRunRepeatedAndParallel_LocalWithoutHosts(t *testing.T) {
 		withGlobalHosts(t)
 		inProject(t, "version: 1\ntasks:\n  t:\n    run: \"false\"\n")
 		for name, run := range map[string]func() (int, error){
-			"rr run":    func() (int, error) { return runRepeated("false", 2, "", "", true, "") },
-			"rr <task>": func() (int, error) { return runTaskRepeated("t", nil, 2, "", "", true) },
+			"rr run":    func() (int, error) { return runRepeated("false", 2, "", "", nil, true, "") },
+			"rr <task>": func() (int, error) { return runTaskRepeated("t", nil, 2, "", "", nil, true) },
 		} {
 			var runErr error
 			stdout, _ := runCaptured(t, func() { _, runErr = run() })
@@ -582,7 +582,7 @@ func TestRunTaskRepeated_ExpandsArgsPlaceholders(t *testing.T) {
 	var exitCode int
 	var runErr error
 	_, stderr := runCaptured(t, func() {
-		exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", true)
+		exitCode, runErr = runTaskRepeated("t", nil, 2, "", "", nil, true)
 	})
 	require.NoError(t, runErr)
 	assert.Equal(t, 0, exitCode, "placeholders must be expanded before the command runs")

@@ -35,6 +35,7 @@ rr run --pull "coverage.xml" "pytest --cov --cov-report=xml"
 **Flags:**
 - `--host <name>` - Target specific host
 - `--tag <tag>` - Select host by tag
+- `--exclude-host <name>` - Leave a host out of this run (can be repeated). rr never connects to it or falls back to it. Unknown names fail with `HOST_NOT_FOUND`; naming the `--host` host, using it with `--local`, or leaving no host fails with `CONFIG_INVALID` before anything starts
 - `--probe-timeout <duration>` - SSH probe timeout (e.g., `5s`)
 - `--local` - Force local execution (on the `local: true` host, with its lock and setup, when one is configured)
 - `--cwd <dir>` - Directory to run in, relative to the project root (can't escape it)
@@ -88,9 +89,9 @@ rr parses flags before the task does, so `rr test -k login` fails with a hint to
 
 With `--pretty`, a failed test task prints a failure block (failing tests with `file:line` and message) after the status line.
 
-**Single-command and multi-step task flags:** `--host`, `--tag`, `--probe-timeout`, `--local`, `--repeat`, `--tail`, `--tty` (humans only, as for `rr run`; a task with `depends` needs `--skip-deps` with it), plus `--skip-deps` and `--from <task>` when the task has `depends`. `--repeat` takes the task's args too (`rr test --repeat 20 a.test`) but isn't allowed above 1 with `--tail` or `--probe-timeout`. Tasks don't take `--cwd`, `--pull`, or `--skip-requirements`; they always run from the project root.
+**Single-command and multi-step task flags:** `--host`, `--tag`, `--exclude-host`, `--probe-timeout`, `--local`, `--repeat`, `--tail`, `--tty` (humans only, as for `rr run`; a task with `depends` needs `--skip-deps` with it), plus `--skip-deps` and `--from <task>` when the task has `depends`. `--repeat` takes the task's args too (`rr test --repeat 20 a.test`) but isn't allowed above 1 with `--tail` or `--probe-timeout`. Tasks don't take `--cwd`, `--pull`, or `--skip-requirements`; they always run from the project root.
 
-**Parallel task flags:** `--host`, `--tag`, `--local`, `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`.
+**Parallel task flags:** `--host`, `--tag`, `--exclude-host`, `--local`, `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`.
 
 **Sharded task flags** (`shards:`): the single-command flags, plus `--shards N`, `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`. `--tail` and `--tty` are refused when the run is split, and `--stream`, `--fail-fast`, `--max-parallel` and `--no-logs` when it isn't (args without `--shards` or `shard_with_args`, `--shards 1`, `--local`, or `--repeat` above 1).
 

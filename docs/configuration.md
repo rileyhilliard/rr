@@ -768,7 +768,7 @@ tasks:
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
 | `replaces` | list | no | Local commands this task stands in for, used by `rr hook`. See [Commands a task replaces](#commands-a-task-replaces). |
 
-**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`, nor used on a task with `depends`: rr refuses the combination.
+**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--exclude-host`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`, nor used on a task with `depends`: rr refuses the combination.
 
 **`--tty`** gives the command a terminal, so a `sudo` password prompt, an `apt` confirmation, or a REPL works the way it does over `ssh -t`. It's on `rr run`, `rr exec`, and non-parallel tasks, and it's for a person at an interactive shell: rr refuses it when stdin or stdout isn't a terminal, so agents and scripts should leave it off. Each command (each step, for a `steps:` task) gets the terminal only while it runs. Connecting, sync, and the summary happen as usual, and Ctrl+C reaches the remote command. A PTY merges stdout and stderr, so a `--tty` run skips the failure hints that read stderr. The run log still records the output, so `rr logs`, `--tail`, and test summaries keep working. rr refuses `--tty` with `--repeat`, on a parallel task, on a task with `depends` (unless `--skip-deps`), on a [local host](#local-host), and on Windows (use WSL). `--local` with no local host configured runs the command in your terminal directly, with no run log.
 
@@ -991,6 +991,7 @@ Circular references are detected during config validation.
 | `--local` | Force local execution (ignore remote hosts) |
 | `--no-logs` | Don't save output to log files |
 | `--host` / `--tag` | Limit the host pool |
+| `--exclude-host` | Leave a host out of this run (can be repeated) |
 
 ### Step fields
 
@@ -1183,8 +1184,8 @@ with `local_fallback: never`. It never falls back to this machine just to be
 refused there.
 
 The restriction holds inside parallel groups too: a restricted subtask is
-scheduled only on a host it allows, and the run fails up front if `--host` or
-`--tag` leaves it with no host to run on.
+scheduled only on a host it allows, and the run fails up front if `--host`,
+`--tag` or `--exclude-host` leaves it with no host to run on.
 
 `--local` (and local mode) overrides the restriction, for a task and for
 every subtask of a parallel task: it's an explicit request to run on this

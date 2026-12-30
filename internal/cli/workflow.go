@@ -34,6 +34,7 @@ import (
 type WorkflowOptions struct {
 	Host             string        // Preferred host name
 	Tag              string        // Filter hosts by tag
+	Exclude          []string      // Hosts to leave out
 	ProbeTimeout     time.Duration // Override SSH probe timeout
 	SkipSync         bool          // Skip file sync phase
 	SkipLock         bool          // Skip lock acquisition
@@ -195,8 +196,11 @@ func (w *WorkflowContext) Close() {
 // loadAndValidateConfig loads and validates both global and project config
 // and decides the execution target (see execTarget).
 func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
-	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag)
+	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag, opts.Exclude)
 	if err != nil {
+		return err
+	}
+	if err := checkPinAfterExclusion(resolved, target, opts.TaskName, opts.Exclude); err != nil {
 		return err
 	}
 

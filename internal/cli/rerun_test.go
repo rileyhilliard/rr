@@ -139,8 +139,8 @@ func TestRerunUsesConfiguredTask(t *testing.T) {
 		{"steps", func() (int, error) { return RunParallelTask(ParallelTaskOptions{TaskName: "groupsteps"}) }, 1, ""},
 		{"sharded", func() (int, error) { return RunParallelTask(ParallelTaskOptions{TaskName: "unit", Shards: 2}) }, 2, "rr unit test_api.py"},
 		{"group", func() (int, error) { return RunParallelTask(ParallelTaskOptions{TaskName: "group"}) }, 1, "rr api test_api.py"},
-		{"repeat", func() (int, error) { return runTaskRepeated("api", nil, 2, "", "", false) }, 2, "rr api test_api.py"},
-		{"repeat ad hoc", func() (int, error) { return runRepeated("./pytest", 2, "", "", false, "") }, 2, ""},
+		{"repeat", func() (int, error) { return runTaskRepeated("api", nil, 2, "", "", nil, false) }, 2, "rr api test_api.py"},
+		{"repeat ad hoc", func() (int, error) { return runRepeated("./pytest", 2, "", "", nil, false, "") }, 2, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var code int

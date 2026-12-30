@@ -334,6 +334,7 @@ tasks:
 | `--dry-run` | Show plan without executing |
 | `--local` | Force local execution. With a `local: true` host, it's the one worker and runs every subtask, including ones pinned to other hosts (`--local` overrides `hosts:`); without one, subtasks run here one after another |
 | `--host` / `--tag` | Restrict the host pool |
+| `--exclude-host` | Leave a host out of this run (can be repeated) |
 
 ### Output Modes
 

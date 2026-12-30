@@ -103,6 +103,7 @@ rr ships default sync excludes (`.git`, `.venv`, `node_modules`, caches, agent d
 
 - `--host <name>` - Target specific host
 - `--tag <tag>` - Select host by tag
+- `--exclude-host <name>` - Leave a host out of this run (can be repeated)
 - `--local` - Run on this machine: through the `local: true` host (its lock, setup and `require`) if there is one, otherwise directly in your terminal
 - `--cwd <dir>` - (`run`/`exec`) Directory to run in, relative to the project root
 - `--tail N` - (`run`/`exec`/single-command tasks) Reprint the last N log lines after the result
@@ -305,7 +306,7 @@ tasks:
 
 Subtask `pull:` runs as soon as that subtask ends, pass or fail, into `<dest>/<subtask>_<index>/`. A failed pull doesn't change the exit code. Subtasks get the same env and setup as single tasks: host `env`, then `defaults.env`, then task `env`; host `setup_commands` and `defaults.setup` run after `cd` into the project dir.
 
-Parallel task flags: `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`, `--local`, `--host`, `--tag`. `--dry-run` shows the flattened subtask list and commands.
+Parallel task flags: `--stream`, `--verbose`, `--quiet`, `--fail-fast`, `--max-parallel N`, `--no-logs`, `--dry-run`, `--local`, `--host`, `--tag`, `--exclude-host`. `--dry-run` shows the flattened subtask list and commands.
 
 Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task, `--from <task>` starts partway through the chain.
 

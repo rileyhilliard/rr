@@ -41,7 +41,7 @@ func TestDryRunPlan_ListsHostsInOrder(t *testing.T) {
 	tasks := []parallel.TaskInfo{{Name: "unit", Command: "make unit"}}
 
 	out := captureStdout(t, func() {
-		renderDryRunPlan("all", []string{"unit"}, []string{"unit"}, tasks, order, hosts, "", nil)
+		renderDryRunPlan("all", []string{"unit"}, []string{"unit"}, tasks, order, hosts, nil, "", nil)
 	})
 
 	assert.Contains(t, out, want)

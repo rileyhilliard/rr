@@ -85,9 +85,9 @@ func TestEstimateDurations_ForwardedArgsUseNoHistory(t *testing.T) {
 func TestRepeatedRuns_KeepNoHistory(t *testing.T) {
 	_, order := orderProject(t, quickAndSlow)
 	runCaptured(t, func() {
-		_, err := runTaskRepeated("quick", nil, 2, "", "", false)
+		_, err := runTaskRepeated("quick", nil, 2, "", "", nil, false)
 		assert.NoError(t, err)
-		_, err = runRepeated("echo quick >> order.log", 2, "", "", false, "")
+		_, err = runRepeated("echo quick >> order.log", 2, "", "", nil, false, "")
 		assert.NoError(t, err)
 	})
 	assert.Len(t, order(), 4)

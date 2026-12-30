@@ -2,6 +2,7 @@ package cli
 
 import (
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 )
 
@@ -75,10 +76,16 @@ func (t execTarget) validationOptions() []config.ValidationOption {
 }
 
 // loadRunConfig loads and validates config for a run and decides its
-// execution target. --local with --tag is rejected before config loads.
-func loadRunConfig(localFlag bool, hostFlag, tagFlag string) (*config.ResolvedConfig, execTarget, error) {
+// execution target. excluded holds the --exclude-host names (see excludeFromRun).
+// --local with --tag or --exclude-host is rejected before config loads.
+func loadRunConfig(localFlag bool, hostFlag, tagFlag string, excluded []string) (*config.ResolvedConfig, execTarget, error) {
 	if err := ValidateLocalAndTag(localFlag, tagFlag); err != nil {
 		return nil, execTarget{}, err
+	}
+	if localFlag && len(excluded) > 0 {
+		return nil, execTarget{}, errors.New(errors.ErrConfig,
+			"--local and --exclude-host cannot be used together",
+			"--local already runs only on this machine. Drop one of them.")
 	}
 	resolved, err := config.LoadResolved(Config())
 	if err != nil {
@@ -86,6 +93,9 @@ func loadRunConfig(localFlag bool, hostFlag, tagFlag string) (*config.ResolvedCo
 	}
 	target := resolveExecTarget(resolved, localFlag, hostFlag, tagFlag)
 	if err := config.ValidateResolved(resolved, target.validationOptions()...); err != nil {
+		return nil, execTarget{}, err
+	}
+	if err := excludeFromRun(resolved, target, hostFlag, tagFlag, excluded); err != nil {
 		return nil, execTarget{}, err
 	}
 	return resolved, target, nil
