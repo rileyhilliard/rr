@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -486,6 +487,38 @@ func TestFind(t *testing.T) {
 					assert.NotEmpty(t, path)
 				}
 			}
+		})
+	}
+}
+
+// Commands start in the project root, and local ones run from the home
+// directory, so a relative --config has to give an absolute root.
+func TestLoadResolved_RelativeExplicitPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	project := t.TempDir()
+	subdir := filepath.Join(project, "sub")
+	require.NoError(t, os.Mkdir(subdir, 0o755))
+	configPath := filepath.Join(project, ConfigFileName)
+	require.NoError(t, os.WriteFile(configPath, []byte("version: 1\n"), 0o644))
+
+	for _, tt := range []struct{ name, cwd, explicit string }{
+		{"in the current directory", project, ConfigFileName},
+		{"with a dot", project, "." + string(filepath.Separator) + ConfigFileName},
+		{"from a subdirectory", subdir, filepath.Join("..", ConfigFileName)},
+		{"absolute", subdir, configPath},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(tt.cwd)
+			resolved, err := LoadResolved(tt.explicit)
+			require.NoError(t, err)
+			require.True(t, filepath.IsAbs(resolved.ProjectRoot), resolved.ProjectRoot)
+
+			// The temp dir can be reached through a symlink, as on macOS.
+			want, err := filepath.EvalSymlinks(project)
+			require.NoError(t, err)
+			got, err := filepath.EvalSymlinks(resolved.ProjectRoot)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
 		})
 	}
 }
@@ -1997,4 +2030,27 @@ tasks:
 `))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tasks.Build.runn"}, warningKeys(cfg.Warnings))
+}
+
+// The OS follows a symlink before it goes up, so link/.. is the parent of the
+// link's target.
+func TestFind_ExplicitPathThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops link/.. without following the link")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	work := filepath.Join(base, "work")
+	project := filepath.Join(base, "project")
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "sub"), 0o755))
+	require.NoError(t, os.Mkdir(work, 0o755))
+	for _, dir := range []string{work, project} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ConfigFileName), []byte("version: 1\n"), 0o644))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(project, "sub"), filepath.Join(work, "link")))
+
+	t.Chdir(work)
+	got, err := Find("link/../" + ConfigFileName)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(project, ConfigFileName), got)
 }

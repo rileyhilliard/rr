@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.32.1] - 2026-12-30
+
+### Fixed
+
+- A relative `--config` path ran tasks on a `local: true` host in the wrong directory: the home directory for `--config .rr.yaml`, the one above it for `--config ../.rr.yaml`. The project root is now the config's directory, as with an absolute path. (#358)
+
 ## [0.32.0] - 2026-12-29
 
 ### Breaking Changes
