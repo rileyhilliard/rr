@@ -299,7 +299,7 @@ func (w *hostWorker) recordLocalJobs(hostLock *lock.Lock) {
 
 // ensureSync syncs the project to the host, once for as long as it stays
 // locked.
-func (w *hostWorker) ensureSync() error {
+func (w *hostWorker) ensureSync(ctx context.Context) error {
 	if w.synced || w.conn.IsLocal {
 		return nil
 	}
@@ -327,7 +327,7 @@ func (w *hostWorker) ensureSync() error {
 	// and prune callbacks, so a parallel sync reports the same notices as a
 	// single run.
 	start := time.Now()
-	err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions())
+	err := rrsync.SyncWithOptions(ctx, w.conn, workDir, syncCfg, nil, w.syncOptions())
 	w.durations.Sync += time.Since(start)
 	if err != nil {
 		return err

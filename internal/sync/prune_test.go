@@ -208,7 +208,7 @@ func TestSync_LostHostWhilePruning(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), listScript}
-	err := SyncWithOptions(f.conn, f.localDir, config.SyncConfig{}, nil, nil)
+	err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, nil)
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 }
 

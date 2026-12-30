@@ -514,7 +514,7 @@ func syncStructured(ctx *WorkflowContext, syncStart time.Time) error {
 
 	syncCfg := resolveSyncConfig(ctx)
 
-	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, nil, structuredSyncOptions("", config.PruneIdleAfter(ctx.Resolved))))
+	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, syncCfg, nil, structuredSyncOptions("", config.PruneIdleAfter(ctx.Resolved))))
 	if err != nil {
 		reporter.PhaseFailed("sync", err)
 		return err
@@ -635,7 +635,7 @@ func syncWithProgress(ctx *WorkflowContext, syncStart time.Time) error {
 	progressWriter := ui.NewProgressWriter(syncProgress, nil)
 	syncProgress.Start()
 
-	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, progressWriter, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved))))
+	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, syncCfg, progressWriter, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved))))
 	if err != nil {
 		syncProgress.Fail()
 		return err
@@ -653,7 +653,7 @@ func syncQuiet(ctx *WorkflowContext, syncStart time.Time) error {
 	syncSpinner := ui.NewSpinner("Syncing files")
 	syncSpinner.Start()
 
-	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Conn, ctx.WorkDir, syncCfg, nil, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved))))
+	err := ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, syncCfg, nil, prettySyncOptions(config.PruneIdleAfter(ctx.Resolved))))
 	if err != nil {
 		syncSpinner.Fail()
 		return err

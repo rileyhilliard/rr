@@ -93,7 +93,7 @@ func TestSourceMarker_RemembersThatADirectoryIsShared(t *testing.T) {
 	syncFrom := func(localDir string) SourceMarker {
 		t.Helper()
 		// rsync stops at once, after the marker is written.
-		require.Error(t, SyncWithOptions(conn, localDir, badRsyncFlagCfg(), nil, nil))
+		require.Error(t, SyncWithOptions(t.Context(), conn, localDir, badRsyncFlagCfg(), nil, nil))
 		return readMarkerFile(t, conn.Host.Dir)
 	}
 
@@ -321,13 +321,13 @@ func TestSync_MarkerIsFreshBeforeRsyncStarts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", old))
 
-	require.Error(t, SyncWithOptions(conn, ".", badRsyncFlagCfg(), nil, &SyncOptions{DryRun: true}))
+	require.Error(t, SyncWithOptions(t.Context(), conn, ".", badRsyncFlagCfg(), nil, &SyncOptions{DryRun: true}))
 	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
 	require.NoError(t, err)
 	assert.Equal(t, old, data, "a dry run isn't a sync")
 
 	// rsync stops at once, so what's there now was written before it.
-	require.Error(t, SyncWithOptions(conn, ".", badRsyncFlagCfg(), nil, nil))
+	require.Error(t, SyncWithOptions(t.Context(), conn, ".", badRsyncFlagCfg(), nil, nil))
 
 	data, err = mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
 	require.NoError(t, err)

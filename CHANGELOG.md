@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Ctrl+C or SIGTERM during a file transfer stops rsync, frees the host and exits 130, for `rr sync`, `rr pull` and every kind of run. A SIGTERM that only rr got used to leave rsync running, and `rr sync` left the host locked. (#373)
+
 ## [0.32.1] - 2026-12-30
 
 ### Fixed

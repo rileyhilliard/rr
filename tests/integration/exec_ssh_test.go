@@ -175,7 +175,7 @@ func TestFullWorkflowSyncLockExec(t *testing.T) {
 
 	// 2. Sync files to remote
 	syncCfg := config.SyncConfig{}
-	err := rsync.Sync(conn, localDir, syncCfg, nil)
+	err := rsync.Sync(t.Context(), conn, localDir, syncCfg, nil)
 	require.NoError(t, err, "Sync should succeed")
 
 	// 3. Acquire lock

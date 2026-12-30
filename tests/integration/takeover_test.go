@@ -52,7 +52,7 @@ func TestTakeover_StopsAndRefusesRsync(t *testing.T) {
 	t.Cleanup(func() { _ = held.Release() })
 
 	localDir := TempSyncDirWithFiles(t, map[string]string{"small.txt": "small"})
-	require.NoError(t, sync.Sync(owner, localDir, config.SyncConfig{}, nil), "with the lock it works as ever")
+	require.NoError(t, sync.Sync(t.Context(), owner, localDir, config.SyncConfig{}, nil), "with the lock it works as ever")
 	require.Equal(t, "small", ReadRemoteFile(t, owner, owner.Host.Dir+"/small.txt"))
 	pull := sync.PullOptions{Patterns: []config.PullItem{{Src: "small.txt"}}, DefaultDest: t.TempDir()}
 	require.NoError(t, sync.Pull(t.Context(), owner, pull, nil))
@@ -62,7 +62,7 @@ func TestTakeover_StopsAndRefusesRsync(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(localDir, "big.bin"), make([]byte, 20<<20), 0o644))
 	slow := make(chan error, 1)
 	go func() {
-		slow <- sync.Sync(owner, localDir, config.SyncConfig{Flags: []string{"--bwlimit=200", "--no-compress"}}, nil)
+		slow <- sync.Sync(t.Context(), owner, localDir, config.SyncConfig{Flags: []string{"--bwlimit=200", "--no-compress"}}, nil)
 	}()
 	require.Eventually(t, func() bool { return remoteRsyncs(t, other, owner.Host.Dir) != "" }, 15*time.Second, 50*time.Millisecond)
 	takeOver(t, other, cfg)
@@ -76,7 +76,7 @@ func TestTakeover_StopsAndRefusesRsync(t *testing.T) {
 	}
 
 	require.NoError(t, os.WriteFile(filepath.Join(localDir, "late.txt"), []byte("late"), 0o644))
-	err = sync.Sync(owner, localDir, config.SyncConfig{Exclude: []string{"big.bin"}}, nil)
+	err = sync.Sync(t.Context(), owner, localDir, config.SyncConfig{Exclude: []string{"big.bin"}}, nil)
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 	assert.False(t, RemoteFileExists(t, other, owner.Host.Dir+"/late.txt"))
 	pull.DefaultDest = t.TempDir()
@@ -103,7 +103,7 @@ func TestTakeover_RefusedSyncChangesNothing(t *testing.T) {
 		Preserve:      []string{"node_modules/"},
 		Invalidations: []config.LockfileInvalidation{{Lockfile: "bun.lock", Dirs: []string{"node_modules/"}}},
 	}
-	require.NoError(t, sync.Sync(owner, localDir, syncCfg, nil))
+	require.NoError(t, sync.Sync(t.Context(), owner, localDir, syncCfg, nil))
 	installed := owner.Host.Dir + "/node_modules/installed"
 	CreateRemoteFile(t, owner, installed, "yes")
 	later := time.Now().Add(time.Hour)
@@ -113,10 +113,10 @@ func TestTakeover_RefusedSyncChangesNothing(t *testing.T) {
 	require.NotEmpty(t, marker)
 
 	takeOver(t, other, cfg)
-	err = sync.Sync(owner, localDir, syncCfg, nil)
+	err = sync.Sync(t.Context(), owner, localDir, syncCfg, nil)
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 	assert.True(t, RemoteFileExists(t, other, installed))
-	err = sync.Sync(owner, localDir, config.SyncConfig{Preserve: syncCfg.Preserve}, nil)
+	err = sync.Sync(t.Context(), owner, localDir, config.SyncConfig{Preserve: syncCfg.Preserve}, nil)
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 	after, err := sync.MarkerStamp(owner)
 	require.NoError(t, err)
@@ -139,13 +139,13 @@ func TestTakeover_CustomRsyncPath(t *testing.T) {
 	used := owner.Host.Dir + "-used"
 	defer CleanupRemoteDir(t, owner, used)
 	flags := []string{fmt.Sprintf(`--rsync-path=cd /tmp && echo "it's $PWD" >> %s && rsync`, used)}
-	require.NoError(t, sync.Sync(owner, localDir, config.SyncConfig{Flags: flags}, nil))
+	require.NoError(t, sync.Sync(t.Context(), owner, localDir, config.SyncConfig{Flags: flags}, nil))
 	assert.Equal(t, "small", ReadRemoteFile(t, owner, owner.Host.Dir+"/it's here.txt"))
 	assert.Equal(t, "it's /tmp", strings.TrimSpace(ReadRemoteFile(t, owner, used)))
 
 	takeOver(t, other, cfg)
 	require.NoError(t, os.WriteFile(filepath.Join(localDir, "late.txt"), []byte("late"), 0o644))
-	err = sync.Sync(owner, localDir, config.SyncConfig{Flags: flags}, nil)
+	err = sync.Sync(t.Context(), owner, localDir, config.SyncConfig{Flags: flags}, nil)
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 	assert.False(t, RemoteFileExists(t, other, owner.Host.Dir+"/late.txt"))
 }

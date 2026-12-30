@@ -198,7 +198,7 @@ func TestSyncSSH_PrunesAfterwards(t *testing.T) {
 
 	syncWith := func(prune bool) (pruned []sync.PrunedDir, warnings []sync.SyncWarning) {
 		t.Helper()
-		err := sync.SyncWithOptions(h.conn, localDir, config.SyncConfig{PruneWorktrees: &prune}, nil, &sync.SyncOptions{
+		err := sync.SyncWithOptions(t.Context(), h.conn, localDir, config.SyncConfig{PruneWorktrees: &prune}, nil, &sync.SyncOptions{
 			PruneIdleAfter: idleLimit,
 			Pruned:         func(p sync.PrunedDir) { pruned = append(pruned, p) },
 			Warn:           func(w sync.SyncWarning) { warnings = append(warnings, w) },

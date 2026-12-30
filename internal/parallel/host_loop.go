@@ -218,7 +218,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	}
 
 	w.orchestrator.outputMgr.TaskSyncing(task.Name, task.Index, w.hostName)
-	if err := w.ensureSync(); err != nil {
+	if err := w.ensureSync(ctx); err != nil {
 		err = w.hostLock.OrLost(err)
 		w.leaveWithTask(ctx, task, orLockLost(SyncFailed, err), err)
 		return false

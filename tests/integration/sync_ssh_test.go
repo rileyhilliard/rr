@@ -31,7 +31,7 @@ func TestSyncBasicTransfer(t *testing.T) {
 	// Run sync
 	cfg := config.SyncConfig{}
 	var progress bytes.Buffer
-	err := sync.Sync(conn, localDir, cfg, &progress)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, &progress)
 	require.NoError(t, err, "Sync should succeed")
 
 	// Verify files were transferred
@@ -65,7 +65,7 @@ func TestSyncWithExclude(t *testing.T) {
 	cfg := config.SyncConfig{
 		Exclude: []string{"node_modules", ".git", "build"},
 	}
-	err := sync.Sync(conn, localDir, cfg, nil)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Verify included files are present
@@ -92,7 +92,7 @@ func TestSyncDeletesRemovedFiles(t *testing.T) {
 
 	// First sync
 	cfg := config.SyncConfig{}
-	err := sync.Sync(conn, localDir, cfg, nil)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Verify both files exist
@@ -104,7 +104,7 @@ func TestSyncDeletesRemovedFiles(t *testing.T) {
 	require.NoError(t, err)
 
 	// Second sync
-	err = sync.Sync(conn, localDir, cfg, nil)
+	err = sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Verify keep.txt still exists but delete.txt is gone
@@ -131,7 +131,7 @@ func TestSyncWithPreserve(t *testing.T) {
 	cfg := config.SyncConfig{
 		Preserve: []string{"logs", ".env"},
 	}
-	err := sync.Sync(conn, localDir, cfg, nil)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Verify main.go was synced
@@ -156,7 +156,7 @@ func TestSyncProgressOutput(t *testing.T) {
 	// Sync with progress capture
 	var progress bytes.Buffer
 	cfg := config.SyncConfig{}
-	err := sync.Sync(conn, localDir, cfg, &progress)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, &progress)
 	require.NoError(t, err)
 
 	// Progress output should contain something (rsync output format varies)
@@ -175,7 +175,7 @@ func TestSyncEmptyDirectory(t *testing.T) {
 
 	// Sync should succeed even with no files
 	cfg := config.SyncConfig{}
-	err := sync.Sync(conn, localDir, cfg, nil)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Remote directory should exist and be empty
@@ -221,7 +221,7 @@ func TestSyncCreatesRemoteDir(t *testing.T) {
 
 	// Sync should create the nested directory structure
 	cfg := config.SyncConfig{}
-	err := sync.Sync(conn, localDir, cfg, nil)
+	err := sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Verify file was synced to the nested path
@@ -246,7 +246,7 @@ func TestSyncLargeFile(t *testing.T) {
 	// Sync
 	var progress bytes.Buffer
 	cfg := config.SyncConfig{}
-	err = sync.Sync(conn, localDir, cfg, &progress)
+	err = sync.Sync(t.Context(), conn, localDir, cfg, &progress)
 	require.NoError(t, err)
 
 	// Verify file exists
@@ -265,7 +265,7 @@ func TestSyncMultipleTimes(t *testing.T) {
 	// First sync with one file
 	err := os.WriteFile(filepath.Join(localDir, "file1.txt"), []byte("v1"), 0644)
 	require.NoError(t, err)
-	err = sync.Sync(conn, localDir, cfg, nil)
+	err = sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Second sync with modified file and new file
@@ -273,7 +273,7 @@ func TestSyncMultipleTimes(t *testing.T) {
 	require.NoError(t, err)
 	err = os.WriteFile(filepath.Join(localDir, "file2.txt"), []byte("new file"), 0644)
 	require.NoError(t, err)
-	err = sync.Sync(conn, localDir, cfg, nil)
+	err = sync.Sync(t.Context(), conn, localDir, cfg, nil)
 	require.NoError(t, err)
 
 	// Verify updated content
@@ -312,7 +312,7 @@ func TestSyncDryRunChangesNothing(t *testing.T) {
 	}
 
 	var invalidated []string
-	err = sync.SyncWithOptions(conn, localDir, cfg, nil, &sync.SyncOptions{
+	err = sync.SyncWithOptions(t.Context(), conn, localDir, cfg, nil, &sync.SyncOptions{
 		DryRun: true,
 		Invalidated: func(dir, lockfile string) {
 			invalidated = append(invalidated, dir+":"+lockfile)
