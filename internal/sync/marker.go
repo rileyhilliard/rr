@@ -85,6 +85,10 @@ type SyncOptions struct {
 	// Pruned receives each remote directory removed after a sync because
 	// nothing needs it any more (nil to ignore).
 	Pruned func(PrunedDir)
+	// HoldsLock says this run has the host's lock. Without it there's no prune
+	// after the sync, because another run may be using a directory that looks
+	// unneeded (see Prune).
+	HoldsLock bool
 	// PruneIdleAfter is PruneOptions.IdleAfter for the prune after the sync.
 	PruneIdleAfter time.Duration
 }

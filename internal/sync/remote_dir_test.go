@@ -368,7 +368,7 @@ func TestSyncWithOptions_RefusesHomeBeforeDeletingAnything(t *testing.T) {
 
 			var invalidated []string
 			client := &shellClient{shell: "/bin/sh", binDir: "/bin", home: home, startDir: home}
-			err := SyncWithOptions(shellConn(client, "~"), localDir, badRsyncFlagCfg(), nil, &SyncOptions{
+			err := SyncWithOptions(t.Context(), shellConn(client, "~"), localDir, badRsyncFlagCfg(), nil, &SyncOptions{
 				DryRun:      dryRun,
 				Invalidated: func(dir, _ string) { invalidated = append(invalidated, dir) },
 			})

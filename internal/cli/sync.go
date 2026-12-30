@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	gosync "sync"
-	"syscall"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -76,6 +74,10 @@ func Sync(opts SyncOptions) error {
 		selector.SetTimeout(probeTimeout)
 	}
 
+	ctx, releaseSignals := stopContext()
+	defer releaseSignals()
+	selector.SetContext(ctx)
+
 	// Phase 1: Connect
 	connect := startSyncCmdPhase(phaseDisplay, "connect", "Connecting")
 
@@ -105,7 +107,7 @@ func Sync(opts SyncOptions) error {
 	if lockCfg.Enabled && !opts.DryRun && !opts.SkipLock && !conn.InPlace() {
 		locking := startSyncCmdPhase(phaseDisplay, "lock", "Acquiring lock")
 
-		lck, err = acquireSyncLock(conn, lockCfg, locking.spinner)
+		lck, err = acquireSyncLock(ctx, conn, lockCfg, locking.spinner)
 		if err != nil {
 			locking.fail(err)
 			return err
@@ -134,7 +136,9 @@ func Sync(opts SyncOptions) error {
 		progress = itemized
 	}
 
-	err = lck.OrLost(rrsync.SyncWithOptions(conn, workDir, syncCfg, progress, syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))))
+	syncOpts := syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))
+	syncOpts.HoldsLock = lck != nil
+	err = lck.OrLost(rrsync.SyncWithOptions(ctx, conn, workDir, syncCfg, progress, syncOpts))
 	if err != nil {
 		syncing.fail(err)
 		return err
@@ -357,28 +361,17 @@ func syncCommand(hostFlag, tagFlag, probeTimeoutFlag string, dryRun bool) error 
 	})
 }
 
-// acquireSyncLock takes the host's lock. Ctrl+C or SIGTERM meanwhile gives up
+// acquireSyncLock takes the host's lock. When ctx ends meanwhile, it gives up
 // this run's place in the queue, or the lock if it was just taken, and returns
-// lock.InterruptedError. A second one, later than stopRepeat, ends the process,
-// for a host that hangs.
-// Once this returns, signals stop the sync as usual.
-func acquireSyncLock(conn *host.Connection, cfg config.LockConfig, spinner *ui.Spinner) (*lock.Lock, error) {
-	ctx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, func() {
-		time.Sleep(stopRepeat)
-		stopNotify()
-	})
+// lock.InterruptedError.
+func acquireSyncLock(ctx context.Context, conn *host.Connection, cfg config.LockConfig, spinner *ui.Spinner) (*lock.Lock, error) {
 	lck, err := lock.Acquire(conn, cfg, "sync", slowHostNotice("lock", conn.Name, spinner),
 		lock.WithWarnFunc(lockWarn(conn.Name)), lock.WithContext(ctx))
-	interrupted := ctx.Err() // read first, because stopNotify also ends ctx
-	if interrupted == nil {
-		stopNotify()
-	}
-	if err == nil && interrupted != nil {
+	if err == nil && ctx.Err() != nil {
 		if err := lck.Release(); err != nil {
 			lockWarn(conn.Name)(fmt.Sprintf("Couldn't release the lock on %s: %v", conn.Name, err))
 		}
-		return nil, lock.InterruptedError(conn.Name, interrupted)
+		return nil, lock.InterruptedError(conn.Name, ctx.Err())
 	}
 	lck.StartHeartbeat() // a sync can take longer than lock.stale
 	return lck, err

@@ -13,6 +13,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -423,43 +424,44 @@ func TestLocalWorker_SetupStepSeesDefaults(t *testing.T) {
 
 // TestHostWorker_SyncOptions checks the worker asks the caller for sync
 // options for its own host, so parallel syncs get the same invalidation,
-// provenance and prune callbacks as single runs.
+// provenance and prune callbacks as single runs, and says whether the host is
+// locked, which decides if the sync may prune.
 func TestHostWorker_SyncOptions(t *testing.T) {
-	want := &rrsync.SyncOptions{}
 	var gotHost string
 
 	tests := []struct {
 		name     string
 		cfg      Config
-		wantOpts *rrsync.SyncOptions
+		hostLock *lock.Lock
+		wantOpts rrsync.SyncOptions
 		wantHost string
 	}{
 		{
 			name: "callback set",
 			cfg: Config{SyncOptions: func(hostName string) *rrsync.SyncOptions {
 				gotHost = hostName
-				return want
+				return &rrsync.SyncOptions{PruneIdleAfter: time.Hour}
 			}},
-			wantOpts: want,
+			hostLock: &lock.Lock{},
+			wantOpts: rrsync.SyncOptions{PruneIdleAfter: time.Hour, HoldsLock: true},
 			wantHost: "gpu-box",
 		},
 		{
-			name:     "no callback",
-			cfg:      Config{},
-			wantOpts: nil,
+			name: "no callback and no lock",
+		},
+		{
+			name:     "no options from the callback",
+			cfg:      Config{SyncOptions: func(string) *rrsync.SyncOptions { return nil }},
+			hostLock: &lock.Lock{},
+			wantOpts: rrsync.SyncOptions{HoldsLock: true},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gotHost = ""
-			w := &hostWorker{orchestrator: &Orchestrator{config: tt.cfg}, hostName: "gpu-box"}
-			got := w.syncOptions()
-			if tt.wantOpts == nil {
-				assert.Nil(t, got)
-			} else {
-				assert.Same(t, tt.wantOpts, got)
-			}
+			w := &hostWorker{orchestrator: &Orchestrator{config: tt.cfg}, hostName: "gpu-box", hostLock: tt.hostLock}
+			assert.Equal(t, &tt.wantOpts, w.syncOptions())
 			assert.Equal(t, tt.wantHost, gotHost)
 		})
 	}

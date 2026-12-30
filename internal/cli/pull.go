@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"time"
@@ -61,6 +60,10 @@ func Pull(opts PullOptions) error {
 		selector.SetTimeout(probeTimeout)
 	}
 
+	ctx, releaseSignals := stopContext()
+	defer releaseSignals()
+	selector.SetContext(ctx)
+
 	// Phase 1: Connect
 	connectStart := time.Now()
 	spinner := ui.NewSpinner("Connecting")
@@ -82,7 +85,7 @@ func Pull(opts PullOptions) error {
 	}
 	// rsync logs in by itself and can wait on a hung host for good. Ask first,
 	// which also tells later commands that this host answers.
-	if _, err := conn.Ask(context.Background(), answerLimit, "true"); err != nil {
+	if _, err := conn.Ask(ctx, answerLimit, "true"); err != nil {
 		spinner.Fail()
 		return err
 	}
@@ -111,7 +114,7 @@ func Pull(opts PullOptions) error {
 		pullOpts.Flags = append(pullOpts.Flags, "--dry-run", "-v")
 	}
 
-	err = sync.Pull(context.Background(), conn, pullOpts, nil)
+	err = sync.Pull(ctx, conn, pullOpts, nil)
 	if err != nil {
 		spinner.Fail()
 		return err

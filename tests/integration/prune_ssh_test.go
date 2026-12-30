@@ -198,7 +198,8 @@ func TestSyncSSH_PrunesAfterwards(t *testing.T) {
 
 	syncWith := func(prune bool) (pruned []sync.PrunedDir, warnings []sync.SyncWarning) {
 		t.Helper()
-		err := sync.SyncWithOptions(h.conn, localDir, config.SyncConfig{PruneWorktrees: &prune}, nil, &sync.SyncOptions{
+		err := sync.SyncWithOptions(t.Context(), h.conn, localDir, config.SyncConfig{PruneWorktrees: &prune}, nil, &sync.SyncOptions{
+			HoldsLock:      true,
 			PruneIdleAfter: idleLimit,
 			Pruned:         func(p sync.PrunedDir) { pruned = append(pruned, p) },
 			Warn:           func(w sync.SyncWarning) { warnings = append(warnings, w) },
@@ -266,13 +267,19 @@ func newPruneCommand(t *testing.T, hosts string) *pruneCommand {
 	return &pruneCommand{pruneHost: h, bin: bin, home: home, projectDir: projectDir, lockDir: lockDir}
 }
 
-func (c *pruneCommand) run(idleDays int, args ...string) (hosts []prunedHost, stderr string, exitCode int) {
+// writeGlobalConfig sets the hosts and the idle limit.
+func (c *pruneCommand) writeGlobalConfig(idleDays int) {
 	c.Helper()
 	globalCfg := fmt.Sprintf("version: 1\ndefaults:\n  prune_idle_days: %d\nhosts:\n"+
 		"  h:\n    ssh: [%s]\n    dir: %q\n  down:\n    ssh: [rr-test-unreachable.invalid]\n    dir: ~/rr/${PROJECT}\n",
 		idleDays, parallelTestAlias, c.parent+"/${PROJECT}")
 	require.NoError(c, os.MkdirAll(filepath.Join(c.home, ".rr"), 0o755))
 	require.NoError(c, os.WriteFile(filepath.Join(c.home, ".rr", "config.yaml"), []byte(globalCfg), 0o644))
+}
+
+func (c *pruneCommand) run(idleDays int, args ...string) (hosts []prunedHost, stderr string, exitCode int) {
+	c.Helper()
+	c.writeGlobalConfig(idleDays)
 	// Reading the server's host key first would take a connection that never
 	// logs in, and sshd shuts out an address that makes a few of those.
 	args = append([]string{"prune", "--no-strict-host-key-checking"}, args...)
@@ -284,6 +291,35 @@ func (c *pruneCommand) run(idleDays int, args ...string) (hosts []prunedHost, st
 	}
 	require.NoError(c, json.Unmarshal([]byte(stdout), &envelope), stdout+stderr)
 	return envelope.Data.Hosts, stderr, exitCode
+}
+
+// A sync cleans up only while its run holds the host's lock, however it was
+// started (#374).
+func TestSyncCommandsSSH_PruneOnlyWithTheLock(t *testing.T) {
+	for _, locking := range []bool{false, true} {
+		for _, args := range [][]string{{"sync"}, {"run", "true"}, {"both"}} {
+			t.Run(fmt.Sprintf("%s/locking=%t", args[0], locking), func(t *testing.T) {
+				c := newPruneCommand(t, "[h]")
+				RequireRemoteRsync(t, c.conn)
+				c.writeGlobalConfig(14)
+				require.NoError(t, os.WriteFile(filepath.Join(c.projectDir, ".rr.yaml"), []byte(fmt.Sprintf(
+					"version: 1\nhosts: [h]\nlock:\n  enabled: %t\n  dir: %q\ntasks:\n  both:\n    parallel: [one]\n  one:\n    run: 'true'\n",
+					locking, c.lockDir)), 0o644))
+				c.addDir("orphan", deletedProject(t), 2*time.Hour, allowPrune)
+
+				_, stderr, exitCode := runRRBinary(t, c.bin, c.projectDir, c.home,
+					append([]string{"--no-strict-host-key-checking"}, args...)...)
+
+				require.Zero(t, exitCode, stderr)
+				if locking {
+					assert.NotContains(t, c.names(), "orphan")
+					c.waitForEmptyTrash()
+				} else {
+					assert.Contains(t, c.names(), "orphan")
+				}
+			})
+		}
+	}
 }
 
 // The whole command: hosts and the idle limit from the config, JSON out.

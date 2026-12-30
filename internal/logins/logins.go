@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/filelock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -197,7 +198,7 @@ func (l *Limiter) reserve(s store, alias string, now time.Time, probe bool) (*Tu
 	if err != nil {
 		return nil, err
 	}
-	ok, err := tryLock(f)
+	ok, err := filelock.TryLock(f)
 	if !ok {
 		_ = f.Close() // the next transaction discards the unlocked reservation
 		if err == nil {

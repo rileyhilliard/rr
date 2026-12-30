@@ -299,7 +299,7 @@ func (w *hostWorker) recordLocalJobs(hostLock *lock.Lock) {
 
 // ensureSync syncs the project to the host, once for as long as it stays
 // locked.
-func (w *hostWorker) ensureSync() error {
+func (w *hostWorker) ensureSync(ctx context.Context) error {
 	if w.synced || w.conn.IsLocal {
 		return nil
 	}
@@ -327,7 +327,7 @@ func (w *hostWorker) ensureSync() error {
 	// and prune callbacks, so a parallel sync reports the same notices as a
 	// single run.
 	start := time.Now()
-	err := rrsync.SyncWithOptions(w.conn, workDir, syncCfg, nil, w.syncOptions())
+	err := rrsync.SyncWithOptions(ctx, w.conn, workDir, syncCfg, nil, w.syncOptions())
 	w.durations.Sync += time.Since(start)
 	if err != nil {
 		return err
@@ -342,13 +342,18 @@ func (w *hostWorker) ensureSync() error {
 	return nil
 }
 
-// syncOptions returns the caller-supplied sync options for this host, or nil
-// when the caller didn't set Config.SyncOptions.
+// syncOptions returns the caller's sync options for this host, with what the
+// worker knows about its lock.
 func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
-	if w.orchestrator.config.SyncOptions == nil {
-		return nil
+	var opts *rrsync.SyncOptions
+	if w.orchestrator.config.SyncOptions != nil {
+		opts = w.orchestrator.config.SyncOptions(w.hostName)
 	}
-	return w.orchestrator.config.SyncOptions(w.hostName)
+	if opts == nil {
+		opts = &rrsync.SyncOptions{}
+	}
+	opts.HoldsLock = w.hostLock != nil
+	return opts
 }
 
 // ensureSetup runs the setup commands task needs, each once for as long as the

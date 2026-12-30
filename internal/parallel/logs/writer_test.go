@@ -2,6 +2,7 @@ package logs
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,7 +223,7 @@ func TestOpenRunLog(t *testing.T) {
 	require.NoError(t, err)
 	defer f.Close()
 
-	_, err = f.WriteString("hello\n")
+	_, err = io.WriteString(f, "hello\n")
 	require.NoError(t, err)
 
 	data, err := os.ReadFile(path)

@@ -201,15 +201,48 @@ func TestPrune_LostHostIsALockError(t *testing.T) {
 	}
 }
 
-// The prune after a sync only warns when it fails, but not about a lost host.
-func TestSync_LostHostWhilePruning(t *testing.T) {
-	f := newPruneHost(t)
+// putRsyncOnPath puts an rsync first on PATH that succeeds and copies nothing.
+func putRsyncOnPath(t *testing.T) {
+	t.Helper()
 	bin := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// The prune after a sync only warns when it fails, but not about a lost host.
+func TestSync_LostHostWhilePruning(t *testing.T) {
+	f := newPruneHost(t)
+	putRsyncOnPath(t)
 	f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), listScript}
-	err := SyncWithOptions(f.conn, f.localDir, config.SyncConfig{}, nil, nil)
+	err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{HoldsLock: true})
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
+}
+
+// Without the host's lock, another run may be using a directory that looks
+// unneeded, so the sync leaves it (#374).
+func TestSync_PrunesOnlyWithTheLock(t *testing.T) {
+	for _, holdsLock := range []bool{false, true} {
+		t.Run(fmt.Sprintf("holds lock: %t", holdsLock), func(t *testing.T) {
+			f := newPruneHost(t)
+			gone := f.goneWorktree(t, "gone")
+			putRsyncOnPath(t)
+			var pruned []PrunedDir
+
+			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{
+				HoldsLock: holdsLock,
+				Pruned:    func(p PrunedDir) { pruned = append(pruned, p) },
+			})
+
+			require.NoError(t, err)
+			if !holdsLock {
+				assert.Empty(t, pruned)
+				assert.DirExists(t, filepath.Join(f.parent, gone))
+				return
+			}
+			assert.Equal(t, []PrunedDir{{Dir: f.parent + "/" + gone, Reason: PruneWorktreeGone}}, pruned)
+			waitForEmptyTrash(t, f.parent)
+		})
+	}
 }
 
 func TestSplitRemoteDir(t *testing.T) {

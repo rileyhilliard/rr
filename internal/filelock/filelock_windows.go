@@ -1,4 +1,4 @@
-package logins
+package filelock
 
 import (
 	"errors"
@@ -15,6 +15,3 @@ func tryLock(f *os.File) (bool, error) {
 	}
 	return err == nil, err
 }
-
-// Windows inherits access from the user's profile and temp directory.
-func privateDir(os.FileInfo) bool { return true }

@@ -43,7 +43,9 @@ Without flags, uses retention settings from ~/.rr/config.yaml:
 
 With flags:
   --all         Delete all log directories
-  --older 7d    Delete logs older than specified duration`,
+  --older 7d    Delete logs older than specified duration
+
+The log of a run that's still going is never deleted.`,
 	RunE: runLogsClean,
 }
 
@@ -150,6 +152,13 @@ func runLogsClean(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Deleting all logs in %s...\n", expandedDir)
 		if err := logs.CleanAll(baseDir); err != nil {
 			return err
+		}
+		kept, err := logs.ListLogDirs(baseDir)
+		if err != nil {
+			return err
+		}
+		if len(kept) > 0 {
+			fmt.Printf("Kept %d (still running or just started).\n", len(kept))
 		}
 		fmt.Println("Done.")
 		return nil

@@ -90,9 +90,9 @@ logs:
 | `logs.dir` | string | `~/.rr/logs` | Where run logs are written (single runs and parallel tasks). |
 | `logs.keep_runs` | int | `10` | Keep this many recent runs per task. `0` disables count-based cleanup. |
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
-| `logs.max_size_mb` | int | `0` | Delete the oldest logs to stay under this total size. `0` disables it. |
+| `logs.max_size_mb` | int | `0` | Delete the oldest logs to keep the finished ones under this total size. `0` disables it. |
 
-Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`. Cleanup leaves other folders and symlinks alone, so don't keep folders with names like that in `logs.dir`.
+Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`. The log of a run that's still going is never deleted. Cleanup leaves other folders and symlinks alone, so don't keep folders with names like that in `logs.dir`.
 
 ### Host fields
 
@@ -581,6 +581,8 @@ defaults:
   prune_idle_days: 30
 ```
 
+A sync cleans up only while it holds the host's lock, so not with `lock.enabled: false`.
+
 `prune_worktrees: false` in `.rr.yaml` turns cleanup off after this project's syncs and keeps other projects' syncs away from its directories.
 
 Files that exist only in a removed directory are lost, including `preserve`d ones.
@@ -686,6 +688,8 @@ Disable locking if you're the only user of a remote host:
 lock:
   enabled: false
 ```
+
+Syncs don't [clean up the host](#remote-cleanup) then, because rr can't tell whether another run is using a directory. Run `rr prune` when nothing else uses the host.
 
 ## Tasks
 

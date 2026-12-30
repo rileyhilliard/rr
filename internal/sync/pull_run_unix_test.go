@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -98,49 +99,109 @@ exec sh -c "$*"`)
 	}
 }
 
-// Cancelling a pull stops an rsync that hangs, including one that ignores the
-// interrupt, and says the pull was interrupted. The scripts give up on their
-// own after about 30 seconds.
-func TestPull_CancelStopsRsync(t *testing.T) {
+// Cancelling a sync or a pull stops an rsync that hangs, including one that
+// ignores the interrupt or leaves its ssh behind with its output open, and says
+// it was interrupted. The scripts give up on their own after about 30 seconds.
+func TestCancelStopsRsync(t *testing.T) {
 	const hang = `echo $$ > "$PID_FILE"; i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`
+	const leaveChild = `sleep 30 & echo $! > "$PID_FILE.child"; ` + hang
+	f := newPruneHost(t)
+	operations := map[string]func(ctx context.Context, progress io.Writer) error{
+		"pull": func(ctx context.Context, progress io.Writer) error {
+			return Pull(ctx, pullConn("/srv/app"), PullOptions{Patterns: []config.PullItem{{Src: "a"}}}, progress)
+		},
+		"sync": func(ctx context.Context, progress io.Writer) error {
+			return SyncWithOptions(ctx, f.conn, f.localDir, config.SyncConfig{}, progress, nil)
+		},
+	}
 	tests := []struct {
 		name     string
 		onInt    string
+		script   string
 		progress io.Writer
 	}{
-		{name: "stops when interrupted", onInt: "exit 20"},
-		{name: "stops when interrupted, with progress", onInt: "exit 20", progress: &bytes.Buffer{}},
-		{name: "ignores the interrupt", onInt: ""},
-		{name: "ignores the interrupt, with progress", onInt: "", progress: &bytes.Buffer{}},
+		{name: "stops when interrupted", onInt: "exit 20", script: hang},
+		{name: "ignores the interrupt, with progress", script: hang, progress: io.Discard},
+		{name: "leaves its output open, with progress", onInt: "exit 20", script: leaveChild, progress: io.Discard},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pidFile := filepath.Join(t.TempDir(), "pid")
-			killAtEnd(t, pidFile)
-			putOnPath(t, "rsync", fmt.Sprintf("PID_FILE='%s'\ntrap '%s' INT\n%s", pidFile, tt.onInt, hang))
-			t.Chdir(t.TempDir())
+	for operation, start := range operations {
+		for _, tt := range tests {
+			t.Run(operation+"/"+tt.name, func(t *testing.T) {
+				pidFile := filepath.Join(t.TempDir(), "pid")
+				killAtEnd(t, pidFile)
+				killAtEnd(t, pidFile+".child")
+				putOnPath(t, "rsync", fmt.Sprintf("PID_FILE='%s'\ntrap '%s' INT\n%s", pidFile, tt.onInt, tt.script))
+				t.Chdir(t.TempDir())
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			pulled := make(chan error, 1)
-			go func() {
-				pulled <- Pull(ctx, pullConn("/srv/app"), PullOptions{Patterns: []config.PullItem{{Src: "a"}}}, tt.progress)
-			}()
-			require.Eventually(t, func() bool { return pidIn(pidFile) > 0 },
-				10*time.Second, 10*time.Millisecond, "rsync never started")
-			cancel()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ended := make(chan error, 1)
+				go func() { ended <- start(ctx, tt.progress) }()
+				require.Eventually(t, func() bool { return pidIn(pidFile) > 0 },
+					10*time.Second, 10*time.Millisecond, "rsync never started")
+				cancel()
 
-			select {
-			case err := <-pulled:
-				require.Error(t, err)
-				assert.True(t, errors.IsCode(err, errors.ErrInterrupted), "got %v", err)
-				assert.ErrorIs(t, err, context.Canceled)
-			case <-time.After(15 * time.Second):
-				t.Fatal("the pull didn't stop")
-			}
-			assert.Error(t, syscall.Kill(pidIn(pidFile), 0), "rsync is gone")
-		})
+				select {
+				case err := <-ended:
+					require.Error(t, err)
+					assert.True(t, errors.IsCode(err, errors.ErrInterrupted), "got %v", err)
+					assert.ErrorIs(t, err, context.Canceled)
+				case <-time.After(15 * time.Second):
+					t.Fatal("it didn't stop")
+				}
+				assert.Error(t, syscall.Kill(pidIn(pidFile), 0), "rsync is gone")
+			})
+		}
 	}
+}
+
+// Both outputs arrive complete, whole lines at a time, and stderr is returned
+// too, for the error message.
+func TestRunRsync_StreamsBothOutputs(t *testing.T) {
+	putOnPath(t, "rsync", `i=0; while [ $i -lt 2000 ]; do echo "out $i"; printf 'err %d\r' $i >&2; i=$((i+1)); done; exit 23`)
+	rsyncPath, err := FindRsync()
+	require.NoError(t, err)
+	var out, errOut []string
+	progress := &lockedLines{}
+
+	stderr, err := runRsync(t.Context(), rsyncPath, nil, progress)
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	assert.Equal(t, 23, exitErr.ExitCode())
+	var wantOut, wantErr []string
+	for i := range 2000 {
+		wantOut = append(wantOut, fmt.Sprintf("out %d", i))
+		wantErr = append(wantErr, fmt.Sprintf("err %d", i))
+	}
+	for _, line := range progress.lines() {
+		if strings.HasPrefix(line, "out") {
+			out = append(out, line)
+		} else {
+			errOut = append(errOut, line)
+		}
+	}
+	assert.Equal(t, wantOut, out)
+	assert.Equal(t, wantErr, errOut)
+	assert.Equal(t, strings.Join(wantErr, "\n")+"\n", stderr)
+}
+
+// lockedLines collects what two goroutines write.
+type lockedLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLines) lines() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Split(strings.TrimSuffix(l.buf.String(), "\n"), "\n")
 }
 
 // A process rsync leaves behind holding its output open (ssh's connection

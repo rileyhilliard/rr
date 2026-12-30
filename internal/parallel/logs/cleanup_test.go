@@ -271,6 +271,7 @@ func TestCleanAll(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		dir := filepath.Join(baseDir, "task-"+time.Now().Add(time.Duration(-i)*time.Hour).Format("20060102-150405"))
 		require.NoError(t, os.MkdirAll(dir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), nil, 0o600))
 	}
 
 	err := CleanAll(baseDir)
@@ -512,6 +513,7 @@ func TestCleanAll_FindsDirsNewLogWriterCreates(t *testing.T) {
 		require.Less(t, len(created), maxRuns, "no run got a same-second suffix")
 		w, err := NewLogWriter(baseDir, "test-all")
 		require.NoError(t, err)
+		require.NoError(t, w.WriteTask("a", 0, nil))
 		require.NoError(t, w.Close())
 		name := filepath.Base(w.Dir())
 		created[name] = "test-all"

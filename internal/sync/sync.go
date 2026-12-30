@@ -2,7 +2,6 @@ package sync
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	stderrors "errors"
@@ -127,8 +126,8 @@ func rsyncRemote(entry, path string) string {
 // - Preserve patterns prevent deletion of specified paths on remote
 // - Exclude patterns prevent files from being synced
 // - Custom flags from config are appended
-func Sync(conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer) error {
-	return SyncWithOptions(conn, localDir, cfg, progress, nil)
+func Sync(ctx context.Context, conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer) error {
+	return SyncWithOptions(ctx, conn, localDir, cfg, progress, nil)
 }
 
 // SyncWithOptions is Sync with optional behavior (e.g. a warning callback
@@ -139,9 +138,13 @@ func Sync(conn *host.Connection, localDir string, cfg config.SyncConfig, progres
 // pass (see Prune). Notices from each step go through the callbacks on opts;
 // see SyncOptions for the nil defaults and for what DryRun skips.
 //
+// When ctx is done, rsync is interrupted, then killed after rsyncStopGrace, and
+// SyncWithOptions returns an ErrInterrupted error. The steps before rsync finish
+// first.
+//
 // It returns an ErrLock error when the run doesn't hold the host's lock any
 // more. Nothing was synced then.
-func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer, opts *SyncOptions) error {
+func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string, cfg config.SyncConfig, progress io.Writer, opts *SyncOptions) error {
 	// Skip sync for connections that run in the local project dir (local
 	// fallback or a local host) - we're already working with local files
 	if conn.InPlace() {
@@ -206,54 +209,15 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 		}
 	}
 
-	cmd := exec.Command(rsyncPath, args...)
-
-	// Set up progress output if provided
-	if progress != nil {
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			return errors.WrapWithCode(err, errors.ErrSync,
-				"Couldn't capture rsync output",
-				"Try running rsync manually to see what's happening.")
+	stderr, err := runRsync(ctx, rsyncPath, args, progress)
+	if refusal := refused(stderr); refusal != nil {
+		return refusal
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return syncInterruptedError(ctx.Err(), conn.Name)
 		}
-
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			return errors.WrapWithCode(err, errors.ErrSync,
-				"Couldn't capture rsync stderr",
-				"Try running rsync manually to see what's happening.")
-		}
-
-		if err := cmd.Start(); err != nil {
-			return errors.WrapWithCode(err, errors.ErrSync,
-				"Couldn't start rsync",
-				"Make sure rsync is installed and the paths are valid.")
-		}
-
-		// Capture stderr for error analysis while also streaming to progress
-		var stderrBuf bytes.Buffer
-		stderrWriter := io.MultiWriter(&stderrBuf, progress)
-
-		// Stream stdout (progress info) to progress, and stderr
-		// (errors/warnings) to both the buffer and progress
-		streamPipes(stdout, stderr, progress, stderrWriter)
-
-		err = cmd.Wait()
-		if refusal := refused(stderrBuf.String()); refusal != nil {
-			return refusal
-		}
-		if err != nil {
-			return handleRsyncError(err, conn.Name, stderrBuf.String())
-		}
-	} else {
-		// No progress output, just run and wait
-		output, err := cmd.CombinedOutput()
-		if refusal := refused(string(output)); refusal != nil {
-			return refusal
-		}
-		if err != nil {
-			return handleRsyncError(err, conn.Name, string(output))
-		}
+		return handleRsyncError(err, conn.Name, stderr)
 	}
 
 	if opts.DryRun {
@@ -265,11 +229,19 @@ func SyncWithOptions(conn *host.Connection, localDir string, cfg config.SyncConf
 		return err
 	}
 
-	if cfg.PruneWorktreesEnabled() {
+	if opts.HoldsLock && ctx.Err() == nil && cfg.PruneWorktreesEnabled() {
 		return pruneAfterSync(conn, localDir, opts)
 	}
 
 	return nil
+}
+
+// syncInterruptedError reports a sync to a host stopped by its context, whose
+// error is cause.
+func syncInterruptedError(cause error, hostName string) error {
+	return errors.WrapWithCode(cause, errors.ErrInterrupted,
+		fmt.Sprintf("The sync to '%s' was interrupted", hostName),
+		"The files there may be a mix of old and new. Run the command again to finish the sync.")
 }
 
 // pruneAfterSync removes the directories on the host that nothing needs any
@@ -685,19 +657,6 @@ func ancestorDirs(pattern string) []string {
 		}
 	}
 	return parents
-}
-
-// streamPipes streams stdout to out and stderr to errOut, and returns once
-// both pipes reach EOF. Callers must not call cmd.Wait before then: Wait
-// closes the pipes, dropping output that hasn't been read yet.
-func streamPipes(stdout, stderr io.Reader, out, errOut io.Writer) {
-	done := make(chan struct{})
-	go func() {
-		streamOutput(stdout, out)
-		close(done)
-	}()
-	streamOutput(stderr, errOut)
-	<-done
 }
 
 // streamOutput reads from r and writes each line to w.

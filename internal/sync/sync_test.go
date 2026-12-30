@@ -868,13 +868,13 @@ func TestSync_SkipsForLocalConnection(t *testing.T) {
 	}
 
 	// Sync should return immediately without error for local connections
-	err := Sync(localConn, "/some/path", config.SyncConfig{}, nil)
+	err := Sync(t.Context(), localConn, "/some/path", config.SyncConfig{}, nil)
 	assert.NoError(t, err)
 }
 
 func TestSync_NilConnection(t *testing.T) {
 	// Sync with nil connection should fail (but not panic)
-	err := Sync(nil, "/some/path", config.SyncConfig{}, nil)
+	err := Sync(t.Context(), nil, "/some/path", config.SyncConfig{}, nil)
 	assert.Error(t, err)
 }
 
@@ -1530,7 +1530,7 @@ func TestSyncWithOptions_InvalidatesBeforeRsync(t *testing.T) {
 		notified = append(notified, dir+"|"+lockfile)
 	}}
 
-	err := SyncWithOptions(conn, localDir, badRsyncFlagCfg(), nil, opts)
+	err := SyncWithOptions(t.Context(), conn, localDir, badRsyncFlagCfg(), nil, opts)
 	require.Error(t, err, "rsync should fail on the bogus flag")
 
 	assert.Equal(t, []string{"node_modules/|bun.lock"}, notified)
@@ -1545,7 +1545,7 @@ func TestSyncWithOptions_InvalidationErrorStopsSync(t *testing.T) {
 		ExitCode: 1,
 	})
 
-	err := SyncWithOptions(conn, localDir, badRsyncFlagCfg(), nil, &SyncOptions{
+	err := SyncWithOptions(t.Context(), conn, localDir, badRsyncFlagCfg(), nil, &SyncOptions{
 		Invalidated: func(string, string) {},
 	})
 	require.Error(t, err)
@@ -1557,7 +1557,7 @@ func TestSyncWithOptions_DryRunReportsButKeepsStaleDirs(t *testing.T) {
 	localDir, conn, client := invalidationFixture(t)
 
 	var notified []string
-	err := SyncWithOptions(conn, localDir, badRsyncFlagCfg(), nil, &SyncOptions{
+	err := SyncWithOptions(t.Context(), conn, localDir, badRsyncFlagCfg(), nil, &SyncOptions{
 		DryRun: true,
 		Invalidated: func(dir, lockfile string) {
 			notified = append(notified, dir+"|"+lockfile)
@@ -1580,7 +1580,7 @@ func TestSyncWithOptions_NilInvalidatedPrintsNothing(t *testing.T) {
 			localDir, conn, client := invalidationFixture(t)
 
 			out := captureStdout(t, func() {
-				_ = SyncWithOptions(conn, localDir, badRsyncFlagCfg(), nil, &SyncOptions{DryRun: dryRun})
+				_ = SyncWithOptions(t.Context(), conn, localDir, badRsyncFlagCfg(), nil, &SyncOptions{DryRun: dryRun})
 			})
 
 			assert.Empty(t, out)
@@ -1674,24 +1674,6 @@ func TestFindRsync_MissingIsDependency(t *testing.T) {
 	assert.True(t, errors.IsCode(err, errors.ErrDependency), "got %v", err)
 }
 
-func TestStreamPipes_ReadsBothPipesToEOF(t *testing.T) {
-	var stdoutLines, stderrLines []string
-	for i := range 2000 {
-		stdoutLines = append(stdoutLines, fmt.Sprintf("out %d", i))
-		stderrLines = append(stderrLines, fmt.Sprintf("err %d", i))
-	}
-	var out, errOut bytes.Buffer
-
-	streamPipes(
-		strings.NewReader(strings.Join(stdoutLines, "\n")),
-		strings.NewReader(strings.Join(stderrLines, "\r")),
-		&out, &errOut,
-	)
-
-	assert.Equal(t, strings.Join(stdoutLines, "\n")+"\n", out.String())
-	assert.Equal(t, strings.Join(stderrLines, "\n")+"\n", errOut.String())
-}
-
 // A host with local: true runs in the project directory, so there's nothing
 // to sync to it.
 func TestSync_SkipsForLocalHost(t *testing.T) {
@@ -1701,7 +1683,7 @@ func TestSync_SkipsForLocalHost(t *testing.T) {
 		Client: host.NewLocalClient(),
 		Host:   config.Host{Local: true, Dir: t.TempDir()},
 	}
-	err := Sync(conn, "/some/path/that/does/not/exist", config.SyncConfig{
+	err := Sync(t.Context(), conn, "/some/path/that/does/not/exist", config.SyncConfig{
 		Invalidations: []config.LockfileInvalidation{{Lockfile: "bun.lock", Dirs: []string{"node_modules/"}}},
 	}, nil)
 	assert.NoError(t, err)
