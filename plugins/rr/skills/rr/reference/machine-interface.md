@@ -170,8 +170,10 @@ Parallel tasks emit a single result event with no `host`. `duration_s` is the el
 A parallel run's `timing` has the five numbers per host, and when each subtask started, counted from when rr started. The same object is in `summary.json` in the run's log directory:
 
 ```json
-{"exec_s":61.2,"hosts":{"mini":{"connect_s":0.4,"queue_s":12.1,"sync_s":1.9,"setup_s":0,"exec_s":61.2}},"tasks":[{"task":"test-1-of-2","host":"mini","start_s":14.6,"exec_s":30.9},{"task":"test-2-of-2","host":"mini","start_s":45.6,"exec_s":30.3}]}
+{"exec_s":61.2,"hosts":{"mini":{"connect_s":0.4,"queue_s":12.1,"sync_s":1.9,"setup_s":0,"exec_s":61.2}},"tasks":[{"task":"test-1-of-2","host":"mini","start_s":14.6,"exec_s":30.9,"estimate":{"exec_s":29.8,"source":"host","samples":4}},{"task":"test-2-of-2","host":"mini","start_s":45.6,"exec_s":30.3}]}
 ```
+
+`estimate` is how long rr expected the subtask to take on that host when it scheduled the run. With `source: "host"` it comes from `samples` earlier runs there. With `source: "task"` the host has no runs of it yet, and it's the subtask's average over all hosts. It's missing when rr has no times for the subtask, and in runs with arguments. `--dry-run` prints the expected time for every host.
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between or the run let the host go and came back to it. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 

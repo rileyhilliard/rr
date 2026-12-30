@@ -80,6 +80,34 @@ func TestEstimateDurations_ForwardedArgsUseNoHistory(t *testing.T) {
 	assert.Equal(t, time.Minute, parallel.LoadHistory(project).Estimate("slow"))
 }
 
+// A dry run shows what the scheduler goes by, and where each time comes from.
+func TestDryRun_ShowsHostEstimates(t *testing.T) {
+	orderProject(t, `  quick:
+    run: echo {args}
+  slow:
+    run: echo slow
+  both:
+    parallel: [quick, slow]
+    forward_args: true
+`)
+	parallel.LoadHistory(config.ProjectBaseName()).Record([]parallel.TaskResult{
+		{TaskName: "slow", Host: "dev", Duration: 40 * time.Second},
+		{TaskName: "quick", Host: "gone", Duration: 1500 * time.Millisecond},
+	})
+	dryRun := func(args ...string) string {
+		out, _ := runCaptured(t, func() {
+			_, err := RunParallelTask(ParallelTaskOptions{TaskName: "both", DryRun: true, Args: args})
+			assert.NoError(t, err)
+		})
+		return out
+	}
+
+	out := dryRun()
+	assert.Contains(t, out, "expected: dev 40s (1 run)\n")
+	assert.Contains(t, out, "expected: dev 1.5s (no runs there, task average)\n")
+	assert.NotContains(t, dryRun("One"), "expected:", "a filtered run has no estimates")
+}
+
 // Repeats time the same command over and over under made-up names, so they
 // leave the history alone.
 func TestRepeatedRuns_KeepNoHistory(t *testing.T) {

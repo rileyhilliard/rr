@@ -76,6 +76,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return 1, err
 	}
 
+	recordDurations := estimateDurations(tasks, opts.Args)
+
 	// If dry run, just show the plan
 	if opts.DryRun {
 		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hostOrder, hosts, opts.Exclude, task.Setup, resolved.Project.Tasks)
@@ -148,8 +150,6 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		emitLocalConnect(target)
 	}
 
-	recordDurations := estimateDurations(tasks, opts.Args)
-
 	// Create orchestrator with host priority order preserved
 	orchestrator := parallel.NewOrchestrator(tasks, hosts, hostOrder, resolved, parallelCfg)
 
@@ -180,7 +180,8 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 }
 
 // estimateDurations sets how long each subtask should take, from the project's
-// earlier runs, so the long ones start first. The func it returns records how
+// earlier runs, so the long ones start first, each on a host that's quick at
+// it. The func it returns records how
 // long they took this time. A run with forwarded args does neither: it's
 // usually a filtered one, and says nothing about the whole subtask.
 func estimateDurations(tasks []parallel.TaskInfo, forwardedArgs []string) (record func([]parallel.TaskResult)) {
@@ -190,6 +191,7 @@ func estimateDurations(tasks []parallel.TaskInfo, forwardedArgs []string) (recor
 	history := parallel.LoadHistory(config.ProjectBaseName())
 	for i := range tasks {
 		tasks[i].Estimate = history.Estimate(tasks[i].Name)
+		tasks[i].HostEstimates = history.HostEstimates(tasks[i].Name)
 	}
 	return history.Record
 }
@@ -943,6 +945,29 @@ func filterHostsByTag(hosts map[string]config.Host, hostOrder []string, tag stri
 	return filtered, filteredOrder
 }
 
+// printEstimates shows how long each host that may run the task should take,
+// and how many runs there say so.
+func printEstimates(task *parallel.TaskInfo, hostOrder []string) {
+	var estimates []string
+	for _, name := range hostOrder {
+		estimate := task.EstimateOn(name)
+		if !task.AllowsHost(name) || estimate.Duration <= 0 {
+			continue
+		}
+		basis := "no runs there, task average"
+		switch {
+		case estimate.Samples == 1:
+			basis = "1 run"
+		case estimate.Samples > 1:
+			basis = fmt.Sprintf("%d runs", estimate.Samples)
+		}
+		estimates = append(estimates, fmt.Sprintf("%s %s (%s)", name, estimate.Duration.Round(100*time.Millisecond), basis))
+	}
+	if len(estimates) > 0 {
+		fmt.Printf("     expected: %s\n", strings.Join(estimates, ", "))
+	}
+}
+
 // renderDryRunPlan shows what would be executed without actually running.
 func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, excluded []string, setup string, allTasks map[string]config.TaskConfig) {
 	fmt.Printf("Dry run for task: %s\n\n", taskName)
@@ -987,6 +1012,7 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 		if task.Command != "" {
 			fmt.Printf("     $ %s\n", task.Command)
 		}
+		printEstimates(task, hostOrder)
 	}
 
 	fmt.Println()

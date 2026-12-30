@@ -354,7 +354,7 @@ rr test-all --local     # Run on this machine (the local host, if configured)
 
 ### How Subtasks Are Shared Out
 
-Each free host takes one subtask, runs it and comes back for the next, so fast hosts run more. A host takes subtasks pinned to it (`hosts:`) first, then the longest, going by earlier runs. List order doesn't matter, and there's no need to balance the list by hand: write more, smaller subtasks (or `shards: N`, about twice the number of hosts) and let rr place them. The result's `details.hosts` shows how many each host ran.
+Each free host takes one subtask, runs it and comes back for the next, so fast hosts run more. A host takes subtasks pinned to it (`hosts:`) first, then the longest, going by earlier runs. It leaves a subtask to a host that would be done with it sooner, unless nothing else is left. `--dry-run` shows the time expected on each host. List order doesn't matter, and there's no need to balance the list by hand: write more, smaller subtasks (or `shards: N`, about twice the number of hosts) and let rr place them. The result's `details.hosts` shows how many each host ran.
 
 Between subtasks, runs from other directories that are waiting for the host go first (a `lock` `yielded` event). So a long gate doesn't block a teammate's or another agent's short run for more than one subtask. A single command holds its host until it ends.
 

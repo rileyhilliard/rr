@@ -138,6 +138,11 @@ func TestYield_WaitingRunGoesBetweenTwoTasks(t *testing.T) {
 	assert.Equal(t, []string{"one", "pull-one", "short", "two", "pull-two", "three", "pull-three"}, j.words(t))
 	assert.Equal(t, []string{"a"}, f.yields)
 	assert.Positive(t, result.Timing.Hosts["a"].Queue, "time waiting to get the host back")
+	tasksTook := time.Duration(0)
+	for i := range result.TaskResults {
+		tasksTook += result.TaskResults[i].Duration
+	}
+	assert.InDelta(t, result.Timing.Hosts["a"].Exec, tasksTook.Seconds(), 0.01, "that wait isn't in any task's duration, which estimates come from")
 	assert.Empty(t, f.waits, "a yield isn't reported as a lock wait too")
 	assert.Equal(t, []string{"setup"}, setup.words(t), "nobody synced to a directory rr runs in place")
 }
