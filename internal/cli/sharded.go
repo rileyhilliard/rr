@@ -52,6 +52,7 @@ type shardedRun struct {
 	task         *config.TaskConfig
 	args         []string
 	host, tag    string
+	exclude      []string
 	probeTimeout string
 	local        bool
 	repeat       int
@@ -105,6 +106,7 @@ func (r *shardedRun) fanOut(shards int) (int, error) {
 		Args:         r.args,
 		Host:         r.host,
 		Tag:          r.tag,
+		Exclude:      r.exclude,
 		ProbeTimeout: probeTimeout,
 		Shards:       shards,
 		Stream:       r.flags.stream,
@@ -175,13 +177,20 @@ func shardInfos(name string, task *config.TaskConfig, shards int, args []string,
 // printWholeRun shows the command of a run that isn't split, for --dry-run.
 func (r *shardedRun) printWholeRun() error {
 	where := "Runs once, on one host:"
+	var hosts []string
+	if len(r.exclude) > 0 {
+		var err error
+		if hosts, err = r.hostsAfterExclusion(); err != nil {
+			return err
+		}
+	}
 	switch {
 	case r.repeat > 1:
 		where = fmt.Sprintf("Runs %d times, over the available hosts:", r.repeat)
 	case r.local:
 		where = "Runs whole on this machine:"
 	case r.flags.shards == 0 && len(r.args) > 0:
-		_, target, err := loadRunConfig(false, r.host, r.tag)
+		_, target, err := loadRunConfig(false, r.host, r.tag, r.exclude)
 		if err != nil {
 			return err
 		}
@@ -189,10 +198,32 @@ func (r *shardedRun) printWholeRun() error {
 			where = fmt.Sprintf("Runs once, on one host, because arguments usually select a few tests. Add --shards %d to split it, or set shard_with_args: true on the task.", r.task.Shards)
 		}
 	}
-	return printWholeDryRun(r.name, where, r.task, r.args)
+	return printWholeDryRun(r.name, where, r.task, r.args, hosts, r.exclude)
 }
 
-func printWholeDryRun(name, where string, task *config.TaskConfig, args []string) error {
+// hostsAfterExclusion returns the hosts a whole run may use, or the error the
+// run itself would end with.
+func (r *shardedRun) hostsAfterExclusion() ([]string, error) {
+	opts := ParallelTaskOptions{Host: r.host, Tag: r.tag, Exclude: r.exclude}
+	resolved, target, err := loadRunConfig(r.local, r.host, r.tag, r.exclude)
+	if err != nil {
+		return nil, err
+	}
+	order, hosts, err := parallelHosts(resolved, target, opts)
+	if err != nil {
+		return nil, err
+	}
+	whole := []parallel.TaskInfo{{Name: r.name, AllowedHosts: r.task.Hosts}}
+	if err := applySubtaskHosts(whole, target, order); err != nil {
+		return nil, err
+	}
+	order, _ = taskHostsOnly(resolved.Project, r.name, order, hosts)
+	return order, nil
+}
+
+// printWholeDryRun shows the plan of a run that isn't split. hosts and excluded
+// are for --exclude-host, and empty without it.
+func printWholeDryRun(name, where string, task *config.TaskConfig, args, hosts, excluded []string) error {
 	cmd, err := effectiveTaskCommand(task, args)
 	if err != nil {
 		return err
@@ -201,7 +232,15 @@ func printWholeDryRun(name, where string, task *config.TaskConfig, args []string
 	if task.Setup != "" {
 		fmt.Printf("  $ %s\n", task.Setup)
 	}
-	fmt.Printf("  $ %s\n\nNo changes made (dry run).\n", cmd)
+	fmt.Printf("  $ %s\n\n", cmd)
+	if len(hosts) > 0 {
+		fmt.Printf("Available hosts: %s\n", strings.Join(hosts, ", "))
+	}
+	if len(excluded) > 0 {
+		printExcludedHosts(excluded)
+		fmt.Println()
+	}
+	fmt.Println("No changes made (dry run).")
 	return nil
 }
 
@@ -215,7 +254,7 @@ func runWholeLocally(project *config.Config, opts ParallelTaskOptions) (int, err
 	if err != nil {
 		return 1, err
 	}
-	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine:", task, opts.Args); err != nil {
+	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine:", task, opts.Args, nil, opts.Exclude); err != nil {
 		return 1, err
 	}
 	return 0, nil
@@ -230,6 +269,7 @@ func singleRunInstead(opts ParallelTaskOptions) (int, error) {
 		Args:         opts.Args,
 		Host:         opts.Host,
 		Tag:          opts.Tag,
+		Exclude:      opts.Exclude,
 		ProbeTimeout: opts.ProbeTimeout,
 		Quiet:        Quiet(),
 		Local:        opts.Local,

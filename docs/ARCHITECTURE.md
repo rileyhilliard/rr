@@ -2178,6 +2178,7 @@ GLOBAL FLAGS
 RUN/EXEC FLAGS
       --host string            Target host name
       --tag string             Select host by tag
+      --exclude-host strings   Leave a host out of this run (can be repeated)
       --local                  Force local execution (through the local host if one is configured)
       --cwd string             Remote subdirectory to run in (relative to project root)
       --probe-timeout string   SSH probe timeout

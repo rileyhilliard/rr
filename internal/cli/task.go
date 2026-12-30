@@ -52,6 +52,7 @@ type TaskOptions struct {
 	Args         []string      // Extra arguments to append to task command
 	Host         string        // Preferred host name
 	Tag          string        // Filter hosts by tag
+	Exclude      []string      // Hosts to leave out
 	ProbeTimeout time.Duration // Override SSH probe timeout
 	SkipSync     bool          // If true, skip sync phase
 	SkipLock     bool          // If true, skip locking
@@ -83,6 +84,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	wf, err := SetupWorkflow(WorkflowOptions{
 		Host:         opts.Host,
 		Tag:          opts.Tag,
+		Exclude:      opts.Exclude,
 		ProbeTimeout: opts.ProbeTimeout,
 		SkipSync:     opts.SkipSync,
 		SkipLock:     opts.SkipLock,
@@ -891,6 +893,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 
 	var hostFlag string
 	var tagFlag string
+	var excluded []string
 	var probeTimeoutFlag string
 	var localFlag bool
 	var skipDepsFlag bool
@@ -916,7 +919,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 			}
 			if config.IsShardedTask(&task) {
 				run := shardedRun{
-					name: name, task: &task, args: args, host: hostFlag, tag: tagFlag,
+					name: name, task: &task, args: args, host: hostFlag, tag: tagFlag, exclude: excluded,
 					probeTimeout: probeTimeoutFlag, local: localFlag, repeat: repeatFlag, flags: fanOut,
 				}
 				shards, err := run.fanOutShards(cmd.Flags().Changed)
@@ -930,7 +933,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 					return run.printWholeRun()
 				}
 			}
-			return runTaskCommand(name, args, hostFlag, tagFlag, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag)
+			return runTaskCommand(name, args, hostFlag, tagFlag, excluded, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag)
 		},
 	}
 
@@ -942,6 +945,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 	// Add common flags
 	cmd.Flags().StringVar(&hostFlag, "host", "", "target host name")
 	cmd.Flags().StringVar(&tagFlag, "tag", "", "select host by tag")
+	addExcludeHostFlag(cmd, &excluded)
 	cmd.Flags().StringVar(&probeTimeoutFlag, "probe-timeout", "", "SSH probe timeout (e.g., 5s, 2m)")
 	cmd.Flags().BoolVar(&localFlag, "local", false, "force local execution (skip remote hosts)")
 	cmd.Flags().IntVar(&repeatFlag, "repeat", 0, "run task N times in parallel across available hosts (for flake detection)")
@@ -969,6 +973,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 	var hostFlag string
 	var tagFlag string
+	var excluded []string
 	var localFlag bool
 	var streamFlag bool
 	var verboseFlag bool
@@ -1000,6 +1005,7 @@ func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Comma
 				TaskName:    name,
 				Host:        hostFlag,
 				Tag:         tagFlag,
+				Exclude:     excluded,
 				Stream:      streamFlag,
 				Verbose:     verboseFlag,
 				Quiet:       quietFlag,
@@ -1021,6 +1027,7 @@ func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Comma
 	// Add common flags
 	cmd.Flags().StringVar(&hostFlag, "host", "", "target host name")
 	cmd.Flags().StringVar(&tagFlag, "tag", "", "filter hosts by tag")
+	addExcludeHostFlag(cmd, &excluded)
 	cmd.Flags().BoolVar(&localFlag, "local", false, "force local execution (skip remote hosts)")
 
 	// Add parallel-specific flags
@@ -1174,7 +1181,7 @@ func buildParallelTaskLongDescription(name string, task config.TaskConfig) strin
 }
 
 // runTaskCommand is the implementation for task commands.
-func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTimeoutFlag string, localFlag, skipDepsFlag bool, fromFlag string, repeatCount, tailCount int, ttyFlag bool) error {
+func runTaskCommand(taskName string, args []string, hostFlag, tagFlag string, excluded []string, probeTimeoutFlag string, localFlag, skipDepsFlag bool, fromFlag string, repeatCount, tailCount int, ttyFlag bool) error {
 	probeTimeout, err := ParseProbeTimeout(probeTimeoutFlag)
 	if err != nil {
 		return err
@@ -1186,7 +1193,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 
 	// If --repeat is specified, use parallel execution
 	if repeatCount > 1 {
-		exitCode, err := runTaskRepeated(taskName, args, repeatCount, hostFlag, tagFlag, localFlag)
+		exitCode, err := runTaskRepeated(taskName, args, repeatCount, hostFlag, tagFlag, excluded, localFlag)
 		if err != nil {
 			return err
 		}
@@ -1201,6 +1208,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 		Args:         args,
 		Host:         hostFlag,
 		Tag:          tagFlag,
+		Exclude:      excluded,
 		ProbeTimeout: probeTimeout,
 		Quiet:        Quiet(),
 		Local:        localFlag,
@@ -1223,10 +1231,10 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag, probeTime
 
 // runTaskRepeated runs a task N times in parallel across available hosts.
 // Used for flake detection - run the same task multiple times to surface intermittent failures.
-func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, localFlag bool) (int, error) {
+func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, excluded []string, localFlag bool) (int, error) {
 	start := time.Now()
 	// Load and validate config, and decide local vs remote
-	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
+	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag, excluded)
 	if err != nil {
 		return 1, err
 	}

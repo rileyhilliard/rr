@@ -404,7 +404,7 @@ rr update               # update to the latest release
 rr completion zsh       # shell completions (also bash, fish, powershell)
 ```
 
-Flags that come up often: `--pretty` for human output, `--host <name>` to pin a host, `--tag <tag>` to pick hosts by tag, and `--local` to run on this machine.
+Flags that come up often: `--pretty` for human output, `--host <name>` to pin a host, `--tag <tag>` to pick hosts by tag, `--exclude-host <name>` to leave one out of this run, and `--local` to run on this machine.
 
 ## Troubleshooting
 

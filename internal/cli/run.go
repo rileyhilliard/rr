@@ -26,6 +26,7 @@ type RunOptions struct {
 	Command          string
 	Host             string        // Preferred host name
 	Tag              string        // Filter hosts by tag
+	Exclude          []string      // Hosts to leave out
 	ProbeTimeout     time.Duration // Override SSH probe timeout (0 means use config default)
 	SkipSync         bool          // If true, skip sync phase (used by exec)
 	SkipLock         bool          // If true, skip locking
@@ -49,6 +50,7 @@ func Run(opts RunOptions) (int, error) {
 	wf, err := SetupWorkflow(WorkflowOptions{
 		Host:             opts.Host,
 		Tag:              opts.Tag,
+		Exclude:          opts.Exclude,
 		ProbeTimeout:     opts.ProbeTimeout,
 		SkipSync:         opts.SkipSync,
 		SkipLock:         opts.SkipLock,
@@ -536,6 +538,7 @@ type runCmdFlags struct {
 	Verb             string // "run" or "exec" - used in messages and validation
 	Host             string
 	Tag              string
+	Exclude          []string
 	ProbeTimeout     string
 	Local            bool
 	SkipRequirements bool
@@ -582,7 +585,7 @@ func runCommand(args []string, f runCmdFlags) error {
 
 	// If --repeat is specified, use parallel execution
 	if f.Repeat > 1 {
-		exitCode, err := runRepeated(cmd, f.Repeat, f.Host, f.Tag, f.Local, f.RemoteCWD)
+		exitCode, err := runRepeated(cmd, f.Repeat, f.Host, f.Tag, f.Exclude, f.Local, f.RemoteCWD)
 		if err != nil {
 			return err
 		}
@@ -596,6 +599,7 @@ func runCommand(args []string, f runCmdFlags) error {
 		Command:          cmd,
 		Host:             f.Host,
 		Tag:              f.Tag,
+		Exclude:          f.Exclude,
 		ProbeTimeout:     probeTimeout,
 		SkipSync:         f.SkipSync,
 		SkipRequirements: f.SkipRequirements,
@@ -699,10 +703,10 @@ func warnMissingSubdir(result *parallel.Result, subdir exec.Subdir) {
 // runRepeated runs a command N times in parallel across available hosts, in
 // remoteCWD (--cwd) or the caller's subdirectory.
 // Used for flake detection - run the same test multiple times to surface intermittent failures.
-func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, localFlag bool, remoteCWD string) (int, error) {
+func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, excluded []string, localFlag bool, remoteCWD string) (int, error) {
 	start := time.Now()
 	// Load and validate config, and decide local vs remote
-	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag)
+	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag, excluded)
 	if err != nil {
 		return 1, err
 	}
