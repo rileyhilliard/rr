@@ -246,6 +246,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		result = w.newResult(task.TaskInfo)
 		result.ExitCode, result.Error, result.EndTime = 1, setupErr, time.Now()
 	} else {
+		w.orchestrator.schedule.started(task)
 		result = w.runCommand(ctx, task.TaskInfo)
 		if errors.IsCode(result.Error, errors.ErrLock) { // refused, so it never ran
 			w.leaveWithTask(ctx, task, LockLost, result.Error)

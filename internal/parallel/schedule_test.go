@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -597,4 +598,24 @@ func TestSchedule_NoSamplesOnAHostUsesTheTaskEstimate(t *testing.T) {
 	s := startedSchedule(t, []TaskInfo{browser, onHosts("lint", map[string]int{"a": 10})}, "new", "a")
 	assert.Equal(t, "lint", mustTake(t, s, "new").Name)
 	assert.Equal(t, "browser", mustTake(t, s, "a").Name)
+}
+
+// The sync and setup before a task aren't part of its estimate, so they don't
+// bring the end of the task any closer.
+func TestSchedule_TimeLeftCountsFromTheCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tasks := append(browserAndLint(), onHosts("e2e", map[string]int{"a": 100, "b": 300}))
+		s := startedSchedule(t, tasks, "a", "b")
+		e2e := mustTake(t, s, "a")
+		require.Equal(t, "e2e", e2e.Name)
+
+		time.Sleep(time.Minute) // setup
+		s.started(e2e)
+		next, _ := s.nextPending("b")
+		assert.Equal(t, "browser", next.Name, "a would be done with it at 140s, b at 120s")
+
+		time.Sleep(time.Minute)
+		next, _ = s.nextPending("b")
+		assert.Equal(t, "lint", next.Name, "a would be done with browser at 80s now")
+	})
 }

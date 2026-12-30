@@ -34,7 +34,8 @@ type scheduledTask struct {
 	excluded map[string]hostFault // hosts that refused this task
 }
 
-// runningOn is where a task runs, and since when.
+// runningOn is where a task runs, and since when. since is zero while the host
+// still gets ready for it, with a sync or a setup.
 type runningOn struct {
 	host  string
 	since time.Time
@@ -120,9 +121,20 @@ func (s *schedule) take(host string) *scheduledTask {
 	}
 	task := s.pending[next]
 	s.pending = slices.Delete(s.pending, next, next+1)
-	s.running[task] = runningOn{host: host, since: time.Now()}
+	s.running[task] = runningOn{host: host}
 	s.announceChange()
 	return task
+}
+
+// started notes that a taken task's command starts now. What came before isn't
+// part of the time a task is expected to take.
+func (s *schedule) started(task *scheduledTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on, isRunning := s.running[task]; isRunning {
+		on.since = time.Now()
+		s.running[task] = on
+	}
 }
 
 // atLimit reports whether as many tasks run as may run at once. The caller
@@ -193,7 +205,11 @@ func (s *schedule) planned(host string, order []int) int {
 func (s *schedule) busyFor() map[string]time.Duration {
 	left := make(map[string]time.Duration)
 	for task, on := range s.running {
-		left[on.host] = max(0, task.EstimateOn(on.host).Duration-time.Since(on.since))
+		estimate := task.EstimateOn(on.host).Duration
+		if !on.since.IsZero() {
+			estimate -= time.Since(on.since)
+		}
+		left[on.host] = max(0, estimate)
 	}
 	return left
 }

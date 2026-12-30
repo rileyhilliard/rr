@@ -800,7 +800,7 @@ Run with: `rr test`
 
 1. Every free host takes one subtask, runs it, and comes back for the next, so a fast host ends up running more of them. A host runs one subtask at a time.
 2. A host takes subtasks pinned to it with `hosts:` first, since other hosts can do the rest.
-3. After that, the longest goes first, so a slow subtask doesn't start last and hold up the run. rr knows the times from earlier runs. A subtask it hasn't timed yet counts as long. If hosts differ in speed, each leaves a subtask to a host that would be done with it sooner and takes another one. It doesn't wait for that host, though: when nothing else is left, it takes the subtask.
+3. After that, the longest goes first, so a slow subtask doesn't start last and hold up the run. rr knows the times from earlier runs. A subtask it hasn't timed yet counts as long. If hosts differ in speed, each leaves a subtask to a host that would be done with it sooner and takes another one. It doesn't wait for that host, though: when every subtask left would be done sooner elsewhere, it takes the one that would be done last.
 4. A host is locked and synced when it takes its first subtask. It's released when there's nothing left for it, and in between it [lets waiting runs in](#sharing-hosts-between-runs).
 5. If a host can't be reached, locked or synced, its subtasks go to the others.
 6. Output is captured and shown in a summary at the end. Logs are saved to `<logs.dir>/<task>-<timestamp>/` (default `~/.rr/logs`).

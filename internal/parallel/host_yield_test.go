@@ -123,8 +123,10 @@ func appendTo(t *testing.T, j journal, word string) {
 func TestYield_WaitingRunGoesBetweenTwoTasks(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
 	j := newJournal(t)
+	otherHadIt := make(chan time.Time, 1)
 	one, startOther := f.firstTask("a", t.TempDir(), j, func() {
 		f.until("a goes to the other run", f.yielded("a"))
+		otherHadIt <- time.Now()
 		appendTo(t, j, "short")
 	})
 	setup := newJournal(t)
@@ -138,11 +140,11 @@ func TestYield_WaitingRunGoesBetweenTwoTasks(t *testing.T) {
 	assert.Equal(t, []string{"one", "pull-one", "short", "two", "pull-two", "three", "pull-three"}, j.words(t))
 	assert.Equal(t, []string{"a"}, f.yields)
 	assert.Positive(t, result.Timing.Hosts["a"].Queue, "time waiting to get the host back")
-	tasksTook := time.Duration(0)
-	for i := range result.TaskResults {
-		tasksTook += result.TaskResults[i].Duration
+	during := <-otherHadIt
+	for _, r := range result.TaskResults {
+		assert.False(t, r.StartTime.Before(during) && r.StartTime.Add(r.Duration).After(during),
+			"that wait is in the duration of %s, which estimates come from", r.TaskName)
 	}
-	assert.InDelta(t, result.Timing.Hosts["a"].Exec, tasksTook.Seconds(), 0.01, "that wait isn't in any task's duration, which estimates come from")
 	assert.Empty(t, f.waits, "a yield isn't reported as a lock wait too")
 	assert.Equal(t, []string{"setup"}, setup.words(t), "nobody synced to a directory rr runs in place")
 }
