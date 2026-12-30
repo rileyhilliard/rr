@@ -86,11 +86,11 @@ func excludeFromRun(resolved *config.ResolvedConfig, target execTarget, hostFlag
 }
 
 // checkPinAfterExclusion refuses a pinned task when --exclude-host left none of
-// its hosts, before rr connects anywhere. Parallel subtasks have
-// checkSubtaskHosts for that.
-func checkPinAfterExclusion(resolved *config.ResolvedConfig, target execTarget, taskName string, excluded []string) error {
+// its hosts, before rr connects anywhere. A host picked with --host is checked
+// against the pin on its own, and parallel subtasks have checkSubtaskHosts.
+func checkPinAfterExclusion(resolved *config.ResolvedConfig, target execTarget, taskName, hostFlag string, excluded []string) error {
 	task, pinned := pinnedTask(resolved, taskName)
-	if len(excluded) == 0 || !pinned || target.local {
+	if len(excluded) == 0 || !pinned || target.local || hostFlag != "" {
 		return nil
 	}
 	order, _, err := config.ResolveHosts(resolved, "")

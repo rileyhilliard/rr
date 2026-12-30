@@ -209,11 +209,12 @@ func (r *shardedRun) hostsAfterExclusion() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPinAfterExclusion(resolved, target, r.name, r.exclude); err != nil {
-		return nil, err
-	}
 	order, hosts, err := parallelHosts(resolved, target, opts)
 	if err != nil {
+		return nil, err
+	}
+	whole := []parallel.TaskInfo{{Name: r.name, AllowedHosts: r.task.Hosts}}
+	if err := applySubtaskHosts(whole, target, order); err != nil {
 		return nil, err
 	}
 	order, _ = taskHostsOnly(resolved.Project, r.name, order, hosts)

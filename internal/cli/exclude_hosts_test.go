@@ -48,6 +48,10 @@ tasks:
   split:
     run: 'echo split >> ran.log; : {shard} {args}'
     shards: 2
+  split-pinned:
+    hosts: [box, dev]
+    run: 'echo split >> ran.log; : {shard}'
+    shards: 2
   both:
     parallel: [one, two]
   mixed:
@@ -130,6 +134,19 @@ func TestExcludeHost_RunsOnWhatIsLeft(t *testing.T) {
 	})
 }
 
+// --host picks a host outside the project's list, so the list doesn't matter.
+func TestExcludeHost_KeepsAnExplicitHost(t *testing.T) {
+	run, ran := excludeProject(t)
+	data, err := os.ReadFile(".rr.yaml")
+	require.NoError(t, err)
+	yaml := strings.Replace(string(data), "hosts: [box, mini, dev]\n", "host: box\n", 1)
+	require.NoError(t, os.WriteFile(".rr.yaml", []byte(yaml), 0o644))
+
+	_, events, err := run("split-pinned", "--shards", "1", "--host", "dev", "--exclude-host", "box")
+	require.NoError(t, err, events)
+	assert.Equal(t, "split\n", ran())
+}
+
 // Excluding the local host also turns off falling back to it.
 func TestExcludeHost_NoFallbackToAnExcludedLocalHost(t *testing.T) {
 	for _, task := range []string{"one", "both"} {
@@ -159,6 +176,7 @@ func TestExcludeHost_Refused(t *testing.T) {
 		{"every host of a repeated task", "pinned", []string{"--repeat", "2", "--exclude-host", "box,mini"}, errors.ErrConfig, []string{"pinned", "box, mini"}},
 		{"every host of a subtask", "mixed", []string{"--exclude-host", "box,mini"}, errors.ErrConfig, []string{"pinned", "box, mini"}},
 		{"unknown name in a dry run", "both", []string{"--dry-run", "--exclude-host", "nope"}, errors.ErrHostNotFound, []string{"nope"}},
+		{"every host of a task with the tag in a whole dry run", "split-pinned", []string{"--dry-run", "--shards", "1", "--tag", "mac", "--exclude-host", "dev"}, errors.ErrConfig, []string{"split-pinned", "box, dev"}},
 		{"every host in a whole dry run", "split", []string{"--dry-run", "--shards", "1", "--exclude-host", "box,mini,dev"}, errors.ErrConfig, []string{"no host"}},
 	}
 	for _, tt := range tests {
@@ -170,7 +188,7 @@ func TestExcludeHost_Refused(t *testing.T) {
 			for _, s := range tt.says {
 				assert.Contains(t, err.Error(), s)
 			}
-			assert.Empty(t, eventsWith(parseEvents(t, events), "connect", "warn"), "no host is tried first")
+			assert.NotContains(t, events, `"phase":"connect"`, "no host is tried first")
 			assert.Empty(t, ran())
 		})
 	}

@@ -200,7 +200,7 @@ func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPinAfterExclusion(resolved, target, opts.TaskName, opts.Exclude); err != nil {
+	if err := checkPinAfterExclusion(resolved, target, opts.TaskName, opts.Host, opts.Exclude); err != nil {
 		return err
 	}
 
