@@ -59,6 +59,11 @@ func keepTrying(lock func() (bool, error)) {
 // the directory's modification time the end of the run, so a long run that just
 // ended counts as the newest one.
 func release(f *os.File) error {
+	// Windows can only remove the file after the lock is gone, and a cleanup
+	// may look in between.
+	now := time.Now()
+	_ = os.Chtimes(filepath.Dir(f.Name()), now, now) // removing the file does it too
+
 	err := os.Remove(f.Name())
 	_ = f.Close() // nothing was written to it
 	if err != nil {
