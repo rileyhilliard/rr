@@ -37,16 +37,16 @@ export function finish(state: QueueState, host: string): QueueState {
 }
 
 /** waitMessage for runs on this machine: the holder rr names is one of yours. */
-export function waitMessage(holder: Agent): string {
-  return `All hosts locked by your own runs (pid ${holder.pid}: ${holder.command}); waiting up to ${WAIT_TIMEOUT}`;
+export function waitMessage(host: string, holder: Agent): string {
+  return `All hosts locked by your own runs: ${host}: '${holder.command}' (pid ${holder.pid}, this machine); waiting up to ${WAIT_TIMEOUT}`;
 }
 
 /** The JSON event a waiting run writes to stderr (roundRobinWait), trimmed of `holders`. */
-export function waitEvent(holder: Agent): string {
+export function waitEvent(host: string, holder: Agent): string {
   return JSON.stringify({
     type: "phase",
     phase: "connect",
     status: "waiting",
-    details: { message: waitMessage(holder), wait_timeout_s: 300 },
+    details: { message: waitMessage(host, holder), wait_timeout_s: 300 },
   });
 }

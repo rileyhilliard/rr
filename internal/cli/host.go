@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"sort"
@@ -736,7 +737,7 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
 	var connErr error
 	for _, sshAlias := range hostConfig.SSH {
 		client, _, connErr = host.ProbeAndConnect(sshAlias, 10*time.Second)
-		if connErr == nil {
+		if connErr == nil || stderrors.Is(connErr, sshutil.ErrNoAnswer) {
 			break
 		}
 	}
@@ -759,7 +760,7 @@ func cleanupRemoteArtifacts(hostName string, hostConfig config.Host) {
 func removeSyncedFiles(client sshutil.SSHClient, hostName string, hostConfig config.Host) {
 	remoteDir := config.ExpandRemote(hostConfig.Dir)
 
-	if err := rrsync.CheckRemoteDir(client, hostName, remoteDir); err != nil {
+	if err := rrsync.CheckRemoteDir(&host.Connection{Name: hostName, Client: client, Host: hostConfig}, remoteDir); err != nil {
 		fmt.Printf("  %s Skipped remote cleanup, nothing was deleted on '%s'\n", ui.SymbolWarning, hostName)
 		fmt.Println(err)
 		return

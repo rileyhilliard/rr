@@ -38,6 +38,21 @@ func TestHostConnectivityCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("rr is waiting for the host to recover", func(t *testing.T) {
+		check := &HostConnectivityCheck{
+			HostName:   "box",
+			HostConfig: config.Host{SSH: []string{"box-lan", "box-vpn"}},
+			Probe: func([]string, time.Duration) []host.ProbeResult {
+				err := errors.WrapWithCode(sshutil.ErrNoAnswer, errors.ErrSSH, "'box-lan' didn't answer the last 2 times", "Use another host until then.")
+				return []host.ProbeResult{{SSHAlias: "box-lan", Error: err}, {SSHAlias: "box-vpn", Error: err}}
+			},
+		}
+		result := check.Run()
+		assert.Equal(t, StatusFail, result.Status)
+		assert.Equal(t, "box: 'box-lan' didn't answer the last 2 times", result.Message)
+		assert.Equal(t, "Use another host until then.", result.Suggestion)
+	})
+
 	t.Run("fix returns nil", func(t *testing.T) {
 		check := &HostConnectivityCheck{}
 		if err := check.Fix(); err != nil {

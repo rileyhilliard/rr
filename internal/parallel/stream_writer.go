@@ -27,6 +27,27 @@ func newStreamWriter(outputMgr *OutputManager, task TaskInfo, isStderr bool, log
 	return &streamWriter{outputMgr: outputMgr, task: task, isStderr: isStderr, log: log}
 }
 
+// taskOutput joins a task's stdout and stderr in the order their lines arrive,
+// so what belongs to one of the task's commands stays together. It takes the
+// place of the log for both streamWriters and passes the lines on to it.
+type taskOutput struct {
+	log io.Writer // nil for none
+
+	mu    sync.Mutex
+	lines []byte
+}
+
+// Write never fails.
+func (o *taskOutput) Write(lines []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.lines = append(o.lines, lines...)
+	if o.log != nil {
+		_, _ = o.log.Write(lines) // the whole output is saved again when the task ends
+	}
+	return len(lines), nil
+}
+
 // openLog opens the log a task's output is written to while it runs, nil for
 // none, and returns the func that closes it.
 func (c Config) openLog(task TaskInfo) (io.Writer, func()) {

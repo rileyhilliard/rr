@@ -259,6 +259,7 @@ tasks:
 
 - `rr test` runs the whole suite as `--shard=1/6` to `--shard=6/6` on whichever hosts are free. Vitest, Jest, Playwright and Bun take that flag; rr puts it at `{args}`, or at the end. With an npm script, write `npm test -- {args}`: npm keeps options in front of the `--`, and rr refuses the task without it.
 - `rr test src/cart.test.ts` is one command on one host. `--shards N` splits a filtered run too, and `--shards 1` runs the suite whole. `--local` runs it whole too. `--dry-run` shows the commands of any of these. Only a task with `shards:` has `--shards`.
+- `shard_with_args: true` splits runs with args as well. Set it when the task's usual arguments don't pick tests, such as a browser or an environment. For a few files, add `--shards 1`: Vitest fails when there are more shards than files.
 - The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
 - Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
 - Shards on one host share its directory: put `{shard}` in the name of any report they write.
@@ -318,7 +319,7 @@ tasks:
     run: pytest tests/services {args}
 ```
 
-`rr test-backend -- -k bond` runs both subtasks with `-k bond`. Subtasks that are compound commands need an `{args}` placeholder, and multi-step subtasks can't receive forwarded args. A filter that matches nothing in one subtask leaves it with zero tests (pytest exits 5); the result event lists those under `no_tests_tasks`.
+`rr test-backend -- -k bond` runs both subtasks with `-k bond`. Subtasks that are compound commands need an `{args}` placeholder, and multi-step subtasks can't receive forwarded args. A filter that matches nothing in one subtask leaves it with zero tests (pytest exits 5); the result event lists those under `no_tests_tasks`. The shards of one task are judged together: when one of them ran a test, the empty ones aren't listed.
 
 ### Parallel Task Flags
 

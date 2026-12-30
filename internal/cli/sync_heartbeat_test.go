@@ -20,7 +20,7 @@ import (
 func TestAcquireSyncLock_KeepsTheLockFresh(t *testing.T) {
 	defer lock.SetHeartbeatIntervalForTesting(10 * time.Millisecond)()
 	cfg := config.LockConfig{Enabled: true, Timeout: time.Second, Stale: time.Minute, Dir: filepath.Join(t.TempDir(), "locks")}
-	lck, err := acquireSyncLock(host.NewLocalHostConnection("dev", config.Host{Local: true}), cfg)
+	lck, err := acquireSyncLock(host.NewLocalHostConnection("dev", config.Host{Local: true}), cfg, nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, lck.Release()) }()
 

@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -71,7 +72,7 @@ func TestParallelRunLetsAWaitingRunIn(t *testing.T) {
 				Setup:       "echo setup >> " + journal,
 				SyncOptions: func(string) *rrsync.SyncOptions { syncs++; return nil },
 				OnYield:     func(string, *lock.LockInfo) { yields++ },
-				CheckTask: func(*host.Connection, parallel.TaskInfo) error {
+				CheckTask: func(context.Context, *host.Connection, parallel.TaskInfo) error {
 					if !started { // the host is locked by now, so the other run has to wait
 						started = true
 						go startOther()

@@ -24,8 +24,8 @@ func noTool(hostName string) error {
 }
 
 // refuseOn returns a CheckTask that turns down every task on one host.
-func refuseOn(hostName string) func(*host.Connection, TaskInfo) error {
-	return func(conn *host.Connection, _ TaskInfo) error {
+func refuseOn(hostName string) func(context.Context, *host.Connection, TaskInfo) error {
+	return func(_ context.Context, conn *host.Connection, _ TaskInfo) error {
 		if conn.Name == hostName {
 			return noTool(hostName)
 		}
@@ -128,7 +128,7 @@ func TestRun_MissingToolKeepsOnlyThatTaskOffTheHost(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	refused := make(chan struct{})
 	f.dialing["b"] = func() { <-refused } // so a is the one offered needs-tool first
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "needs-tool" {
 			close(refused)
 			return noTool("a")

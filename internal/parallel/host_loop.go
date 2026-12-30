@@ -8,6 +8,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // This file is what one host does over a run: when it connects, locks, takes
@@ -27,13 +28,16 @@ const slotSettleTime = 50 * time.Millisecond
 // host fails, or ctx ends. The host is locked only while it has tasks to run.
 func (w *hostWorker) run(ctx context.Context) {
 	defer w.close()
-	if ctx.Err() != nil || !w.connected(ctx) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := w.ensureConnection(ctx); err != nil {
+		w.leaveUnavailable(ctx, ConnectFailed, err)
 		return
 	}
 	for w.awaitWork(ctx) {
-		if !w.connected(ctx) { // it can die while the host has nothing to do
-			return
-		}
+		// Ask for the lock before checking liveness. If a cancelled wait
+		// closed the connection, the lock command tells us why.
 		err := w.lockForWork(ctx)
 		if stderrors.Is(err, errNothingLeft) {
 			continue
@@ -43,25 +47,16 @@ func (w *hostWorker) run(ctx context.Context) {
 			return
 		}
 		canGoOn := w.runTasks(ctx)
-		w.release()
+		err = w.release()
 		if !canGoOn {
 			return
 		}
+		if err != nil {
+			w.orchestrator.schedule.markDown(w.hostName, err)
+			w.settleFault(ctx)
+			return
+		}
 	}
-}
-
-// connected reports whether the host has a working connection, opening it the
-// first time. Without one the host leaves the run.
-func (w *hostWorker) connected(ctx context.Context) bool {
-	reason := ConnectionLost
-	if w.conn == nil {
-		reason = ConnectFailed
-	}
-	if err := w.ensureConnection(); err != nil {
-		w.leaveUnavailable(ctx, reason, err)
-		return false
-	}
-	return true
 }
 
 // leaveUnavailable takes a host that can't run anything out of the run. It has
@@ -76,6 +71,7 @@ func (w *hostWorker) leaveUnavailable(ctx context.Context, reason RequeueReason,
 	if task, ok := w.orchestrator.schedule.nextPending(w.hostName); ok {
 		next = &task
 	}
+	w.unavailable = true
 	w.orchestrator.reportUnavailable(w.hostName, reason, err, next)
 	w.orchestrator.schedule.markDown(w.hostName, err)
 	w.settleFault(ctx)
@@ -216,13 +212,8 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 		return false
 	}
 	if check := w.orchestrator.config.CheckTask; check != nil {
-		if err := check(w.conn, task.TaskInfo); err != nil {
-			if lost := w.ensureConnection(); lost != nil { // the check says nothing about the tools then
-				w.leaveWithTask(ctx, task, ConnectionLost, lost)
-				return false
-			}
-			w.refuseTask(ctx, task, err)
-			return true
+		if err := check(ctx, w.conn, task.TaskInfo); err != nil {
+			return w.failedCheck(ctx, task, err)
 		}
 	}
 
@@ -279,12 +270,28 @@ func orLockLost(reason RequeueReason, err error) RequeueReason {
 func (w *hostWorker) leaveWithTask(ctx context.Context, task *scheduledTask, reason RequeueReason, cause error) {
 	if ctx.Err() == nil { // a stop can be what made the step fail
 		// While the task is still ours, or this resets what its next host shows.
+		w.unavailable = true
 		w.orchestrator.reportUnavailable(w.hostName, reason, cause, &task.TaskInfo)
 		w.orchestrator.outputMgr.Warn(fmt.Sprintf("%s takes no more subtasks in this run: %s", w.hostName, errorMessage(cause)))
 	}
 	w.orchestrator.schedule.markDown(w.hostName, cause)
 	w.orchestrator.schedule.putBack(task)
 	w.settleFault(ctx)
+}
+
+// failedCheck gives the task back and reports whether the host can take
+// others. A check that lost its connection says nothing about the tools.
+func (w *hostWorker) failedCheck(ctx context.Context, task *scheduledTask, err error) bool {
+	if stderrors.Is(err, sshutil.ErrNoAnswer) {
+		w.leaveWithTask(ctx, task, ConnectionLost, err)
+		return false
+	}
+	if lost := w.checkConnection(); lost != nil {
+		w.leaveWithTask(ctx, task, ConnectionLost, lost)
+		return false
+	}
+	w.refuseTask(ctx, task, err)
+	return true
 }
 
 // refuseTask leaves a task CheckTask turned down to the other hosts. This one

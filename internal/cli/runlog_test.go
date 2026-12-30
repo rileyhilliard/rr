@@ -252,3 +252,80 @@ func TestTruncateFailureMessage(t *testing.T) {
 	// Cutting inside a multi-byte character doesn't leave invalid UTF-8.
 	assert.True(t, utf8.ValidString(truncateFailureMessage(strings.Repeat("⎯", maxFailureMessageLen))))
 }
+
+func TestNoTestsMessage(t *testing.T) {
+	withStructuredOutput(t)
+	const vitest = "No test files found, exiting with code 0\n"
+	const playwright = "Error: No tests found.\n"
+	const deselected = "collected 3 items / 3 deselected / 0 selected\n\n===== 3 deselected in 0.00s =====\n"
+	for _, tt := range []struct{ command, log, selection, check string }{
+		{"vitest run '-t' 'typo'", vitest, "-t 'typo'", "filter"},
+		{"uv run pytest tests/ -k 'no match'", deselected, "'tests/' -k 'no match'", "path and the filter"},
+		{"npx playwright test --grep typo", playwright, "--grep 'typo'", "filter"},
+		{"playwright test --grep=x", playwright, "--grep 'x'", "filter"},
+		{"vitest run 'src/not here.test.ts'", vitest, "'src/not here.test.ts'", "path"},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "run.log")
+			require.NoError(t, os.WriteFile(path, []byte(tt.log), 0o600))
+			wf := &WorkflowContext{}
+			wf.AddResultDetail("message", "Saved the log.")
+			attachRunOutcome(wf, tt.command, path, 0)
+			stderr := captureStderr(t, func() { (&StructuredReporter{}).CommandComplete(0, "mini", 0, 0, wf.ResultDetails) })
+			event := resultEvent(t, parseEvents(t, stderr))
+			require.Equal(t, true, event.Details["no_tests"], stderr)
+			assert.Equal(t, 0, *event.ExitCode)
+			want := "Saved the log. No tests ran: nothing matched " + tt.selection + ". Check the " + tt.check + "."
+			assert.Equal(t, want, event.Details["message"])
+		})
+	}
+}
+
+func TestTestSelection(t *testing.T) {
+	for _, tt := range []struct{ command, want string }{
+		{"go test ./... -run '^NoSuchTest$'", "'./...' -run '^NoSuchTest$'"},
+		{"npx vitest run src/typo.test.ts -t adds", "'src/typo.test.ts' -t 'adds'"},
+		{"playwright test pw/typo.spec.ts -g adds", "'pw/typo.spec.ts' -g 'adds'"},
+		{"npx vitest@3.2.4 run typo", "'typo'"},
+		{"vitest run --config vitest.unit.ts --reporter dot typo", "'typo'"},
+		{"npx jest --silent jst/typo.test.js", "'jst/typo.test.js'"},
+		// The words before the runner have flags and paths of their own.
+		{"timeout -k 10 600 npx vitest run src/typo.test.ts", "'src/typo.test.ts'"},
+		{"docker exec -t web npx vitest run src/typo.test.ts", "'src/typo.test.ts'"},
+		// Nothing was chosen, or rr can't tell what was.
+		{"vitest run --config vitest.unit.ts", ""},
+		{"vitest run --project typo -t adds", ""},
+		{"vitest run -- src/typo.test.ts", ""},
+		{"vitest run -t", ""},
+		{"go test ./cmd", ""},
+		{"make -k test", ""},
+		{"bash scripts/test.sh", ""},
+		{"npm test -- -t typo", ""},
+		{"docker exec jest npx vitest run typo", ""},
+		{"pytest -k typo | tail", ""},
+	} {
+		t.Run(tt.command, func(t *testing.T) {
+			got, _ := testSelection(tt.command)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestNoTestsPrettyAndJSON(t *testing.T) {
+	shardedProject(t, "[dev]", `  unit:
+    run: ./vitest run
+`)
+	require.NoError(t, os.WriteFile("vitest", []byte("#!/bin/sh\necho 'No test files found, exiting with code 0'\n"), 0o700))
+	run := func() {
+		code, err := RunTask(TaskOptions{TaskName: "unit", Args: []string{"-t", "typo"}})
+		require.NoError(t, err)
+		require.Zero(t, code)
+	}
+	_, stderr := runCaptured(t, run)
+	details := resultEvent(t, parseEvents(t, stderr)).Details
+	const want = "No tests ran: nothing matched -t 'typo'. Check the filter."
+	assert.Equal(t, want, details["message"])
+	withPrettyOutput(t)
+	stdout, stderr := runCaptured(t, run)
+	assert.Contains(t, stdout+stderr, want)
+}

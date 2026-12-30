@@ -31,15 +31,7 @@ func (c *Collector) CollectSnapshot(ctx context.Context) []HostResult {
 
 	var wg sync.WaitGroup
 	for i, alias := range aliases {
-		wg.Add(1)
-		go func(idx int, alias string) {
-			defer wg.Done()
-
-			hostCtx, cancel := context.WithTimeout(ctx, c.timeout+snapshotInterval)
-			defer cancel()
-
-			results[idx] = c.snapshotOne(hostCtx, alias)
-		}(i, alias)
+		wg.Go(func() { results[i] = c.snapshotOne(ctx, alias) })
 	}
 	wg.Wait()
 
@@ -49,6 +41,9 @@ func (c *Collector) CollectSnapshot(ctx context.Context) []HostResult {
 
 // snapshotOne runs the double-sampling snapshot command against a single host.
 func (c *Collector) snapshotOne(ctx context.Context, alias string) HostResult {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout+snapshotInterval)
+	defer cancel()
+
 	result := HostResult{Alias: alias}
 
 	select {

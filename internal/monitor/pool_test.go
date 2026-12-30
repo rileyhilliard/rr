@@ -1,12 +1,16 @@
 package monitor
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewPool(t *testing.T) {
@@ -78,4 +82,22 @@ func TestPoolConcurrency(t *testing.T) {
 	}
 
 	pool.Close()
+}
+
+// Even a single address goes through the host probe, so the monitor can
+// report which alias failed and why.
+func TestPool_SingleAddressKeepsProbeError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("RR_TEST_SSH_KEY", filepath.Join(t.TempDir(), "missing"))
+	pool := NewPool(map[string]config.Host{"box": {SSH: []string{"lan"}}}, time.Second)
+	t.Cleanup(pool.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	for name, address := range map[string]string{"box": "lan", "direct": "direct"} {
+		_, err := pool.Get(ctx, name)
+		var probe *host.ProbeError
+		require.ErrorAs(t, err, &probe)
+		assert.Equal(t, address, probe.SSHAlias)
+	}
 }

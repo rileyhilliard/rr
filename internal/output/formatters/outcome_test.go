@@ -1,6 +1,7 @@
 package formatters
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -201,7 +202,7 @@ func TestParseRunOutcome_UnknownFormat(t *testing.T) {
 // runs: a command that executed zero tests previously reported success with
 // no signal at all in the envelope. The "must not flag" cases matter as much
 // as the positive ones - flagging an intentional zero-test run
-// (--collect-only) or a normal dev-loop invocation (go test -run NoMatch)
+// (--collect-only or go test -run ^$)
 // would be a false red.
 func TestParseRunOutcome_NoTests(t *testing.T) {
 	tests := []struct {
@@ -241,8 +242,8 @@ func TestParseRunOutcome_NoTests(t *testing.T) {
 			want:    false,
 		},
 		{
-			name:    "go test -run with no match is a normal dev loop",
-			command: "go test ./internal/lock/... -run TestNope",
+			name:    "go test -run with a plain ok line ran tests",
+			command: "go test ./internal/lock/... -run TestLock",
 			output:  "ok  \tgithub.com/example/lock\t0.002s",
 			want:    false,
 		},
@@ -275,6 +276,48 @@ func TestParseRunOutcome_NoTests(t *testing.T) {
 			command: "node --test '--test-name-pattern=ZZnone'",
 			output:  "✔ test/cart.test.js (41.2ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 48.1\n",
 			want:    true,
+		},
+		{
+			name:    "a pytest filter deselects every test",
+			command: "pytest py -k typo",
+			output:  "collected 3 items / 3 deselected / 0 selected\n\n============================ 3 deselected in 0.00s =============================\n",
+			want:    true,
+		},
+		{
+			name:    "a pytest filter deselects every test, quietly",
+			command: "pytest py -q -k typo",
+			output:  "\n3 deselected in 0.00s\n",
+			want:    true,
+		},
+		{
+			name:    "a pytest filter leaves only an expected failure",
+			command: "pytest py -k known",
+			output:  "collected 3 items / 2 deselected / 1 selected\n\n================== 2 deselected, 1 xfailed in 0.01s ==================\n",
+			want:    false,
+		},
+		{
+			name:    "pytest lists the tests a filter leaves",
+			command: "pytest py -q --co -k typo",
+			output:  "\nno tests collected (3 deselected) in 0.00s\n",
+			want:    false,
+		},
+		{
+			name:    "a jest name filter matches no test",
+			command: "npx jest jst/a.test.js -t typo",
+			output:  "Test Suites: 1 skipped, 0 of 1 total\nTests:       3 skipped, 3 total\nSnapshots:   0 total\nTime:        0.08 s, estimated 1 s\nRan all test suites matching jst/a.test.js with tests matching \"typo\".\n",
+			want:    true,
+		},
+		{
+			name:    "a jest suite that skips on purpose",
+			command: "npx jest jst/a.test.js",
+			output:  "Test Suites: 1 skipped, 0 of 1 total\nTests:       3 skipped, 3 total\n",
+			want:    false,
+		},
+		{
+			name:    "a jest file doesn't load and the filter skips the others",
+			command: "npx jest -t typo",
+			output:  "Test Suites: 1 failed, 1 skipped, 1 of 2 total\nTests:       3 skipped, 3 total\n",
+			want:    false,
 		},
 		{
 			name:    "a script that mentions missing tests is not a test run",
@@ -784,4 +827,107 @@ func TestTotalSummary(t *testing.T) {
 
 	total, _ = TotalSummary([]Outcome{empty, empty})
 	assert.Equal(t, TestSummary{NoTests: true}, total)
+}
+
+func TestParseRunOutcome_GoRunFilter(t *testing.T) {
+	const (
+		a       = "ok  \tdemo/a\t0.158s [no tests to run]\n"
+		b       = "ok  \tdemo/b\t0.158s [no tests to run]\n"
+		c       = "?   \tdemo/c\t[no test files]\n"
+		failure = "--- FAIL: TestFail (0.00s)\nFAIL\nFAIL\tdemo/b\t0.070s\nFAIL\n"
+	)
+	tests := []struct {
+		name, command, log string
+		noTests, piped     bool
+	}{
+		{"one package", "go test ./a -run X", a, true, false},
+		{"several packages", "go test ./a ./b -run=X", a + b, true, false},
+		{"one match", "go test ./a ./b -run B", a + "ok  \tdemo/b\t0.068s\n", false, false},
+		{"two dashes", "go test ./a --run X", a, true, false},
+		{"two dashes and =", "go test ./a --test.run=X", a, true, false},
+		{"no test files mixed in", "go test ./a ./c -test.run X", a + c, true, false},
+		{"verbose", "go test ./a -v -run X", "testing: warning: no tests to run\nPASS\n" + a, true, false},
+		{"quoted pattern", "go test ./a -run '^(X|Y)$' -count=1", a, true, false},
+		{"cached", "go test ./a -test.run=X", "ok  \tdemo/a\t(cached) [no tests to run]\n", true, false},
+		{"coverage", "go test ./a -cover -run X", "ok  \tdemo/a\t0.158s\tcoverage: 0.0% of statements [no tests to run]\n", true, false},
+		{"intentional", "go test ./a -run '^$'", a, false, false},
+		{"benchmark", "go test ./a -run '^$' -bench .", "PASS\nok  \tdemo/a\t0.066s\n", false, false},
+		{"unfiltered", "go test ./empty", "ok  \tdemo/empty\t0.068s [no tests to run]\n", false, false},
+		{"failure", "go test ./a ./b -run Fail", a + failure, false, false},
+		{"pipe", "go test ./... -run X | tee log", a + b + c, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ParseRunOutcome(tt.command, "", []byte(tt.log))
+			assert.Equal(t, tt.noTests, got.NoTests, "NoTests")
+			assert.Equal(t, tt.piped, got.PipedExitCode, "PipedExitCode")
+		})
+	}
+}
+
+// The logs are what the runners printed for a small project, with the project's
+// directory renamed.
+func TestParseRunOutcome_TestFiles(t *testing.T) {
+	location := func(f output.TestFailure) string {
+		return fmt.Sprintf("%s at %s:%d in %q", f.TestName, f.File, f.Line, f.OwnFile())
+	}
+	for _, tt := range []struct {
+		name, command, log string
+		want               []string
+	}{
+		{"jest", "npx jest jst", "jest-failures.txt", []string{
+			`Test suite failed to run at jst/load.test.js:1 in "jst/load.test.js"`,
+			`c at jst/[id]/c.test.js:1 in "jst/[id]/c.test.js"`,
+			`cart › adds at jst/a.test.js:1 in "jst/a.test.js"`,
+			`top at jst/a.test.js:2 in "jst/a.test.js"`,
+		}},
+		{"pytest", "pytest py", "pytest-fixture-error.txt", []string{
+			`test_x at py/tests/conftest.py:4 in "py/tests/test_a.py"`,
+			`test_y at py/tests/test_a.py:9 in "py/tests/test_a.py"`,
+		}},
+		{"playwright", "npx playwright test pw/app", "playwright-load-error.txt", []string{
+			`pw/lib/helper.ts at pw/lib/helper.ts:1 in ""`,
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log, err := os.ReadFile("testdata/" + tt.log)
+			require.NoError(t, err)
+			var got []string
+			for _, failure := range ParseRunOutcome(tt.command, "", log).Failures {
+				got = append(got, location(failure))
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("pytest without its short summary", func(t *testing.T) {
+		log, err := os.ReadFile("testdata/pytest-fixture-error.txt")
+		require.NoError(t, err)
+		report, _, _ := strings.Cut(string(log), "=========================== short test summary")
+		failures := ParseRunOutcome("pytest py", "", []byte(report)).Failures
+		require.Len(t, failures, 2)
+		assert.Equal(t, `test_x at py/tests/conftest.py:4 in ""`, location(failures[0]))
+		assert.Equal(t, `test_y at py/tests/test_a.py:5 in "py/tests/test_a.py"`, location(failures[1]))
+	})
+}
+
+func TestParseRunOutcome_JestSuiteNames(t *testing.T) {
+	const block = "  ● adds\n\n    boom\n\n"
+	for _, tt := range []struct{ name, suite, frame, want string }{
+		{"slow suite", "jst/a.test.js (5.283 s)", "/home/dev/shop/jst/a.test.js:3:9", "jst/a.test.js:3"},
+		{"memory", "jst/a.test.js (5.283 s, 40 MB heap size)", "jst/a.test.js:3:9", "jst/a.test.js:3"},
+		{"project name", "unit jst/a.test.js", "jst/a.test.js:3:9", "jst/a.test.js:3"},
+		{"space in the path", "our team/a.test.js", "our team/a.test.js:3:9", "our team/a.test.js:3"},
+		{"failed in a helper", "jst/a.test.js", "jst/helper.js:3:9", "jst/a.test.js:0"},
+		{"project name, failed in a helper", "unit jst/a.test.js", "jst/helper.js:3:9", ":0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := "FAIL " + tt.suite + "\n" + block + "      at Object.<anonymous> (" + tt.frame + ")\n\n" +
+				"Test Suites: 1 failed, 1 total\nTests:       1 failed, 2 skipped, 1 todo, 4 passed, 8 total\n"
+			o := ParseRunOutcome("npx jest", "", []byte(log))
+			require.Len(t, o.Failures, 1)
+			assert.Equal(t, tt.want, fmt.Sprintf("%s:%d", o.Failures[0].File, o.Failures[0].Line))
+			assert.Equal(t, TestSummary{Passed: 4, Failed: 1, Skipped: 3}, *o.Summary)
+		})
+	}
 }

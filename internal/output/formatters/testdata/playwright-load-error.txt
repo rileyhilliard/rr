@@ -1,0 +1,12 @@
+
+Error: bad helper
+
+   at pw/lib/helper.ts:1
+
+> 1 | throw new Error('bad helper')
+    |       ^
+  2 |
+    at Object.<anonymous> (/home/dev/shop/pw/lib/helper.ts:1:7)
+    at Object.<anonymous> (/home/dev/shop/pw/app/load.spec.ts:1:1)
+
+

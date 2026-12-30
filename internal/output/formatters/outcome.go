@@ -50,6 +50,7 @@ func TotalSummary(outcomes []Outcome) (total TestSummary, ok bool) {
 		total.Skipped += s.Skipped
 		total.Errors += s.Errors
 		total.NoTests = total.NoTests && s.NoTests
+		total.Incomplete = total.Incomplete || s.Incomplete
 	}
 	if !ok {
 		return TestSummary{}, false
@@ -116,9 +117,8 @@ func describeRun(provider output.TestSummaryProvider, exitCode int) string {
 	return fmt.Sprintf("%d passed, %d failed, %d skipped, %d errors", passed, failed, skipped, errs)
 }
 
-// ParseRunOutcome detects the test framework from the command and its
-// output (the run log) and extracts counts, failures, and the no-tests
-// signal in one pass. Returns a zero Outcome when no framework matches.
+// ParseRunOutcome reads the tests run by a command and its scripts.
+// It returns a zero Outcome when no framework matches.
 // projectDir is the local copy of the project, or "" when there is none.
 func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 	var o Outcome
@@ -129,25 +129,71 @@ func ParseRunOutcome(command, projectDir string, log []byte) Outcome {
 	// without this every line keeps a \r, which patterns anchored on $ miss
 	// and failure names and messages carry.
 	log = bytes.ReplaceAll(log, []byte("\r\n"), []byte("\n"))
+	lines := strings.Split(string(log), "\n")
+	commands := commandsIn(command, lines)
+	layout := findRuns(lines, commands)
+	runs := layout.runs
+	if layout.cleared {
+		// A report printed by a test can outscore the suite that ran it.
+		log = []byte(strings.Join(lines, "\n"))
+	}
 	formatter := detectFormatter(command, log)
-	if formatter == nil {
-		return o
+	if len(runs) < 2 {
+		if formatter == nil {
+			return o
+		}
+		o = invocation{formatter, command, lines}.parse(projectDir)
+		if o.Summary != nil {
+			o.Summary.Incomplete = layout.unsure
+		}
+	} else {
+		primary := ""
+		if formatter != nil {
+			primary = formatter.Name()
+		}
+		selected, incomplete := selectRuns(runs, lines, command, primary, commands)
+		o = combineRuns(selected, projectDir, incomplete || layout.unsure)
 	}
-
-	if aware, ok := formatter.(commandAwareFormatter); ok {
-		aware.ReadCommand(command, projectDir)
-	}
-	for _, line := range strings.Split(string(log), "\n") {
-		formatter.ProcessLine(line)
-	}
-
-	if summary, ok := summarize(formatter, command); ok {
-		o.Summary = &summary
-		o.NoTests = summary.NoTests
-		o.PipedExitCode = (summary.NoTests || summary.Failed+summary.Errors > 0) && util.PipeHidesExitCode(command)
-	}
-	if provider, ok := formatter.(output.TestSummaryProvider); ok {
-		o.Failures = provider.GetTestFailures()
+	if s := o.Summary; s != nil {
+		o.NoTests = s.NoTests
+		o.PipedExitCode = (s.NoTests || s.Failed+s.Errors > 0) && util.PipeHidesExitCode(command)
 	}
 	return o
+}
+
+func (run invocation) parse(projectDir string) Outcome {
+	if aware, ok := run.formatter.(commandAwareFormatter); ok {
+		aware.ReadCommand(run.command, projectDir)
+	}
+	for _, line := range run.lines {
+		run.formatter.ProcessLine(line)
+	}
+	provider, ok := run.formatter.(output.TestSummaryProvider)
+	if !ok {
+		return Outcome{}
+	}
+	results := resultsOf(provider)
+	o := Outcome{Failures: results.failures}
+	if summary, ok := results.summarize(run.formatter, run.command); ok {
+		o.Summary = &summary
+	}
+	return o
+}
+
+func combineRuns(runs []invocation, projectDir string, incomplete bool) Outcome {
+	var combined Outcome
+	outcomes := make([]Outcome, 0, len(runs))
+	for _, run := range runs {
+		o := run.parse(projectDir)
+		if o.Summary == nil && !hasIntentionalZeroFlag(run.command) {
+			incomplete = true
+		}
+		outcomes = append(outcomes, o)
+		combined.Failures = append(combined.Failures, o.Failures...)
+	}
+	if total, ok := TotalSummary(outcomes); ok {
+		total.Incomplete = total.Incomplete || incomplete
+		combined.Summary = &total
+	}
+	return combined
 }

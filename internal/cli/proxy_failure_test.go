@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
 )
 
@@ -100,4 +102,21 @@ func TestDoctorProbeOutput_JumpHostFailure(t *testing.T) {
 	assert.Equal(t, "Hostname not found via jump host 'bastion'", formatProbeError(err))
 	suggestion := getSSHErrorSuggestion(err, "m1-tailscale")
 	assert.Equal(t, "The failure was in its jump host 'bastion'. Check that first, then try: ssh -v m1-tailscale", suggestion)
+}
+
+func TestConnectDoctorHosts_FailedAliasesKeepBothReasons(t *testing.T) {
+	withJumpHostConfig(t, "vpn")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	require.NoError(t, ln.Close())
+	lan := ln.Addr().String()
+	hosts := map[string]config.Host{"mini": {SSH: []string{lan, "vpn"}}}
+
+	conns, failures := connectDoctorHosts([]string{"mini"}, hosts, nil)
+	defer closeDoctorConnections(conns)
+	require.Error(t, failures["mini"])
+	result := ErrorToJSON(failures["mini"])
+	assert.Equal(t, ErrCodeSSHConnectionFail, result.Code)
+	assert.Contains(t, result.Cause, "probe "+lan+" failed: connection refused")
+	assert.Contains(t, result.Cause, "probe vpn failed: hostname not found via jump host 'bastion'")
 }

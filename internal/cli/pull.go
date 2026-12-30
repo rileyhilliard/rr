@@ -80,6 +80,12 @@ func Pull(opts PullOptions) error {
 		spinner.Fail()
 		return err
 	}
+	// rsync logs in by itself and can wait on a hung host for good. Ask first,
+	// which also tells later commands that this host answers.
+	if _, err := conn.Ask(context.Background(), answerLimit, "true"); err != nil {
+		spinner.Fail()
+		return err
+	}
 	spinner.Success()
 	phaseDisplay.RenderSuccess("Connected to "+conn.Alias, time.Since(connectStart))
 

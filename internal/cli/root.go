@@ -8,6 +8,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/spf13/cobra"
@@ -105,6 +106,9 @@ func run() int {
 // reportCommandError prints a command's error in the active output mode and
 // returns the exit code for it.
 func reportCommandError(err error) int {
+	if errors.IsCode(err, errors.ErrRateLimited) {
+		return reportLookRefusal(err)
+	}
 	// In structured mode, emit JSON error to stderr
 	if !PrettyMode() {
 		emitStructuredError(err)
@@ -357,6 +361,9 @@ func init() {
 
 	// Set up styled warning handler for sshutil package
 	sshutil.WarningHandler = ui.PrintWarning
+	if logins.Default != nil {
+		logins.Default.Notice = loginNotice
+	}
 
 	// Set up a pre-run hook to apply global flags
 	originalPreRun := rootCmd.PersistentPreRun

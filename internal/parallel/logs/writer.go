@@ -26,6 +26,8 @@ type SummaryJSON struct {
 	StartTime   time.Time        `json:"start_time"`
 	EndTime     time.Time        `json:"end_time"`
 	Duration    string           `json:"duration"`
+	DurationS   float64          `json:"duration_s"`
+	Timing      parallel.Timing  `json:"timing"`
 	Passed      int              `json:"passed"`
 	Failed      int              `json:"failed"`
 	Skipped     int              `json:"skipped,omitempty"`
@@ -40,6 +42,7 @@ type TaskResultJSON struct {
 	Host      string    `json:"host"`
 	ExitCode  int       `json:"exit_code"`
 	Duration  string    `json:"duration"`
+	DurationS float64   `json:"duration_s"`
 	StartTime time.Time `json:"start_time"`
 	EndTime   time.Time `json:"end_time"`
 	LogFile   string    `json:"log_file"`
@@ -183,6 +186,8 @@ func (w *LogWriter) WriteSummary(result *parallel.Result, taskName string) error
 		StartTime:   startTime,
 		EndTime:     time.Now(),
 		Duration:    result.Duration.String(),
+		DurationS:   result.Duration.Seconds(),
+		Timing:      result.Timing,
 		Passed:      result.Passed,
 		Failed:      result.Failed,
 		Skipped:     result.Skipped,
@@ -203,6 +208,7 @@ func (w *LogWriter) WriteSummary(result *parallel.Result, taskName string) error
 			Host:      tr.Host,
 			ExitCode:  tr.ExitCode,
 			Duration:  tr.Duration.String(),
+			DurationS: tr.Duration.Seconds(),
 			StartTime: tr.StartTime,
 			EndTime:   tr.EndTime,
 			LogFile:   taskLogFilename(tr.TaskName, tr.TaskIndex),

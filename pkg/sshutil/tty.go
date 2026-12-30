@@ -62,9 +62,7 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
 		}
-		return -1, errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't create an SSH session",
-			"The connection might have dropped. Try reconnecting.")
+		return -1, sessionOpenError(err)
 	}
 	defer session.Close()
 
@@ -108,6 +106,7 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 			` { echo > "$jobs/stopped.$PPID"; } 2>/dev/null; :`
 		cmd = fmt.Sprintf("sh -c %s || exit %d; %s", util.ShellQuote(script), ttyRefused, cmd)
 	}
+	c.observe(session)
 	if err := session.Start(cmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't start: %s", cmd),
@@ -116,7 +115,9 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 
 	done := make(chan error, 1)
 	go func() {
-		done <- session.Wait()
+		err := session.Wait()
+		c.ObserveStatus(err)
+		done <- err
 	}()
 
 	stopResize := make(chan struct{})

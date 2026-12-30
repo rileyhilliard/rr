@@ -81,7 +81,7 @@ func TestHostLoop_IdleHostStartsOverForATaskThatComesBack(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	setups := filepath.Join(t.TempDir(), "setups")
 	var counter syncCounter
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "moves" {
 			f.until("b runs its task and unlocks", func() bool { return f.ended(2) && !f.isLocked("b") }) // setup and quick
 			return noTool("a")
@@ -108,7 +108,7 @@ func TestHostLoop_TaskComesBackAfterTheLockWaitEnded(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	held := f.hold("b")
 	f.dialing["a"] = func() { f.until("b waits for its lock", f.waiting("b")) }
-	check := func(conn *host.Connection, _ TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, _ TaskInfo) error {
 		if conn.Name != "a" {
 			return nil
 		}
@@ -146,7 +146,7 @@ func TestHostLoop_BusyHostSyncsOnce(t *testing.T) {
 
 func TestHostLoop_AfterTaskRunsUnderTheLock(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
-	conn, err := f.connect("a", f.hosts["a"])
+	conn, err := f.connect(t.Context(), "a", f.hosts["a"])
 	require.NoError(t, err)
 	var after []string
 	result := f.run(context.Background(), Config{AfterTask: func(_ context.Context, task TaskInfo, result TaskResult) {
@@ -249,7 +249,7 @@ func TestClaimHost_FailsWhenTheLockIsGone(t *testing.T) {
 	orch.connect = f.connect
 	w := &hostWorker{orchestrator: orch, hostName: "a", host: f.hosts["a"]}
 	defer w.close()
-	require.NoError(t, w.ensureConnection())
+	require.NoError(t, w.ensureConnection(t.Context()))
 	require.NoError(t, w.acquireLock(t.Context(), func() {}))
 	require.NoError(t, w.claimHost("one"))
 
@@ -379,7 +379,7 @@ func TestHostLoop_ConnectionLostDuringTheToolCheck(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a")
 	var lost atomic.Bool
 	f.dead["a"] = lost.Load
-	result := f.run(context.Background(), Config{CheckTask: func(*host.Connection, TaskInfo) error {
+	result := f.run(context.Background(), Config{CheckTask: func(context.Context, *host.Connection, TaskInfo) error {
 		lost.Store(true)
 		return noTool("a")
 	}}, []string{"a"}, TaskInfo{Name: "one", Command: "true"})
@@ -396,7 +396,7 @@ func TestHostLoop_FailedReleaseIsTriedAgain(t *testing.T) {
 	f.refuse["b"] = func(cmd string) bool {
 		return f.ended(1) && strings.Contains(cmd, "rm -rf") && refused.Add(1) <= 1
 	}
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "moves" {
 			f.until("b fails to unlock", func() bool { return refused.Load() > 0 })
 			return noTool("a")

@@ -102,6 +102,7 @@ func (c *HostConnectivityCheck) probe() CheckResult {
 		// All aliases failed
 		suggestion := fmt.Sprintf("%s may be offline or firewalled", c.HostName)
 		if len(c.Results) > 0 && c.Results[0].Error != nil {
+			var refused *errors.Error
 			if probeErr, ok := c.Results[0].Error.(*host.ProbeError); ok {
 				switch probeErr.Reason {
 				case host.ProbeFailRefused:
@@ -110,6 +111,14 @@ func (c *HostConnectivityCheck) probe() CheckResult {
 					suggestion = authSuggestion(probeErr)
 				case host.ProbeFailTimeout:
 					suggestion = "Host may be offline or blocked by firewall"
+				}
+			} else if stderrors.Is(c.Results[0].Error, sshutil.ErrNoAnswer) && stderrors.As(c.Results[0].Error, &refused) {
+				// rr didn't try the host: it's waiting for it to recover.
+				return CheckResult{
+					Name:       c.Name(),
+					Status:     StatusFail,
+					Message:    fmt.Sprintf("%s: %s", c.HostName, refused.Message),
+					Suggestion: refused.Suggestion,
 				}
 			}
 		}

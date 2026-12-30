@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -10,8 +11,24 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/internal/monitor"
+	"golang.org/x/term"
 )
+
+func validateMonitorFlags(intervalSet, forSet bool) error {
+	const watch = "Run 'rr monitor --json --interval 5s --for 10m' to follow the hosts."
+	switch {
+	case monitorOnceFlag && (intervalSet || forSet):
+		return errors.New(errors.ErrConfig, "--once can't be used with --interval or --for", watch)
+	case forSet && !monitorJSONFlag:
+		return errors.New(errors.ErrConfig, "--for requires --json", watch)
+	case !monitorOnceFlag && !monitorJSONFlag && !term.IsTerminal(int(os.Stdout.Fd())):
+		return errors.New(errors.ErrConfig, "The monitor dashboard needs a terminal",
+			"Use 'rr monitor --json' to follow the hosts or 'rr monitor --once --json' for one snapshot.")
+	}
+	return nil
+}
 
 // monitorCommand starts the TUI monitoring dashboard.
 // interval is only meaningful when intervalSet is true (--interval flag used);
@@ -34,6 +51,10 @@ func monitorCommand(hostsFilter string, interval time.Duration, intervalSet bool
 	model := monitor.NewModelWithOptions(collector, interval, scope.timeout, scope.order,
 		monitorModelOptions(scope.project))
 
+	if logins.Default != nil {
+		logins.Default.Notice = nil // it would print over the dashboard, which shows hosts as connecting
+	}
+
 	// Run the TUI program with mouse support for scrolling
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err = p.Run()
@@ -44,9 +65,8 @@ func monitorCommand(hostsFilter string, interval time.Duration, intervalSet bool
 	return err
 }
 
-// monitorScope is the resolved set of hosts and settings both monitor modes
-// operate on: the same --hosts filter, monitor.exclude list, timeout, lock
-// config and thresholds, so --once and the TUI never drift apart.
+// monitorScope holds the hosts and settings shared by the dashboard,
+// watch and one-shot snapshot.
 type monitorScope struct {
 	hosts      map[string]config.Host
 	order      []string
@@ -164,7 +184,7 @@ func resolveMonitorScope(hostsFilter string) (*monitorScope, error) {
 
 // newCollector builds a collector wired with the scope's hosts and lock
 // configuration. The per-host timeout is left at the collector default; the
-// TUI enforces scope.timeout itself, and --once applies it explicitly.
+// TUI enforces scope.timeout itself, and the watch and --once set it explicitly.
 func (s *monitorScope) newCollector() *monitor.Collector {
 	collector := monitor.NewCollector(s.hosts)
 	if s.lockCfg != nil {

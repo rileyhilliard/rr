@@ -1,14 +1,17 @@
 package require
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/exec"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
@@ -18,17 +21,23 @@ import (
 // (a failed setup command or host shell: non-zero exit).
 const notFoundMarker = "rr-require: not found"
 
+// checkLimit is how long one lookup may take. It runs the user's rc files and
+// setup_commands first, which can need longer than rr's own commands. A var so
+// tests can shorten it.
+var checkLimit = time.Minute
+
 // CheckRequirement verifies a single tool exists on the remote host.
 // Uses "command -v <tool>" which is POSIX-compliant and works across shells.
 //
-// With a host config, the lookup runs the way rr runs commands there (rc
-// files, the host's setup_commands, its shell), so a tool those put on PATH
-// counts as present. The cd into the project dir is soft: the dir doesn't
-// exist before the first sync. A nil host runs the bare lookup.
+// The lookup runs the way rr runs commands there (rc files, the host's
+// setup_commands, its shell), so a tool those put on PATH counts as present.
+// The cd into the project dir is soft: the dir doesn't exist before the first
+// sync.
 //
 // The error is non-nil when the lookup couldn't run (the host's shell or
-// setup_commands failed), which would otherwise read as every tool missing.
-func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) (CheckResult, error) {
+// setup_commands failed), which would otherwise read as every tool missing. A
+// host that doesn't answer within checkLimit is given up (see host.Within).
+func CheckRequirement(ctx context.Context, conn *host.Connection, tool string) (CheckResult, error) {
 	result := CheckResult{
 		Name:       tool,
 		CanInstall: exec.CanInstallTool(tool),
@@ -42,20 +51,20 @@ func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) 
 
 	// Use "command -v" for POSIX-compliant tool detection
 	cmd := fmt.Sprintf("command -v %s || echo %s", tool, util.ShellQuote(notFoundMarker))
-	if host != nil {
-		env := *host
-		env.Dir = ""
-		if host.Dir != "" {
-			// Relative PATH entries (./node_modules/.bin) resolve from the
-			// project dir, as in a run, once a sync has created it.
-			dir := util.ShellQuotePreserveTilde(config.ExpandRemote(host.Dir))
-			cmd = fmt.Sprintf("{ cd %s 2>/dev/null || true; } && %s", dir, cmd)
-		}
-		cmd = exec.BuildRemoteCommand(cmd, &env)
+	env := conn.Host
+	env.Dir = ""
+	if conn.Host.Dir != "" {
+		// Relative PATH entries (./node_modules/.bin) resolve from the
+		// project dir, as in a run, once a sync has created it.
+		dir := util.ShellQuotePreserveTilde(config.ExpandRemote(conn.Host.Dir))
+		cmd = fmt.Sprintf("{ cd %s 2>/dev/null || true; } && %s", dir, cmd)
 	}
-	stdout, stderr, exitCode, err := client.Exec(cmd)
+	answer, err := conn.Ask(ctx, checkLimit, exec.BuildRemoteCommand(cmd, &env))
 
 	if err != nil {
+		if stderrors.Is(err, sshutil.ErrNoAnswer) {
+			return result, err // it names the host and says what to do
+		}
 		if sshutil.IsConnectionLost(err) {
 			return result, errors.WrapWithCode(err, errors.ErrSSH,
 				fmt.Sprintf("Lost the connection while checking for %s", tool),
@@ -72,10 +81,10 @@ func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) 
 			fmt.Sprintf("Couldn't check for %s on the host", tool),
 			"Try again, or check on the host yourself: command -v "+tool)
 	}
-	if exitCode != 0 {
-		detail := strings.TrimSpace(string(stderr))
+	if answer.ExitCode != 0 {
+		detail := strings.TrimSpace(string(answer.Stderr))
 		if detail == "" {
-			detail = fmt.Sprintf("exit code %d", exitCode)
+			detail = fmt.Sprintf("exit code %d", answer.ExitCode)
 		}
 		return result, errors.New(errors.ErrExec,
 			fmt.Sprintf("Couldn't check requirements on the host: %s", detail),
@@ -84,27 +93,26 @@ func CheckRequirement(client sshutil.SSHClient, host *config.Host, tool string) 
 
 	// rc files and setup_commands can print before the lookup runs (e.g. "nvm
 	// use" announcing a version); command -v's answer is the last line.
-	out := strings.TrimSpace(string(stdout))
-	answer := out[strings.LastIndex(out, "\n")+1:]
+	out := strings.TrimSpace(string(answer.Stdout))
+	found := out[strings.LastIndex(out, "\n")+1:]
 	// An alias from an rc file isn't expanded when rr runs a command
 	// (non-interactive shell), so it doesn't count.
-	if answer == notFoundMarker || strings.HasPrefix(answer, "alias ") {
+	if found == notFoundMarker || strings.HasPrefix(found, "alias ") {
 		result.Satisfied = false
 		return result, nil
 	}
 
 	result.Satisfied = true
-	result.Path = answer
+	result.Path = found
 	return result, nil
 }
 
 // CheckAll checks all requirements, using cache and parallel execution.
-// host is the host's config (see CheckRequirement); nil for a bare lookup.
 // Returns results for all requirements, including cached ones.
 // Note: Individual check failures are recorded in CheckResult.Satisfied=false,
 // not returned as errors. Errors are only returned for systemic failures (the
 // host's shell or setup_commands failing).
-func CheckAll(client sshutil.SSHClient, host *config.Host, reqs []string, cache *Cache, hostName string) ([]CheckResult, error) {
+func CheckAll(ctx context.Context, conn *host.Connection, reqs []string, cache *Cache) ([]CheckResult, error) {
 	if len(reqs) == 0 {
 		return nil, nil
 	}
@@ -114,7 +122,7 @@ func CheckAll(client sshutil.SSHClient, host *config.Host, reqs []string, cache 
 
 	// Check cache first
 	for i, req := range reqs {
-		if cached, ok := cache.Get(hostName, req); ok {
+		if cached, ok := cache.Get(conn.Name, req); ok {
 			results[i] = cached
 		} else {
 			toCheck = append(toCheck, i)
@@ -141,7 +149,7 @@ func CheckAll(client sshutil.SSHClient, host *config.Host, reqs []string, cache 
 			sem <- struct{}{}        // Acquire semaphore
 			defer func() { <-sem }() // Release semaphore
 
-			result, err := CheckRequirement(client, host, reqs[i])
+			result, err := CheckRequirement(ctx, conn, reqs[i])
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -152,7 +160,7 @@ func CheckAll(client sshutil.SSHClient, host *config.Host, reqs []string, cache 
 				return
 			}
 			results[i] = result
-			cache.Set(hostName, reqs[i], result)
+			cache.Set(conn.Name, reqs[i], result)
 		}(idx)
 	}
 

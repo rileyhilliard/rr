@@ -232,7 +232,7 @@ $ rr test
 ...
 ```
 
-Both aliases are dialed at once. The Tailscale alias answered first, so rr waited the 500ms preference window for `mini-local` and then settled. A dead LAN address costs at most that grace period, not a full probe timeout. Alias failures that arrive before a winner is chosen are listed with a `○`.
+Aliases are tried in order. `mini-local` showed no host key within 500ms, so rr dialed the Tailscale alias too and logged in there. A dead LAN address costs that half second, not a full probe timeout, and the host gets one login. Alias failures that arrive before a winner is chosen are listed with a `○`.
 
 ### Example: Failed Command with Pytest Formatter
 
@@ -890,7 +890,7 @@ flowchart TB
 
 **Core Engine**
 
-- **Host Selector**: Resolve which hosts the project may use, dial each host's SSH aliases in parallel (earlier aliases preferred), cache the connection, handle local fallback. Multi-host load balancing (try-lock each host, wait when all are busy) lives in `internal/cli/loadbalance.go`.
+- **Host Selector**: Resolve which hosts the project may use, try each host's SSH aliases in order, with one login per connection, cache the connection, handle local fallback. Multi-host load balancing (try-lock each host, wait when all are busy) lives in `internal/cli/loadbalance.go`.
 - **Sync Engine**: Build the rsync command with excludes/preserves and `.gitignore` filters, invalidate stale install dirs, write the `.rr-source` provenance marker, remove synced dirs nothing needs any more, show progress
 - **Command Executor**: Execute commands via SSH or locally, handle streaming output, run task steps
 - **Lock Manager**: Acquire/release the per-host lock, heartbeat while held, reclaim stale and dead-holder locks, handle timeout
@@ -1031,7 +1031,7 @@ sequenceDiagram
     rect rgb(20, 83, 45)
         Note over CLI,Host: Phase 2: Select Host + Connect
         CLI->>Host: Select(preferredHost)
-        Host->>Host: DialAliases (all aliases in parallel, earlier preferred)
+        Host->>Host: DialAliases (in order, one login)
         Host-->>CLI: Connection (or local fallback)
     end
 
@@ -1073,7 +1073,7 @@ sequenceDiagram
 
 **Phase summary:**
 1. **Load Config** - Find and parse `.rr.yaml` (walking up from the cwd) and `~/.rr/config.yaml`, then decide the execution target once (`resolveExecTarget` in `internal/cli/target.go`). `--local` and local mode skip host selection and report a connect `complete` event with `details.reason` `local_flag` or `local_mode`; they need no hosts configured. With a local host in the global config they run on its connection (`host.LocalRunConnection`), so they lock it and skip sync as `in_place`; without one they run bare, with no lock and sync skipped as `local`
-2. **Select Host** - Dial the host's SSH aliases in parallel, keep the preferred winner
+2. **Select Host** - Dial the host's SSH aliases in order and log in to the first that works
 3. **Acquire Lock** - Take the per-host lock and start the 30s heartbeat
 4. **Check Requirements** - Verify `require:` tools exist on the remote; fail with `DEPENDENCY_MISSING` and a pointer to `rr provision`
 5. **Sync Files** - `SyncWithOptions` deletes invalidated install dirs, writes `.rr-source` before and after it rsyncs the project root (before, so that another machine's cleanup never takes the directory for an unused one mid-sync), and runs a prune pass, reporting each through `SyncOptions` callbacks. Every caller (`rr run`, `rr sync`, parallel workers) gets all of these steps
@@ -1094,7 +1094,7 @@ The watcher can't know a command before its pid has gone to rr and back, so rr c
 
 ### Host Selection Flow
 
-The host selector (`internal/host/selector.go`) resolves a host, then races that host's SSH aliases through `DialAliases` (`internal/host/dial.go`). A host with `local: true` skips the dial: its connection carries a `LocalClient` (`internal/host/local.go`), which implements `sshutil.SSHClient` by running commands under the local shell, so the lock, requirement checks, command building and parallel workers treat it like any remote host. `Connection.InPlace()` (a local host or bare local execution) is what sync, prune and path rewriting check to skip themselves, and what switches pulls to a local copy; `config.ResolveHosts` sets a local host's `dir` to the project root. Runs rr puts on this machine by itself (`--local`, local mode, a fallback) get their connection from `host.LocalRunConnection`: the local host's connection when `config.LocalHost` finds one, with `LocalReason` set so the reason still reaches the output, or a bare `IsLocal` connection named `local` with no host config, client or lock. The selector gets the local host through `SetLocalHost`, so a fallback from an unreachable remote never carries that remote's config. `findAvailableHost` won't fall back while the local host is locked (`machineBusy`, through `host.LocalMachineConnection`).
+The host selector (`internal/host/selector.go`) resolves a host, then tries that host's SSH aliases through `DialAliases` (`internal/host/dial.go`). A host with `local: true` skips the dial: its connection carries a `LocalClient` (`internal/host/local.go`), which implements `sshutil.SSHClient` by running commands under the local shell, so the lock, requirement checks, command building and parallel workers treat it like any remote host. `Connection.InPlace()` (a local host or bare local execution) is what sync, prune and path rewriting check to skip themselves, and what switches pulls to a local copy; `config.ResolveHosts` sets a local host's `dir` to the project root. Runs rr puts on this machine by itself (`--local`, local mode, a fallback) get their connection from `host.LocalRunConnection`: the local host's connection when `config.LocalHost` finds one, with `LocalReason` set so the reason still reaches the output, or a bare `IsLocal` connection named `local` with no host config, client or lock. The selector gets the local host through `SetLocalHost`, so a fallback from an unreachable remote never carries that remote's config. `findAvailableHost` won't fall back while the local host is locked (`machineBusy`, through `host.LocalMachineConnection`).
 
 ```mermaid
 flowchart TB
@@ -1102,11 +1102,11 @@ flowchart TB
     cached -->|Yes| done([Return connection])
     cached -->|No| load[Resolve host<br/>--host, project hosts list, or first global host]
 
-    load --> dial[Dial every SSH alias in parallel<br/>probe_timeout each, default 2s]
+    load --> dial[Dial the SSH aliases in order<br/>next one after a failure or 500ms of silence<br/>probe_timeout each, default 2s]
 
     dial --> result{Any alias<br/>connected?}
 
-    result -->|Yes| grace[Wait up to 500ms for an<br/>earlier-listed alias to win]
+    result -->|Yes| grace[Log in to one alias at a time]
     grace --> connected[Connected<br/>close losing dials]
     result -->|All failed| fallback{Local fallback<br/>enabled?}
 
@@ -1130,11 +1130,21 @@ flowchart TB
     style fallback fill:#374151,stroke:#9ca3af,stroke-width:2px,color:#e5e7eb
 ```
 
+**Hosts that don't answer** (`internal/host/answer.go`): a host can accept SSH and then answer nothing. `Connection.Ask` and `host.Within` give each of rr's own commands `AnswerLimit` (20s) and close the connection of a host that takes longer, so later commands on it fail at once with the same error. That error wraps `sshutil.ErrNoAnswer`, and callers treat the host like one they can't reach. The user's command has no limit. The heartbeat runs beside it, so a heartbeat that times out never closes the connection.
+
+**Login limits** (`internal/logins`): a loop around rr commands once hung a shared host, because every login runs the host's banner and login scripts. So each dial asks `logins.Default` first, by `ssh` entry. There are three rules, and no setting that turns them off:
+
+- 20 logins within a minute are free, and further ones wait, one every 3 seconds.
+- A login after which no command came back within 5 seconds is unanswered. After two in a row nobody logs in for 30 seconds, and then one rr may try. An answer clears it. A probe (`rr doctor`, `rr status`, `rr host add`) logs in without running a command, so it's never unanswered and clears nothing. After two unanswered logins it gets one login per 30 seconds of its own, which shows when a host is back.
+- `rr ps`, `rr status` and `rr monitor --once` are refused with `RATE_LIMITED` after 20 looks at a host within a minute (`internal/cli/looks.go`). They only read, so an error that names a better command costs nothing. Commands that do work wait instead, since another agent may have used up the logins. Ctrl+C ends the wait (`host.DialOptions.Context`), and then neither another host nor the local fallback is tried.
+
+The state is one empty file per login in `~/.rr/logins` (or a private directory under the temp directory), with the record in its name, so a killed rr still counts. If neither can be written, rr warns once and goes on without limits.
+
 **Selection logic:**
 1. Reuse the cached connection if it is for the requested host and answers a `keepalive@openssh.com` request
 2. Resolve the host: `--host`, else the project's `hosts:` list (or `host:`), else all global hosts in alphabetical order
-3. Dial all of the host's SSH aliases at once (e.g., `[mini-local, mini-tailscale]`) with `probe_timeout` (default 2s, `--probe-timeout` overrides)
-4. If a later alias connects first, wait up to 500ms (`DefaultPreferenceGrace`) for an earlier one, so LAN beats VPN when both work without a dead LAN address adding a full timeout
+3. Dial the host's SSH aliases in order (e.g., `[mini-local, mini-tailscale]`) with `probe_timeout` each (default 2s, `--probe-timeout` overrides). The next alias starts when one fails or hasn't shown its host key after 500ms (`DefaultPreferenceGrace`), so a dead LAN address doesn't add a full timeout
+4. Log in to one alias at a time, in the same order. Another one gets its turn only when a login fails or takes longer than 10s, which can be a prompt nobody has answered. Every login runs the host's banner and login scripts, so racing them would double that cost
 5. If all fail and `local_fallback` is `on-unreachable` or `always`, execute locally
 6. Otherwise, return one error listing every alias failure
 
@@ -1192,7 +1202,7 @@ A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `
 └── stopped.<pid>          # that shell was told to stop, or runs under --tty
 ```
 
-- **Staleness** is judged by `info.json`'s mtime against the host's own clock, so a client whose clock is off can't take a live lock. It falls back to the `started` field when `stat` fails. The holder's heartbeat touches the file every 30s and keeps trying after an SSH failure, so a lock goes stale (default 90s) when the holder is gone, frozen, or asleep. An SSH connection's sessions are limited (10 by default), so a dependency group runs at most 8 tasks at once to leave the heartbeat one.
+- **Staleness** is judged by `info.json`'s mtime against the host's own clock, so a client whose clock is off can't take a live lock. It falls back to the `started` field when `stat` fails. The holder's heartbeat touches the file every 30s and keeps trying after an SSH failure, so a lock goes stale (default 90s) when the holder is gone, frozen, or asleep. An SSH connection's sessions are limited (10 by default), so a dependency group runs at most 7 tasks at once to leave one for the heartbeat and one for the load samples.
 - **Dead-holder reclaim**: when `info.json` shows the lock came from this machine (matched by a per-machine token, not hostname alone) and its PID is no longer running, the lock is removed without waiting for the stale threshold, once none of its commands runs on the host.
 - **Jobs on record** (`pkg/sshutil/jobs.go`): the holder may be gone, or only asleep, while its command runs on. So each command an SSH run starts, each rsync server, and each command that changes the project directory for a sync writes a job file into the lock directory and then checks that the run's key is still there. A run that takes over removes the key first and then reads the job files, so a command is either found or doesn't start. All of it is part of the shell command that runs the job, so it costs no round trip. `CheckJobs` tells whether any job runs and `StopJobs` stops them (SIGTERM, SIGKILL after 3 seconds). A pid counts only if `ps` says its process is as old as the job file says. What a finished command left in the background isn't a job.
 - **Ctrl+C during a cleanup**: if the canceled command is still running when `rr` ends, `Release` leaves the lock in place with `stopping` set. It counts as an ended holder on every machine: the next run takes it once the command is done, or stops the command after 90 seconds (`leftoverLimit`).
@@ -1368,7 +1378,8 @@ rr/
 │   │   └── update.go            # In-place YAML edits (e.g. add setup_commands)
 │   ├── host/                    # Host selection
 │   │   ├── selector.go          # Selector, caching, local fallback, tag selection
-│   │   ├── dial.go              # Parallel alias dialing with preference grace
+│   │   ├── dial.go              # Tries a host's aliases in order, one login at a time
+│   │   ├── answer.go            # Bounds rr's own commands on a host
 │   │   ├── probe.go             # Probe, categorized ProbeError
 │   │   ├── local.go, local_*.go # LocalClient: runs a local host's commands
 │   │   ├── cache.go             # Connection cache
@@ -1555,7 +1566,9 @@ The pytest, jest (also matches vitest), go test, Playwright, node --test and bun
 - **By score**: pytest, go test and jest score both the command string and the output with `Detect`. The highest score wins, if it's at least 50.
 - **By signature**: Playwright, `node --test` and `bun test` print lines no other runner prints (`Signature`), and count when the log has them. Without such lines the command has to name them (`NamedIn`), and a scored runner goes first. When a log has several runners' output, the one that printed last wins.
 
-The exported helper built on it is `ParseRunOutcome` (`outcome.go`). Parallel runs parse each subtask once and pass the outcomes to `parallel.RenderSummary`. `no_tests` needs positive evidence in the output (for example pytest's `no tests ran`), and commands using flags meant to run nothing (`--collect-only`, `--listTests`, ...) are exempt. `--passWithNoTests` isn't: it only tolerates a run without tests. With a test-name filter, `node --test` prints each file without a selected test as a passing test. The parser leaves out the ones whose name is a path node looks for by default or was given in the command (`nodetest_files.go`). A name that starts with several words, such as `my cart.test.js`, also has to be a file in the local project. Node prints both the same way, so a test titled exactly like such a file is left out too.
+A log can hold several runs, of one runner or of different ones. `findRuns` (`run_boundaries.go`) splits it at each runner's start and closing totals, and `selectRuns` (`run_commands.go`) picks the ones that the command or a script line in the log names. Each is parsed on its own and the counts are added up. A report printed between another run's start and its totals belongs to a test and is left out. When a run has no totals, or the log has a report that nothing names, the summary is `incomplete`.
+
+The exported helper built on it is `ParseRunOutcome` (`outcome.go`). Parallel runs parse each subtask once, as it ends, for its `exec` event and the result, and pass the outcomes to `parallel.RenderSummary`. `no_tests` needs positive evidence in the output (for example pytest's `no tests ran`), and commands using flags meant to run nothing (`--collect-only`, `--listTests`, ...) are exempt. `--passWithNoTests` isn't: it only tolerates a run without tests. With a test-name filter, `node --test` prints each file without a selected test as a passing test. The parser leaves out the ones whose name is a path node looks for by default or was given in the command (`nodetest_files.go`). A name that starts with several words, such as `my cart.test.js`, also has to be a file in the local project. Node prints both the same way, so a test titled exactly like such a file is left out too.
 
 ---
 
@@ -1665,9 +1678,10 @@ rr monitor [flags]
 
 FLAGS
       --hosts string      Filter to specific hosts (comma-separated)
-      --interval string   Refresh interval (default: 1s)
+      --interval string   Refresh interval (dashboard: monitor.interval or 1s, --json: 5s)
+      --json              Write a JSON line per reading (no TUI)
+      --for string        How long to watch with --json (default: 30m)
       --once              Print a single fleet snapshot and exit (no TUI)
-      --json              Output the snapshot as JSON (requires --once)
 ```
 
 **Examples:**
@@ -1682,13 +1696,16 @@ rr monitor --hosts=mini,gpu-box
 # Faster refresh for real-time watching
 rr monitor --interval=500ms
 
-# One-shot snapshot for scripts and agents
+# Follow the hosts from a script or an agent
+rr monitor --json --interval 5s --for 10m
+
+# One look
 rr monitor --once
 rr monitor --once --json
 rr monitor --once --json --hosts=gpu-box
 ```
 
-`--json` without `--once` is rejected: the live dashboard is a TUI with nothing to serialize. The interval floor is 500ms for both the flag and the config value, so a typo can't turn the dashboard into an SSH hammer.
+Without a terminal, `rr monitor` is an error that names `--json` and `--once --json`. The dashboard's interval floor is 500ms for both the flag and the config value, so a typo can't turn it into an SSH hammer. A watch reads every 2 seconds at most, because a reading samples for one.
 
 ### Collection Architecture
 
@@ -1730,7 +1747,7 @@ flowchart TB
 1. **Latency probe** (`echo 1`) measures real network round-trip. Keeping it separate means the reported latency is network time, not collection time.
 2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock's heartbeat and `info.json`. The lock check is the final section of the same command rather than a separate round trip.
 
-**Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool dials all of them in parallel through `host.DialAliases` and keeps the winner, with a short preference grace period so an earlier-listed alias (LAN) can beat a later one (VPN) that answered first. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both. Collection rounds can overlap, so only one dial per host runs at a time and later rounds wait for it.
+**Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool tries them in order through `host.DialAliases` and keeps the first that works. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both. Collection rounds can overlap, so only one dial per host runs at a time and later rounds wait for it.
 
 When a round times out, the pool closes the connection it used and the next round dials a new one. A host that loses power leaves a connection that looks open, and SSH calls on it would block until the OS gives up. If another round has finished on the connection in the meantime, only the slow round's session is closed; a second timeout with no reply in between closes the connection. Overlapping rounds that share a failed dial or a lost connection report it once, so it counts as one failure toward the backoff.
 
@@ -1740,9 +1757,15 @@ When a round times out, the pool closes the connection it used and the next roun
 
 **Platform detection** happens once per connection (`uname -s`) and selects the Linux or macOS variant of the batched command.
 
+### Watch Mode (`--json`)
+
+`rr monitor --json` (`internal/cli/monitor_watch.go`, `Collector.Watch` in `internal/monitor/watch.go`) follows the hosts for scripts and agents. It exists so that nobody loops around `--once`, which logs in to every host again each time: a watch keeps one connection per host.
+
+Every host is sampled with the snapshot command below, independently of the others. A line is written when it's due, whatever the hosts do. A sample that isn't back by then is marked `late` and goes into the next line, and the host gets no new sample until that one has been written. The interval is never a sample's time limit, since a cancelled sample closes the connection. The last line gives the reason the watch ended.
+
 ### Snapshot Mode (`--once`)
 
-`rr monitor --once` is the mode for scripts and agents: no TUI, no alt screen, single exit.
+`rr monitor --once` takes one look: no TUI, no alt screen, single exit.
 
 The design problem is that CPU percent, per-core usage, disk I/O and network throughput are all *rates*, computed from the delta between two counter readings. The dashboard gets its second reading for free on the next tick. A one-shot run has no next tick, so a naive snapshot reports zeros.
 

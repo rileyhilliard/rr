@@ -121,8 +121,8 @@ EOF`
 	assert.Equal(t, "hello world", string(content))
 }
 
-// The two commands that take rr's lock check for themselves why they failed,
-// with an exit code for each reason.
+// The lock command claims the directory only if mkdir succeeds. Its exit
+// code tells a held lock from a directory the host can't create.
 func TestMockClient_Exec_LockCommands(t *testing.T) {
 	client := NewMockClient("testhost")
 	run := func(cmd string) int {
@@ -130,18 +130,20 @@ func TestMockClient_Exec_LockCommands(t *testing.T) {
 		require.NoError(t, err)
 		return code
 	}
-	mkdir := func(dir string) int {
-		return run(`mkdir "` + dir + `" || { [ -d "` + dir + `" ] && exit 73; exit 74; }`)
+	mkdir := func(dir string) string {
+		return `mkdir "` + dir + `" || { [ -d "` + dir + `" ] && exit 73; exit 74; }`
 	}
-	claim := func(content string) int {
-		return run(`f="/tmp/rr.lock/info.json"; set -C; true > "$f" || { [ -f "$f" ] && exit 73; exit 74; }; set +C; printf '%s\n' '` + content + `' > "$f" || exit 74`)
+	claim := func(content string) string {
+		return `f="/tmp/rr.lock/info.json"; set -C; true > "$f" || { [ -f "$f" ] && exit 73; exit 75; }; set +C; printf '%s\n' '` + content + `' > "$f" || exit 75`
 	}
 
-	assert.Equal(t, 0, mkdir("/tmp/rr.lock"), "a new directory is created")
-	assert.Equal(t, 73, mkdir("/tmp/rr.lock"), "an existing one is held")
-	assert.Equal(t, 74, mkdir("/missing/rr.lock"), "one without a parent can't be created")
-	assert.Equal(t, 0, claim(`{"user":"first"}`), "a new file is written")
-	assert.Equal(t, 73, claim(`{"user":"second"}`), "an existing file is held")
+	first := claim(`{"user":"first"}`)
+	second := claim(`{"user":"second"}`)
+	assert.Equal(t, 0, run(mkdir("/tmp/rr.lock")+"\n"+first), "a new directory is created and claimed")
+	assert.True(t, client.GetFS().IsDir("/tmp/rr.lock"))
+	assert.Equal(t, 73, run(mkdir("/tmp/rr.lock")+"\n"+second), "an existing one is held")
+	assert.Equal(t, 74, run(mkdir("/missing/rr.lock")+"\n"+second), "one without a parent can't be created")
+	assert.Equal(t, 73, run(second), "an existing file is held even if mkdir succeeded")
 
 	content, err := client.GetFS().ReadFile("/tmp/rr.lock/info.json")
 	require.NoError(t, err)

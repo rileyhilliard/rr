@@ -2,6 +2,7 @@ package parallel
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"io"
 	"os"
@@ -27,10 +28,18 @@ import (
 // machine that share one lock.dir setting still have separate locks.
 type rootedClient struct {
 	*host.LocalClient
-	root   string
-	onExit func()                // called when a subtask's command has ended
-	dead   func() bool           // whether the connection has died, nil for never
-	refuse func(cmd string) bool // whether a command fails instead of running, nil for never
+	root    string
+	onClose func()                // called when rr closes the connection
+	onExit  func()                // called when a subtask's command has ended
+	dead    func() bool           // whether the connection has died, nil for never
+	refuse  func(cmd string) bool // whether a command fails instead of running, nil for never
+}
+
+func (c *rootedClient) Close() error {
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return c.LocalClient.Close()
 }
 
 func (c *rootedClient) SendRequest(name string, wantReply bool, payload []byte) (bool, []byte, error) {
@@ -58,6 +67,7 @@ type lockFleet struct {
 	roots   map[string]string
 	hosts   map[string]config.Host
 	down    map[string]bool
+	onClose map[string]func()
 	dialing map[string]func()                // runs before the host's dial answers
 	dead    map[string]func() bool           // whether the host's connection has died
 	noSync  map[string]bool                  // hosts rsync can't reach
@@ -72,6 +82,8 @@ type lockFleet struct {
 	requeues map[string]string // host -> subtask it handed on
 	reasons  map[string]RequeueReason
 	causes   map[string]error // host -> why
+
+	warningCount int // warnings can repeat for one host
 }
 
 func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFleet {
@@ -85,6 +97,7 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 		roots:    map[string]string{},
 		hosts:    map[string]config.Host{},
 		down:     map[string]bool{},
+		onClose:  map[string]func(){},
 		dialing:  map[string]func(){},
 		dead:     map[string]func() bool{},
 		noSync:   map[string]bool{},
@@ -102,7 +115,7 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 	return f
 }
 
-func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error) {
+func (f *lockFleet) connect(_ context.Context, name string, h config.Host) (*host.Connection, error) {
 	if wait := f.dialing[name]; wait != nil {
 		wait()
 	}
@@ -114,18 +127,25 @@ func (f *lockFleet) connect(name string, h config.Host) (*host.Connection, error
 		conn.Host.Local = false // so it's synced to over SSH
 		conn.Alias = "rr-test-no-such-host.invalid"
 	}
-	conn.Client = &rootedClient{LocalClient: host.NewLocalClient(), root: f.roots[name], dead: f.dead[name], refuse: f.refuse[name], onExit: func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.finished++
-	}}
+	conn.Client = &rootedClient{
+		LocalClient: host.NewLocalClient(),
+		root:        f.roots[name],
+		onClose:     f.onClose[name],
+		dead:        f.dead[name],
+		refuse:      f.refuse[name],
+		onExit: func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.finished++
+		},
+	}
 	return conn, nil
 }
 
 // hold takes a host's lock as another run would.
 func (f *lockFleet) hold(name string) *lock.Lock {
 	f.t.Helper()
-	conn, err := f.connect(name, f.hosts[name])
+	conn, err := f.connect(f.t.Context(), name, f.hosts[name])
 	require.NoError(f.t, err)
 	held, err := lock.TryAcquire(conn, f.lockCfg, "other run")
 	require.NoError(f.t, err)
@@ -186,6 +206,7 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 	cfg.OnLockWarn = func(name, msg string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.warningCount++
 		f.warnings[name] = msg
 	}
 	cfg.OnRequeue = func(task, name string, reason RequeueReason, cause error) {
@@ -337,7 +358,7 @@ func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
 	f := newLockFleet(t, 100*time.Millisecond, "a", "b", "c")
 	f.hold("c")
 	var onB atomic.Pointer[lock.Lock]
-	check := func(conn *host.Connection, task TaskInfo) error {
+	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "moves" {
 			f.until("b runs its task and unlocks", func() bool { return f.ended(1) && !f.isLocked("b") })
 			onB.Store(f.hold("b"))
@@ -349,7 +370,8 @@ func TestLockedHost_TimesOutWhileTheOthersOnlyWait(t *testing.T) {
 	gaveUp := func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return strings.Contains(f.warnings["c"], "Lock timeout")
+		// c can time out before b is held, if the others are slow to lock.
+		return onB.Load() != nil && strings.Contains(f.warnings["c"], "Lock timeout")
 	}
 	f.when(gaveUp, func() { _ = onB.Load().Release() })
 	result := f.run(context.Background(), Config{CheckTask: check}, []string{"a", "b", "c"},
@@ -500,6 +522,9 @@ func TestPinToUnknownHost_FailsTheSubtask(t *testing.T) {
 		TaskInfo{Name: "lost", Command: "true", AllowedHosts: []string{"elsewhere"}})
 
 	assert.Equal(t, []string{"lost@none!"}, ranOn(result))
+	data, err := json.Marshal(result.Timing.Tasks)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"task":"lost","host":"none","exec_s":0}]`, string(data))
 	assert.ErrorContains(t, result.TaskResults[0].Error, "no available host allowed for this task")
 }
 
@@ -638,4 +663,36 @@ func TestUnreachableHost_ReportedWithoutHoldingSubtasks(t *testing.T) {
 		assert.Equal(t, []string{"one@b", "two@b"}, ranOn(result))
 		assert.Equal(t, map[string]string{"a": ""}, f.requeues)
 	})
+}
+
+func TestTimingLateHost(t *testing.T) {
+	start := time.Now()
+	f := newLockFleet(t, time.Hour, "a", "b")
+	held := f.hold("a")
+	f.when(func() bool { return f.ended(2) && f.waiting("a")() }, func() {
+		assert.NoError(t, held.Release())
+	})
+
+	result := f.run(t.Context(), Config{StartTime: start}, []string{"a", "b"},
+		TaskInfo{Name: "late", Command: "true", AllowedHosts: []string{"a"}},
+		TaskInfo{Name: "shard-1", Command: "true", AllowedHosts: []string{"b"}},
+		TaskInfo{Name: "shard-2", Command: "true", AllowedHosts: []string{"b"}})
+	require.Equal(t, 3, result.Passed)
+	timing := result.Timing
+	require.Len(t, timing.Tasks, 3)
+	var total float64
+	for i, name := range []string{"late", "shard-1", "shard-2"} {
+		task := timing.Tasks[i]
+		assert.Equal(t, name, task.Task)
+		require.NotNil(t, task.Start)
+		tr := resultFor(t, result, name)
+		assert.InDelta(t, tr.StartTime.Sub(start).Seconds(), *task.Start, 0.00051, "offset from invocation for %s", name)
+		assert.InDelta(t, tr.Duration.Seconds(), task.Exec, 0.00051)
+		total += task.Exec
+	}
+	assert.Greater(t, *timing.Tasks[2].Start, *timing.Tasks[1].Start)
+	assert.Positive(t, timing.Hosts["a"].Queue)
+	assert.Zero(t, timing.Hosts["b"].Queue)
+	assert.InDelta(t, total, timing.Exec, 0.00001)
+	assert.InDelta(t, timing.Tasks[1].Exec+timing.Tasks[2].Exec, timing.Hosts["b"].Exec, 0.00001)
 }

@@ -44,6 +44,9 @@ func TestValidateShards(t *testing.T) {
 		wantErr string
 	}{
 		{name: "run", task: TaskConfig{Run: "vitest run", Shards: 4}},
+		{name: "split with args", task: TaskConfig{Run: "vitest run", Shards: 2, ShardWithArgs: true}},
+		{name: "split with args without shards", task: TaskConfig{Run: "vitest run", ShardWithArgs: true}, wantErr: "Add shards: N"},
+		{name: "split with args with one shard", task: TaskConfig{Run: "vitest run", Shards: 1, ShardWithArgs: true}, wantErr: "Add shards: N"},
 		{name: "one shard", task: TaskConfig{Run: "vitest run", Shards: 1}},
 		{name: "compound with a place for args", task: TaskConfig{Run: "cd web && vitest run {args}", Shards: 4}},
 		{name: "compound that places the shard", task: TaskConfig{Run: "cd web && pytest --group {shard}", Shards: 4}},

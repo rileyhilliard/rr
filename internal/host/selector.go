@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"os"
@@ -121,6 +122,9 @@ type Connection struct {
 	// a local host's connection standing in for one, and empty when the
 	// host was chosen normally.
 	LocalReason string
+
+	noAnswerMu sync.Mutex
+	noAnswer   error // why rr gave up on the host, once it stopped answering (see Within)
 }
 
 // InPlace reports whether commands on this connection run in the local
@@ -194,6 +198,8 @@ type Selector struct {
 	localHostName string
 	localHost     config.Host
 
+	ctx context.Context // ends a dial in progress; nil means nothing does
+
 	// Connection cache for session reuse
 	mu     sync.Mutex
 	cached *Connection
@@ -210,6 +216,12 @@ func NewSelector(hosts map[string]config.Host) *Selector {
 // SetTimeout sets the probe timeout for connection attempts.
 func (s *Selector) SetTimeout(timeout time.Duration) {
 	s.timeout = timeout
+}
+
+// SetContext makes the end of ctx stop a dial, or its wait for a login turn,
+// with an ErrInterrupted error. No other host or local fallback is tried then.
+func (s *Selector) SetContext(ctx context.Context) {
+	s.ctx = ctx
 }
 
 // SetEventHandler sets a callback for connection events.
@@ -318,11 +330,11 @@ func (s *Selector) resolveHost(preferred string) (string, config.Host, error) {
 }
 
 // trySSHAliases attempts to connect using the host's SSH aliases.
-// All aliases are dialed in parallel with earlier aliases preferred (see
-// DialAliases), so a dead first alias no longer stacks serial timeouts.
+// DialAliases gives each address a head start before trying the next one.
 // Returns the winning connection, or an aggregated error if all fail.
 func (s *Selector) trySSHAliases(hostName string, host config.Host) (*Connection, error) {
 	result, err := DialAliases(hostName, host.SSH, DialOptions{
+		Context: s.ctx,
 		Timeout: s.timeout,
 		OnEvent: s.eventHandler,
 	})
@@ -407,6 +419,7 @@ func (s *Selector) SelectByTag(tag string) (*Connection, error) {
 
 	// Create a temporary selector with filtered hosts
 	filteredSelector := &Selector{
+		ctx:           s.ctx,
 		hosts:         matchingHosts,
 		hostOrder:     s.hostOrder,
 		timeout:       s.timeout,
@@ -508,6 +521,9 @@ func (s *Selector) selectUnlocked(preferred string) (*Connection, error) {
 	if err == nil {
 		s.cached = conn
 		return conn, nil
+	}
+	if errors.IsCode(err, errors.ErrInterrupted) {
+		return nil, err
 	}
 
 	// All remote hosts failed - check if local fallback is enabled
@@ -672,6 +688,9 @@ func (s *Selector) SelectNextHost(skipHosts []string) (*Connection, error) {
 		}
 
 		conn, err := s.SelectHost(hostName)
+		if errors.IsCode(err, errors.ErrInterrupted) {
+			return nil, err
+		}
 		if err != nil {
 			// Connection failed, this host should be skipped on retry
 			continue

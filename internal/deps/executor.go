@@ -124,6 +124,8 @@ type TaskExecutionResult struct {
 	Duration time.Duration
 	Error    error
 
+	SetupDuration time.Duration // the part of Duration the task's setup took
+
 	ownTimeout bool // stopped by its own timeout, not the whole run's
 }
 
@@ -235,9 +237,10 @@ func (e *Executor) executeStage(ctx context.Context, stage Stage) (*StageResult,
 }
 
 // maxSSHTasks is how many tasks run at once over an SSH connection. sshd allows
-// 10 sessions on one unless its MaxSessions says otherwise. The other two are for
-// the lock's heartbeat, and for what stops the tasks if the connection drops.
-const maxSSHTasks = 8
+// 10 sessions on one unless its MaxSessions says otherwise. The other three are
+// for the lock's heartbeat, for the load samples, and for what stops the tasks if
+// the connection drops.
+const maxSSHTasks = 7
 
 // executeParallel runs all tasks in the stage concurrently, on an SSH host up to
 // maxSSHTasks of them.
@@ -356,6 +359,9 @@ func (e *Executor) executeTask(ctx context.Context, taskName string) *TaskExecut
 
 	taskResult, err := exec.ExecuteTask(ctx, e.conn, &task, nil, mergedEnv, e.opts.WorkDir, e.opts.Stdout, e.opts.Stderr, execOpts)
 	result.Duration = time.Since(start)
+	if taskResult != nil {
+		result.SetupDuration = taskResult.SetupDuration
+	}
 
 	switch {
 	case stderrors.Is(err, context.DeadlineExceeded):

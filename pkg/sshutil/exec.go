@@ -18,15 +18,60 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// Observe both streams before a writer can block, discard output or strip
+// a shell marker. Even a long-running command can answer immediately.
+type answerWriter struct {
+	client *Client
+	out    io.Writer
+}
+
+func (w answerWriter) Write(p []byte) (int, error) {
+	if len(p) != 0 {
+		w.client.reportAnswer()
+	}
+	return w.out.Write(p)
+}
+
+func (c *Client) observe(session *ssh.Session) {
+	if c.answered == nil {
+		return
+	}
+	wrap := func(dst io.Writer) io.Writer {
+		if dst == nil {
+			dst = io.Discard
+		}
+		return answerWriter{c, dst}
+	}
+	session.Stdout, session.Stderr = wrap(session.Stdout), wrap(session.Stderr)
+}
+
+// ObserveStatus reports a command that ran in a session from NewSession, where
+// the client can't see the answer itself. err is what the session returned.
+func (c *Client) ObserveStatus(err error) {
+	if exitCodeFromError(err) >= 0 {
+		c.reportAnswer()
+	}
+}
+
+func (c *Client) reportAnswer() {
+	if c.answered != nil {
+		c.firstAnswer.Do(c.answered)
+	}
+}
+
 // Exec runs a command on the remote host and returns the output.
 // Returns stdout, stderr, exit code, and any error.
 // Exit code is -1 if the command couldn't be executed at all.
 func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
-	session, err := c.openSession(context.Background())
+	return c.exec(context.Background(), cmd)
+}
+
+// exec honors ctx while opening the session. Once started, the command runs
+// to completion.
+func (c *Client) exec(ctx context.Context, cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	session, err := c.openSession(ctx)
 	if err != nil {
-		return nil, nil, -1, errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't create an SSH session",
-			"The connection might have dropped. Try reconnecting.")
+		return nil, nil, -1, sessionOpenError(err)
 	}
 	defer session.Close()
 
@@ -35,7 +80,9 @@ func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err erro
 	session.Stderr = &stderrBuf
 
 	exitCode = 0
+	c.observe(session)
 	err = session.Run(cmd)
+	c.ObserveStatus(err)
 	if err != nil {
 		if exitErr, ok := err.(*ssh.ExitError); ok {
 			exitCode = exitErr.ExitStatus()
@@ -48,6 +95,18 @@ func (c *Client) Exec(cmd string) (stdout, stderr []byte, exitCode int, err erro
 	}
 
 	return stdoutBuf.Bytes(), stderrBuf.Bytes(), exitCode, nil
+}
+
+// sessionOpenError distinguishes a slow host from a dropped connection.
+func sessionOpenError(err error) error {
+	if stderrors.Is(err, ErrNoAnswer) {
+		return errors.WrapWithCode(err, errors.ErrSSH,
+			fmt.Sprintf("The host didn't open a session within %s", sessionOpenLimit),
+			"The host accepts SSH connections but may be hung or overloaded. Try again later.")
+	}
+	return errors.WrapWithCode(err, errors.ErrSSH,
+		"Couldn't create an SSH session",
+		"The connection might have dropped. Try reconnecting.")
 }
 
 // ExecStream runs a command and streams output to the provided writers.
@@ -84,9 +143,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
 		}
-		return -1, errors.WrapWithCode(err, errors.ErrSSH,
-			"Couldn't create an SSH session",
-			"The connection might have dropped. Try reconnecting.")
+		return -1, sessionOpenError(err)
 	}
 	defer session.Close()
 
@@ -106,6 +163,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	}
 
 	// Start the command (non-blocking)
+	c.observe(session)
 	if err := session.Start(remoteCmd); err != nil {
 		return -1, errors.WrapWithCode(err, errors.ErrExec,
 			fmt.Sprintf("Couldn't start: %s", cmd),
@@ -116,6 +174,7 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 	done := make(chan error, 1)
 	go func() {
 		waitErr := session.Wait()
+		c.ObserveStatus(waitErr)
 		if reporter != nil {
 			reporter.flush()
 		}
@@ -311,9 +370,11 @@ func (c *Client) killGroups(groups []int) {
 // execWithin runs a short command and returns its stdout, or "" when it fails
 // or the host takes longer than limit to answer.
 func (c *Client) execWithin(limit time.Duration, cmd string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
 	out := make(chan string, 1)
 	go func() {
-		stdout, _, _, err := c.Exec(cmd)
+		stdout, _, _, err := c.exec(ctx, cmd)
 		if err != nil {
 			stdout = nil
 		}
@@ -322,7 +383,7 @@ func (c *Client) execWithin(limit time.Duration, cmd string) string {
 	select {
 	case stdout := <-out:
 		return stdout
-	case <-time.After(limit):
+	case <-ctx.Done():
 		return ""
 	}
 }
@@ -352,6 +413,10 @@ func waitResult(runErr error) (int, error) {
 // ErrConnectionLost marks a connection found dead between commands (a failed
 // keepalive), as opposed to one that dropped mid-command.
 var ErrConnectionLost = stderrors.New("connection lost")
+
+// ErrNoAnswer marks a host that accepted the connection but didn't answer in
+// time. The connection may still work: a hung host can answer keepalives.
+var ErrNoAnswer = stderrors.New("the host stopped answering")
 
 // IsConnectionLost reports whether err means the connection dropped: either
 // mid-command (the session ended without an exit status) or between commands
