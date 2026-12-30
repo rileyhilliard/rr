@@ -115,7 +115,12 @@ func DialWhenContext(ctx context.Context, host string, timeout time.Duration, ma
 
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	client, err := handshake(conn, settings.address(), config, hostKeyLimit, mayLogIn)
-	if !stop() {
+	// Cancellation can close the agent before it reaches the transport.
+	// If we stopped the transport callback, we still owe the close.
+	if stopped := stop(); ctx.Err() != nil {
+		if stopped {
+			conn.Close()
+		}
 		return nil, ctx.Err()
 	}
 	if err != nil {

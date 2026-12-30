@@ -100,3 +100,30 @@ func TestDialWhenContext_CancelReleasesAgent(t *testing.T) {
 		})
 	}
 }
+
+// delayedCallbacks lets the dial see cancellation before its close callback runs.
+type delayedCallbacks struct {
+	context.Context
+	callbacks context.Context
+}
+
+// Hide the parent so context.AfterFunc uses our scheduler.
+func (delayedCallbacks) Value(any) any { return nil }
+
+func (c delayedCallbacks) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.callbacks, f)
+}
+
+func TestDialWhenContext_CancelBeforeTransportClose(t *testing.T) {
+	routes[0].configure(t, startSSHServer(t, func() {}))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	callbacks, release := context.WithCancel(t.Context())
+	defer release()
+
+	_, err := DialWhenContext(delayedCallbacks{ctx, callbacks}, "target", time.Minute, func() error {
+		cancel()
+		return errors.New("login refused")
+	})
+	require.ErrorIs(t, err, context.Canceled)
+}
