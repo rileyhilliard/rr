@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -600,33 +601,36 @@ exit 1
 func TestHolderWaiting(t *testing.T) {
 	for _, phase := range []string{"lock", "connect"} {
 		t.Run(phase, func(t *testing.T) {
-			ctx := stalledWorkflow(t, config.LocalFallbackNever)
-			ctx.Resolved.Project.Lock.WaitTimeout = 50 * time.Millisecond
-			ctx.Resolved.Project.Lock.Dir = t.TempDir()
-			conn := host.NewLocalHostConnection("mini", config.Host{Local: true})
-			owner := host.NewLocalHostConnection("mini", config.Host{Local: true})
-			t.Cleanup(func() { assert.NoError(t, owner.Close()) })
-			command := "make test " + strings.Repeat("x", 80)
-			holder, err := lock.TryAcquire(owner, ctx.Resolved.Project.Lock, command)
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, holder.Release()) })
-			stderr := captureStderr(t, func() {
-				if phase == "lock" {
-					ctx.Conn = conn
-					err = lockPhase(ctx, WorkflowOptions{Host: "mini"})
-				} else {
-					_, err = tryHosts(ctx, WorkflowOptions{}, []string{"mini"}, func(string) (*host.Connection, error) { return conn, nil })
-				}
+			// Keep shell startup time out of the slow host timer.
+			synctest.Test(t, func(t *testing.T) {
+				ctx := stalledWorkflow(t, config.LocalFallbackNever)
+				ctx.Resolved.Project.Lock.WaitTimeout = 50 * time.Millisecond
+				ctx.Resolved.Project.Lock.Dir = t.TempDir()
+				conn := host.NewLocalHostConnection("mini", config.Host{Local: true})
+				owner := host.NewLocalHostConnection("mini", config.Host{Local: true})
+				t.Cleanup(func() { assert.NoError(t, owner.Close()) })
+				command := "make test " + strings.Repeat("x", 80)
+				holder, err := lock.TryAcquire(owner, ctx.Resolved.Project.Lock, command)
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, holder.Release()) })
+				stderr := captureStderr(t, func() {
+					if phase == "lock" {
+						ctx.Conn = conn
+						err = lockPhase(ctx, WorkflowOptions{Host: "mini"})
+					} else {
+						_, err = tryHosts(ctx, WorkflowOptions{}, []string{"mini"}, func(string) (*host.Connection, error) { return conn, nil })
+					}
+				})
+				require.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+				waiting := eventsWith(parseEvents(t, stderr), phase, "waiting")
+				require.Len(t, waiting, 1)
+				details := waiting[0].Details
+				assert.Contains(t, details["message"], "make test...")
+				assert.NotContains(t, details["message"], command)
+				holders := details["holders"].([]any)
+				require.Len(t, holders, 1)
+				assert.Equal(t, command, holders[0].(map[string]any)["command"])
 			})
-			require.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
-			waiting := eventsWith(parseEvents(t, stderr), phase, "waiting")
-			require.Len(t, waiting, 1)
-			details := waiting[0].Details
-			assert.Contains(t, details["message"], "make test...")
-			assert.NotContains(t, details["message"], command)
-			holders := details["holders"].([]any)
-			require.Len(t, holders, 1)
-			assert.Equal(t, command, holders[0].(map[string]any)["command"])
 		})
 	}
 }
