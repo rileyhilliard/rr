@@ -276,7 +276,13 @@ func (w *LogWriter) Close() error {
 	}
 	w.closed = true
 	if w.summaryFailed {
-		return w.inUse.Close()
+		markRunEnd(w.taskDir)
+		if err := w.inUse.Close(); err != nil {
+			return errors.WrapWithCode(err, errors.ErrExec,
+				"Can't close "+w.inUse.Name(),
+				"Check that the disk isn't full.")
+		}
+		return nil
 	}
 	return release(w.inUse)
 }

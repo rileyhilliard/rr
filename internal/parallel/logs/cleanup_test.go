@@ -608,8 +608,12 @@ func TestCleanAll_DeletesLogsWhoseSummaryFailed(t *testing.T) {
 	require.NoError(t, os.Mkdir(summary, 0o755)) // in the way
 	require.Error(t, w.WriteSummary(&parallel.Result{}, "all"))
 	require.NoError(t, os.Remove(summary))
+	started := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, os.Chtimes(w.Dir(), started, started))
 	require.NoError(t, w.Close())
 
+	require.NoError(t, CleanByAge(baseDir, 24*time.Hour))
+	assert.DirExists(t, w.Dir(), "its age counts from the end of the run")
 	require.NoError(t, CleanAll(baseDir))
 	assert.Empty(t, remainingNames(t, baseDir))
 }

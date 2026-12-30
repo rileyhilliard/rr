@@ -198,8 +198,10 @@ func TestAskWhileAlive_ClientSaysNoAnswer(t *testing.T) {
 
 	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
 	assert.Contains(t, err.Error(), "'box' didn't answer")
+	_, _, reqErr := client.SendRequest("ping", true, nil)
+	assert.Error(t, reqErr, "the connection is closed")
 	_, again := conn.AskWhileAlive("true")
-	assert.Equal(t, err, again, "the connection is closed")
+	assert.Equal(t, err, again)
 }
 
 // silentClient doesn't answer keepalives until answer is closed.
