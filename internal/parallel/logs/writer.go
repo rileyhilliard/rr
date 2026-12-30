@@ -13,6 +13,11 @@ import (
 	"github.com/rileyhilliard/rr/internal/parallel"
 )
 
+const (
+	runLogFile  = "output.log"   // a single run's log
+	summaryFile = "summary.json" // a parallel run's results
+)
+
 // LogWriter writes task output to log files.
 // Each parallel execution run gets its own directory with individual task logs
 // and a summary.json file.
@@ -156,7 +161,7 @@ func OpenRunLog(baseDir, name string) (io.WriteCloser, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	path := filepath.Join(w.Dir(), "output.log")
+	path := filepath.Join(w.Dir(), runLogFile)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, "", stderrors.Join(err, w.Close())
@@ -244,7 +249,7 @@ func (w *LogWriter) WriteSummary(result *parallel.Result, taskName string) error
 			"This is unexpected - check the result data.")
 	}
 
-	summaryPath := filepath.Join(w.taskDir, "summary.json")
+	summaryPath := filepath.Join(w.taskDir, summaryFile)
 	if err := os.WriteFile(summaryPath, data, 0644); err != nil {
 		return errors.WrapWithCode(err, errors.ErrExec,
 			"Can't write summary file "+summaryPath,

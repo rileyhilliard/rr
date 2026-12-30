@@ -400,11 +400,20 @@ var ownedLogDirNames = []string{
 
 // foreignFiles are the contents of directories that only have the name of a log
 // directory.
-var foreignFiles = map[string]string{
-	"backup-20240101-120000":  "photo.jpg",
-	"export-20240101-120000":  "nested/output.log",
-	"rotated-20240101-120000": "output.log.1",
+var foreignFiles = map[string]map[string]string{
+	"backup-20240101-120000":  {"photo.jpg": "", "output.log": ""},
+	"export-20240101-120000":  {"nested/output.log": ""},
+	"rotated-20240101-120000": {"output.log.1": ""},
+	"access-20240101-120000":  {"access_1.log": "", "access_2.log": ""},
+	"report-20240101-120000":  {"summary.json": `{"passed": 3}`, "report_1.log": ""},
+	"broken-20240101-120000":  {"summary.json": "", "report_1.log": ""},
+	// A file of someone else's beside a run's own keeps the directory.
+	"noted-20240101-120000": {"summary.json": rrSummary, "unit.log": "", "notes.log": ""},
 }
+
+// rrSummary is what a parallel run leaves, cut down to what cleanup reads. rr
+// 0.11 named the logs without an index.
+const rrSummary = `{"task_name": "all", "task_results": [{"task_name": "unit", "log_file": "unit.log"}]}`
 
 // foreignDirNames live in a logs.dir that something else shares. None of them
 // is a name NewLogWriter produces, and each one is old and large enough that
@@ -440,19 +449,26 @@ func seedLogsDir(t *testing.T, baseDir string) string {
 		require.NoError(t, os.Chtimes(dir, modTime, modTime))
 	}
 
-	for name, file := range foreignFiles {
-		path := filepath.Join(baseDir, name, file)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, make([]byte, 1024), 0o644))
-		// A log beside someone else's file doesn't make it rr's.
-		require.NoError(t, os.WriteFile(filepath.Join(baseDir, name, "summary.json"), nil, 0o644))
-		require.NoError(t, os.Chtimes(filepath.Join(baseDir, name), old, old))
+	for name, files := range foreignFiles {
+		writeLogDir(t, filepath.Join(baseDir, name), files, old)
 	}
 
 	outside := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep"), 0o644))
 	require.NoError(t, os.Symlink(outside, filepath.Join(baseDir, "linked-20240101-100000")))
 	return outside
+}
+
+// writeLogDir creates dir with the given files, last changed at modTime.
+func writeLogDir(t *testing.T, dir string, files map[string]string, modTime time.Time) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	require.NoError(t, os.Chtimes(dir, modTime, modTime))
 }
 
 // remainingNames lists what is left in baseDir, sorted by ReadDir.
@@ -534,7 +550,7 @@ func TestCleanAll_FindsDirsNewLogWriterCreates(t *testing.T) {
 		require.Less(t, len(created), maxRuns, "no run got a same-second suffix")
 		w, err := NewLogWriter(baseDir, "test-all")
 		require.NoError(t, err)
-		require.NoError(t, w.WriteTask("a", 0, nil))
+		require.NoError(t, w.WriteSummary(&parallel.Result{}, "test-all"))
 		require.NoError(t, w.Close())
 		name := filepath.Base(w.Dir())
 		created[name] = "test-all"
@@ -560,7 +576,7 @@ func TestCleanAll_DeletesEveryKindOfRunLog(t *testing.T) {
 	group, err := NewLogWriter(baseDir, "all")
 	require.NoError(t, err)
 	require.NoError(t, group.WriteTask("test/unit", 12, []byte("x")))
-	require.NoError(t, group.WriteSummary(&parallel.Result{}, "all"))
+	require.NoError(t, group.WriteSummary(&parallel.Result{TaskResults: []parallel.TaskResult{{TaskName: "test/unit", TaskIndex: 12}}}, "all"))
 	require.NoError(t, group.Close())
 	require.NoError(t, os.WriteFile(filepath.Join(group.Dir(), ".DS_Store"), nil, 0o600))
 
@@ -568,10 +584,14 @@ func TestCleanAll_DeletesEveryKindOfRunLog(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, single.Close())
 
-	killed := filepath.Join(baseDir, "run-20240101-120000")
-	require.NoError(t, os.Mkdir(killed, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(killed, inUseFile), nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(killed, "output.log"), nil, 0o600))
+	old := time.Now().Add(-time.Hour)
+	for name, files := range map[string]map[string]string{
+		"run-20240101-120000":  {inUseFile: "", "output.log": ""},                  // killed
+		"all-20240101-120000":  {inUseFile: "", "unit_0.log": "", "e2e_1.log": ""}, // killed
+		"v011-20240101-120000": {"summary.json": rrSummary, "unit.log": ""},
+	} {
+		writeLogDir(t, filepath.Join(baseDir, name), files, old)
+	}
 
 	require.NoError(t, CleanAll(baseDir))
 	assert.Empty(t, remainingNames(t, baseDir))

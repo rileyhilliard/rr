@@ -297,8 +297,8 @@ func storeMarker(conn *host.Connection, marker SourceMarker) error {
 
 	writeCmd := fmt.Sprintf("cat > %s << 'RRSOURCE'\n%s\nRRSOURCE",
 		util.ShellQuotePreserveTilde(markerRemotePath(conn)), string(data))
-	_, _, _, err = execRecorded(conn, answerLimit, "sh -c "+util.ShellQuote(writeCmd))
-	if errors.IsCode(err, errors.ErrLock) || stderrors.Is(err, sshutil.ErrNoAnswer) {
+	_, _, _, err = execRecorded(conn, untilLimit(conn), "sh -c "+util.ShellQuote(writeCmd))
+	if lostHost(err) {
 		return err
 	}
 	return nil

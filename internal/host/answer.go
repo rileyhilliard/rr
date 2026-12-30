@@ -118,6 +118,64 @@ func (c *Connection) Ask(ctx context.Context, limit time.Duration, cmd string) (
 	})
 }
 
+// aliveCheckInterval is how often AskWhileAlive checks on a host, and
+// silenceLimit how long a check may go unanswered. Vars so tests can shorten
+// them.
+var (
+	aliveCheckInterval = 15 * time.Second
+	silenceLimit       = 45 * time.Second
+)
+
+// SetAliveChecksForTesting sets how often AskWhileAlive checks on a host and how
+// long a check may go unanswered, and returns a func that restores the old
+// values. Don't call it outside tests, or while a command is under way.
+func SetAliveChecksForTesting(interval, silence time.Duration) func() {
+	oldInterval, oldSilence := aliveCheckInterval, silenceLimit
+	aliveCheckInterval, silenceLimit = interval, silence
+	return func() { aliveCheckInterval, silenceLimit = oldInterval, oldSilence }
+}
+
+// AskWhileAlive is Ask for a command that can rightly take long, such as
+// deleting a big directory. It has no time limit. It gives up on the host, as
+// Within does, once the SSH connection itself stops answering, which on a host
+// that's only slow it doesn't.
+func (c *Connection) AskWhileAlive(cmd string) (Answer, error) {
+	if err := c.givenUp(); err != nil {
+		return Answer{}, err
+	}
+	type outcome struct {
+		answer Answer
+		err    error
+	}
+	answered := make(chan outcome, 1) // buffered, so a late answer doesn't keep the goroutine around
+	go func() {
+		stdout, stderr, exitCode, err := c.Client.Exec(cmd)
+		answered <- outcome{Answer{Stdout: stdout, Stderr: stderr, ExitCode: exitCode}, err}
+	}()
+
+	for {
+		select {
+		case o := <-answered:
+			return o.answer, o.err
+		case <-time.After(aliveCheckInterval):
+		}
+
+		alive := make(chan struct{})
+		go func() {
+			defer close(alive)
+			// An error means the connection broke, which ends the command too.
+			_, _, _ = c.Client.SendRequest("keepalive@openssh.com", true, nil)
+		}()
+		select {
+		case o := <-answered:
+			return o.answer, o.err
+		case <-alive:
+		case <-time.After(silenceLimit):
+			return Answer{}, c.giveUp(noAnswerError(c.Name, silenceLimit))
+		}
+	}
+}
+
 // givenUp returns why rr gave up on the connection, nil if it hasn't.
 func (c *Connection) givenUp() error {
 	c.noAnswerMu.Lock()

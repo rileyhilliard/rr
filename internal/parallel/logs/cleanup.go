@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,14 +16,13 @@ import (
 // logDirNamePattern matches the directory names NewLogWriter creates:
 // <task>-YYYYMMDD-HHMMSS, plus ".N" when a run in the same second already
 // took the name. Other tools name backups and exports like that too, so a match
-// isn't enough to delete one (see holdsOnlyLogs). The first group is the task
+// isn't enough to delete one (see holdsRunLogs). The first group is the task
 // name.
 var logDirNamePattern = regexp.MustCompile(`(?s)^(.+)-\d{8}-\d{6}(?:\.\d+)?$`)
 
-// logFilePattern matches the files rr writes to a log directory: output.log for
-// a single run, <task>_N.log and summary.json for a parallel one, and the marker
-// of a run that's still going. Finder adds .DS_Store.
-var logFilePattern = regexp.MustCompile(`(?s)^(?:output\.log|.+_\d+\.log|summary\.json|` + regexp.QuoteMeta(inUseFile) + `|\.DS_Store)$`)
+// logFilePattern matches the logs rr writes: output.log for a single run and
+// <task>_N.log for each subtask of a parallel one.
+var logFilePattern = regexp.MustCompile(`(?s)^(?:output|.+_\d+)\.log$`)
 
 // logDir represents a log directory with metadata for cleanup decisions.
 type logDir struct {
@@ -281,7 +281,7 @@ func listLogDirs(baseDir string) ([]logDir, error) {
 		}
 
 		path := filepath.Join(baseDir, entry.Name())
-		if !holdsOnlyLogs(path) {
+		if !holdsRunLogs(path) {
 			continue
 		}
 		info, err := entry.Info()
@@ -302,13 +302,64 @@ func listLogDirs(baseDir string) ([]logDir, error) {
 	return dirs, nil
 }
 
-// holdsOnlyLogs reports whether everything in dir is a file rr could have
-// written there. A directory it can't read counts as someone else's.
-func holdsOnlyLogs(dir string) bool {
+// holdsRunLogs reports whether dir holds what a run leaves behind, and nothing
+// else:
+//   - the in-use file of a run that's still going or was killed, and its logs
+//   - or only output.log, from a single run
+//   - or a parallel run's summary.json and the logs it lists
+//
+// An empty directory passes: a run that failed early leaves one, and nothing is
+// lost with it. Finder's .DS_Store doesn't count. A directory rr can't read is
+// someone else's.
+func holdsRunLogs(dir string) bool {
 	entries, err := os.ReadDir(dir)
-	return err == nil && !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		return !e.Type().IsRegular() || !logFilePattern.MatchString(e.Name())
+	if err != nil {
+		return false
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			return false
+		}
+		if e.Name() != ".DS_Store" {
+			names = append(names, e.Name())
+		}
+	}
+
+	known := []string{runLogFile}
+	switch {
+	case slices.Contains(names, inUseFile):
+		return !slices.ContainsFunc(names, func(name string) bool {
+			return name != inUseFile && name != summaryFile && !logFilePattern.MatchString(name)
+		})
+	case slices.Contains(names, summaryFile):
+		logFiles, ok := readSummaryLogs(filepath.Join(dir, summaryFile))
+		if !ok {
+			return false
+		}
+		known = logFiles
+	}
+	return !slices.ContainsFunc(names, func(name string) bool {
+		return name != summaryFile && !slices.Contains(known, name)
 	})
+}
+
+// readSummaryLogs returns the logs the summary at path lists. ok is false when rr
+// didn't write it. The names are read rather than matched, because rr 0.11 wrote
+// <task>.log.
+func readSummaryLogs(path string) (logFiles []string, ok bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var summary SummaryJSON
+	if json.Unmarshal(data, &summary) != nil || summary.TaskName == "" || summary.TaskResults == nil {
+		return nil, false
+	}
+	for i := range summary.TaskResults {
+		logFiles = append(logFiles, summary.TaskResults[i].LogFile)
+	}
+	return logFiles, true
 }
 
 // calculateDirSize returns the total size of all files in a directory.

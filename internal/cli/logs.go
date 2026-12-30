@@ -167,7 +167,7 @@ func runLogsClean(cmd *cobra.Command, args []string) error {
 	}
 
 	// Handle --older flag
-	if logsCleanOlder != "" {
+	if cmd.Flags().Changed("older") {
 		duration, err := parseDurationWithDays(logsCleanOlder)
 		if err != nil || duration <= 0 {
 			return errors.New(errors.ErrConfig,

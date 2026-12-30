@@ -1,7 +1,6 @@
 package sync
 
 import (
-	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // This file removes directories on a host. Deleting a big node_modules can
@@ -151,13 +149,14 @@ func overdueTrashError(parent string, trash []trashEntry) error {
 // runScript runs a POSIX shell script on the host with parent as $1 and args
 // after it, and returns its stdout. It goes through sh because the login shell
 // may be zsh, which stops at a glob without matches, or fish. A script that
-// fails is an error carrying what it printed on stderr.
+// fails is an error carrying what it printed on stderr. Cleanup isn't worth
+// losing a slow host for, so there's no limit while the connection answers.
 func runScript(conn *host.Connection, script, parent string, args ...string) (string, error) {
 	command := "sh -c " + util.ShellQuote(script) + " rr " + util.ShellQuotePreserveTilde(parent)
 	for _, arg := range args {
 		command += " " + util.ShellQuote(arg)
 	}
-	stdout, stderr, exitCode, err := execRecorded(conn, answerLimit, command)
+	stdout, stderr, exitCode, err := execRecorded(conn, conn.AskWhileAlive, command)
 	if err != nil {
 		return "", err
 	}
@@ -171,7 +170,7 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 // lost the host, or that the host doesn't answer, stays as it is, for callers to
 // tell apart.
 func scriptError(err error, message, suggestion string) error {
-	if errors.IsCode(err, errors.ErrLock) || stderrors.Is(err, sshutil.ErrNoAnswer) {
+	if lostHost(err) {
 		return err
 	}
 	return errors.WrapWithCode(err, errors.ErrSync, message, suggestion)

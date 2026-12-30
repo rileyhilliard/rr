@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/parallel/logs"
 )
 
@@ -41,12 +42,12 @@ func TestRunLogsClean_AllSaysWhatItKept(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = running.Close() })
 
-	out := captureStdout(t, func() { require.NoError(t, runLogsClean(nil, nil)) })
+	out := captureStdout(t, func() { require.NoError(t, runLogsClean(logsCleanCmd, nil)) })
 	assert.Contains(t, out, "Kept 1 (still running or just started).")
 	assert.FileExists(t, path)
 
 	require.NoError(t, running.Close())
-	out = captureStdout(t, func() { require.NoError(t, runLogsClean(nil, nil)) })
+	out = captureStdout(t, func() { require.NoError(t, runLogsClean(logsCleanCmd, nil)) })
 	assert.NotContains(t, out, "still running")
 	assert.NoFileExists(t, path)
 }
@@ -61,5 +62,27 @@ func TestParseDurationWithDays(t *testing.T) {
 	for _, in := range []string{"1oopsd", "1.5d", "d", "213504d", "99999999999999999999d", "7", ""} {
 		_, err := parseDurationWithDays(in)
 		assert.Error(t, err, in)
+	}
+}
+
+// Without a usable --older the command must not fall back to another cleanup.
+func TestRunLogsClean_RefusesAnOlderItCantUse(t *testing.T) {
+	writeGlobalConfig(t, "version: 1\nlogs:\n  keep_days: 1\n")
+	dir := filepath.Join(ExpandLogsDir("~/.rr/logs"), "run-20200101-120000")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "output.log"), nil, 0o600))
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	require.NoError(t, os.Chtimes(dir, old, old))
+	older := logsCleanCmd.Flags().Lookup("older")
+	t.Cleanup(func() {
+		require.NoError(t, older.Value.Set(""))
+		older.Changed = false
+	})
+
+	for _, value := range []string{"", "0d", "-1d", "1oopsd"} {
+		require.NoError(t, logsCleanCmd.Flags().Set("older", value))
+		err := runLogsClean(logsCleanCmd, nil)
+		assert.True(t, errors.IsCode(err, errors.ErrConfig), "%q: got %v", value, err)
+		assert.DirExists(t, dir, value)
 	}
 }

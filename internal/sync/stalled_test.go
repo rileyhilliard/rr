@@ -21,12 +21,16 @@ type hungClient struct{ sshutil.SSHClient }
 
 func (hungClient) Exec(string) (stdout, stderr []byte, exitCode int, err error) { select {} }
 func (hungClient) Close() error                                                 { return nil }
+func (hungClient) SendRequest(string, bool, []byte) (accepted bool, reply []byte, err error) {
+	select {}
+}
 
 // A sync asks the host a few things itself. A host that hangs ends each of
 // them, with an error that names it.
 func TestHungHostEndsShortCommands(t *testing.T) {
-	defer func(answer, remove time.Duration) { answerLimit, deleteLimit = answer, remove }(answerLimit, deleteLimit)
-	answerLimit, deleteLimit = 20*time.Millisecond, 20*time.Millisecond
+	defer func(old time.Duration) { answerLimit = old }(answerLimit)
+	answerLimit = 20 * time.Millisecond
+	defer host.SetAliveChecksForTesting(time.Millisecond, 20*time.Millisecond)()
 
 	for name, ask := range map[string]func(*host.Connection) error{
 		"read the marker": func(c *host.Connection) error { _, err := MarkerStamp(c); return err },
@@ -62,8 +66,7 @@ func (c staleDirClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, e
 }
 
 func TestHungHostEndsTheDeletionOfAStaleDirectory(t *testing.T) {
-	defer func(old time.Duration) { deleteLimit = old }(deleteLimit)
-	deleteLimit = 20 * time.Millisecond
+	defer host.SetAliveChecksForTesting(time.Millisecond, 20*time.Millisecond)()
 	project := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(project, "bun.lock"), nil, 0o600))
 
@@ -74,9 +77,49 @@ func TestHungHostEndsTheDeletionOfAStaleDirectory(t *testing.T) {
 	assert.True(t, errors.IsCode(err, errors.ErrSSH), "got %v", err)
 }
 
+// slowClient takes long for a command, but its connection answers.
+type slowClient struct{ hungClient }
+
+func (slowClient) Exec(string) (stdout, stderr []byte, exitCode int, err error) {
+	time.Sleep(200 * time.Millisecond)
+	return nil, nil, 0, nil
+}
+
+func (slowClient) SendRequest(string, bool, []byte) (accepted bool, reply []byte, err error) {
+	return true, nil, nil
+}
+
+// A sync that has succeeded still cleans up. That isn't worth losing a slow
+// host for, but on a hung one the run's next command couldn't start either.
+func TestPruneAfterSync_KeepsASlowHostAndReportsAHungOne(t *testing.T) {
+	defer func(old time.Duration) { answerLimit = old }(answerLimit)
+	answerLimit = 20 * time.Millisecond
+	defer host.SetAliveChecksForTesting(time.Millisecond, 50*time.Millisecond)()
+	hostCfg := config.Host{Dir: "~/rr/${PROJECT}"}
+
+	slow := &host.Connection{Name: "mini", Client: slowClient{}, Host: hostCfg}
+	require.NoError(t, pruneAfterSync(slow, t.TempDir(), &SyncOptions{}))
+	_, err := slow.AskWhileAlive("true")
+	require.NoError(t, err, "the connection is still open")
+
+	hung := &host.Connection{Name: "mini", Client: hungClient{}, Host: hostCfg}
+	require.ErrorIs(t, pruneAfterSync(hung, t.TempDir(), &SyncOptions{}), sshutil.ErrNoAnswer)
+}
+
+func TestPruneDirs_AsksAHungHostOnce(t *testing.T) {
+	defer host.SetAliveChecksForTesting(time.Millisecond, 20*time.Millisecond)()
+	garbage := []PrunedDir{{Dir: "~/rr/a"}, {Dir: "~/rr/b"}}
+
+	_, err := pruneDirs(&host.Connection{Name: "mini", Client: hungClient{}}, "~/rr", "app", garbage, PruneOptions{})
+
+	require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+	assert.Equal(t, 1, strings.Count(err.Error(), "didn't answer"))
+}
+
 // rsync runs its own ssh, which has to notice by itself that the host is gone.
 func TestBuildSSHCmd_ChecksThatTheHostIsStillThere(t *testing.T) {
 	cmd := buildSSHCmd("mini")
+	assert.Contains(t, cmd, "-o ConnectTimeout=60") // for before the login
 	assert.Contains(t, cmd, "-o ServerAliveInterval=15")
 	assert.Contains(t, cmd, "-o ServerAliveCountMax=4")
 }
