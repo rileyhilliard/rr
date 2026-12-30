@@ -342,7 +342,7 @@ func TestLockedHost_JoinsAfterTimeoutWhileOthersWork(t *testing.T) {
 	// b's subtask ends only once a has run the other one.
 	onA := filepath.Join(t.TempDir(), "ran-on-a")
 	f.when(f.waiting("a"), func() {
-		time.Sleep(timeout) // Keep the lock past the configured limit.
+		time.Sleep(5 * timeout) // well past the limit
 		_ = held.Release()
 	})
 	result := f.run(context.Background(), f.waitWhileBWorks(), []string{"a", "b"},
