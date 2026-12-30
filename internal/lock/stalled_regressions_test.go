@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -161,42 +162,47 @@ func TestStalled_YieldStopsOnCancel(t *testing.T) {
 // A host can run an update after rr gave up on it. By then the lock can be
 // another run's, which must keep its name on it.
 func TestStalled_LateUpdateLeavesTheNextHolderAlone(t *testing.T) {
-	defer SetAnswerLimitForTesting(100 * time.Millisecond)()
-	cfg, conn := freeLocalLock(t, time.Second)
-	client := stalling(t, conn)
-	held, err := TryAcquire(conn, cfg, "one")
-	require.NoError(t, err)
-	client.stallWhen(func(cmd string) bool { return strings.Contains(cmd, ".new") })
-	soon(t, "UpdateCommand", func() { err = held.UpdateCommand("two") })
-	require.ErrorIs(t, err, sshutil.ErrNoAnswer)
-	other := host.NewLocalHostConnection("dev", config.Host{Local: true})
-	require.NoError(t, ForceRelease(other, LockDir(cfg)))
-	next := holdLock(t, other, cfg)
+	synctest.Test(t, func(t *testing.T) {
+		defer SetAnswerLimitForTesting(100 * time.Millisecond)()
+		cfg, conn := freeLocalLock(t, time.Second)
+		client := stalling(t, conn)
+		held, err := TryAcquire(conn, cfg, "one")
+		require.NoError(t, err)
+		client.stallWhen(func(cmd string) bool { return strings.Contains(cmd, ".new") })
+		soon(t, "UpdateCommand", func() { err = held.UpdateCommand("two") })
+		require.ErrorIs(t, err, sshutil.ErrNoAnswer)
+		other := host.NewLocalHostConnection("dev", config.Host{Local: true})
+		require.NoError(t, ForceRelease(other, LockDir(cfg)))
+		next := holdLock(t, other, cfg)
 
-	client.recover()
-	client.late.Wait()
+		client.recover()
+		client.late.Wait()
 
-	assert.Equal(t, next.Info.Command, holderCommand(other, cfg))
+		assert.Equal(t, next.Info.Command, holderCommand(other, cfg))
+	})
 }
 
 // Beats can't pile up on a host that doesn't answer them, however long that is.
 func TestStalled_OneHeartbeatAtATime(t *testing.T) {
-	const limit = 20 * time.Millisecond
-	defer SetAnswerLimitForTesting(limit)()
-	defer SetHeartbeatIntervalForTesting(5 * time.Millisecond)()
 	cfg, conn := freeLocalLock(t, time.Second)
-	client := stalling(t, conn)
 	held, err := TryAcquire(conn, cfg, "one")
 	require.NoError(t, err)
-	defer held.StopHeartbeat()
-	before := client.commands()
-	client.stallWhen(everyCommand)
 
-	held.StartHeartbeat()
+	synctest.Test(t, func(t *testing.T) {
+		client := stalling(t, conn)
+		client.stallWhen(everyCommand)
+		held.StartHeartbeat()
+		defer held.StopHeartbeat()
 
-	require.Eventually(t, func() bool { return client.commands() > before }, 5*time.Second, time.Millisecond)
-	time.Sleep(10 * limit)
-	assert.Equal(t, before+1, client.commands())
+		time.Sleep(heartbeatInterval)
+		synctest.Wait()
+		require.Equal(t, 1, client.commands())
+
+		// The first command is still stuck after its deadline and two more ticks.
+		time.Sleep(answerLimit + 2*heartbeatInterval)
+		synctest.Wait()
+		assert.Equal(t, 1, client.commands())
+	})
 }
 
 // A beat's answer can come after the heartbeat stopped. It then says nothing
