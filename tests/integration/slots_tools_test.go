@@ -6,6 +6,9 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -119,31 +122,67 @@ func TestSlots_SyncLeavesADirectoryInUse(t *testing.T) {
 	}
 }
 
-// A sharded run uses the free slots, up to the number of commands that one SSH
-// connection has room for.
-func TestSlots_ShardsStayWithinTheSessionLimit(t *testing.T) {
-	const lanes = 5
-	h := newSlotHost(t, "tasks:\n  suite:\n    run: JOB shard/{shard}\n    shards: 12\n")
+// shardLanes is how many subtasks of one run a host gets at once, whatever slots
+// it has. They share one SSH connection, and sshd allows ten sessions on it.
+const shardLanes = 5
+
+// startShards starts a run of 12 shards on a host with 8 slots, and returns once
+// as many of them run as may.
+func startShards(h *slotHost) *slotRun {
+	h.Helper()
 	suite := h.machine(8).start(h.repo, "suite")
-	running := func() int {
-		n := 0
+	h.eventually(func() bool {
+		running := 0
 		for _, job := range h.jobs() {
 			if job.ended == 0 {
-				n++
+				running++
 			}
 		}
-		return n
-	}
-	h.eventually(func() bool { return running() == lanes }, "the shards don't fill the slots")
+		return running >= shardLanes
+	}, "the shards don't fill the slots")
+	return suite
+}
+
+const shardedSuite = "tasks:\n  suite:\n    run: JOB shard/{shard}\n    shards: 12\n"
+
+// A sharded run uses the free slots, up to the number of commands that one SSH
+// connection has room for. The rest is for other runs.
+func TestSlots_ShardsStayWithinTheSessionLimit(t *testing.T) {
+	h := newSlotHost(t, shardedSuite)
+	suite := startShards(h)
+	other := h.machine(8).startJob(h.worktree("other"), "other")
+	h.waitStarted("other")
+	h.finish("other")
+	other.requireSuccess()
 	for shard := 1; shard <= 12; shard++ {
 		h.finish(fmt.Sprintf("shard/%d", shard))
 	}
 	suite.requireSuccess()
+
+	jobs := h.requireSlotsKept()
+	assert.Len(t, jobs, 13)
+	delete(jobs, "other")
+	shards := slices.Collect(maps.Values(jobs))
+	assert.Equal(t, shardLanes, mostAtOnce(shards))
+	for _, shard := range shards {
+		assert.Equal(t, 8, shard.slots)
+	}
+	h.requireHostFree()
+}
+
+// Ctrl+C has to stop all of them, and stopping a command takes one more session
+// on the connection they fill.
+func TestSlots_InterruptStopsEveryShard(t *testing.T) {
+	h := newSlotHost(t, shardedSuite)
+	suite := startShards(h)
+	require.NoError(t, suite.cmd.Process.Signal(syscall.SIGINT))
+	assert.Equal(t, 130, suite.wait(), suite.stderr.String())
+
 	jobs := h.jobs()
-	assert.Len(t, jobs, 12)
-	assert.Equal(t, lanes, mostAtOnce(jobs))
-	for _, job := range h.requireSlotsKept() {
-		assert.Equal(t, 8, job.slots)
+	assert.Len(t, jobs, shardLanes, "no shard starts after that")
+	for _, job := range jobs {
+		assert.Zero(t, job.ended, "%s got to its end", job.name)
+		assert.False(t, h.alive(job.name), "%s still runs", job.name)
 	}
 	h.requireHostFree()
 }
