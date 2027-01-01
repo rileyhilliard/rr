@@ -170,7 +170,7 @@ Depends on: phase 1
 | a | L | internal/lock/lock.go, internal/lock/attempt.go, internal/lock/abandoned.go, internal/lock/slots.go, internal/lock/yield.go, internal/lock/heartbeat.go, internal/lock/queue.go, internal/lock/claim.go, internal/lock/remove.go, internal/lock/info.go, internal/lock/errors.go, internal/lock/scaffold.go, internal/lock/share_run_unix_test.go, internal/lock/share_line_unix_test.go, internal/lock/slots_unix_test.go, internal/lock/lock_test.go, internal/lock/lockdir_test.go, internal/lock/wait_test.go, internal/lock/stalled_test.go, internal/lock/stalled_regressions_test.go, internal/lock/release_test.go, internal/lock/queue_test.go, internal/lock/yield_test.go, internal/lock/testing/ | plans/rfc-host-slots.md, internal/lock/hoststate.go, internal/lock/shared.go, internal/lock/admission.go | | opus | pending | | its tests pass |
 | b | M | internal/lock/held.go, internal/lock/held_unix_test.go, internal/lock/usage.go, internal/lock/read_usage.go, internal/lock/read_usage_unix_test.go, internal/lock/release_runs.go, internal/lock/release_runs_unix_test.go, internal/lock/holder_test.go, internal/lock/queue_info.go, internal/lock/queue_info_test.go, internal/cli/ps.go, internal/cli/ps_text.go, internal/cli/ps_test.go, internal/cli/unlock.go, internal/cli/unlock_test.go, internal/cli/commands.go | plans/rfc-host-slots.md, internal/lock/hoststate.go, internal/lock/shared.go | | opus | pending | | its tests pass |
 | c | M | internal/lock/guard_removal.go, internal/lock/guard_removal_unix_test.go, internal/sync/, internal/cli/sync.go, internal/cli/workflow.go, internal/cli/lock_wait.go, internal/cli/lock_wait_test.go, internal/cli/shared_cleanup_unix_test.go, internal/parallel/worker.go | plans/rfc-host-slots.md, internal/lock/mutex.go, internal/lock/shared.go | | opus | pending | | its tests pass |
-| d | M | internal/monitor/, internal/cli/monitor.go, internal/cli/monitor_once.go, internal/cli/monitor_once_test.go, internal/cli/monitor_watch.go, internal/cli/doctor.go, internal/cli/doctor_test.go, internal/doctor/ | plans/rfc-host-slots.md, internal/lock/shared.go | | opus | pending | | its tests pass |
+| d | M | internal/monitor/, internal/cli/monitor.go, internal/cli/monitor_once.go, internal/cli/monitor_once_test.go, internal/cli/monitor_watch.go, internal/cli/doctor.go, internal/cli/doctor_test.go, internal/doctor/ | plans/rfc-host-slots.md, internal/lock/shared.go | | opus | running | deliver/host-slots-2d | its tests pass |
 
 #### Lane a brief
 
@@ -284,6 +284,7 @@ Depends on: phase 3
 - Plan critique skipped: the RFC had two (Opus, Codex astra), and all 20 findings are in it.
 - Two existing bugs from the RFC are fixed in the first two commits.
 - 1b accepted: a run is also set aside behind an earlier ticket whose directory overlaps its own, or a run in /a could starve behind /a/b and /a/c. `demand` judges the line as it will be once the run has yielded. `Wait.Describe` is a phrase that follows "Waiting up to 5m for".
+- Lane 2d started before phase 1 was done: it needs only the on-disk layout. Its base is the commit named in its prompt, not phase 2's scaffold.
 - The prototype shell in `plans/host-slots-prototype/` is for lane 1a and goes away before the PR, as does this plan.
 
 ## Follow-ups
