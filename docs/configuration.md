@@ -89,11 +89,11 @@ logs:
 | `defaults.rewrite_paths` | bool | `true` | Rewrite local absolute paths in commands and task args to their remote equivalents before running. |
 | `defaults.prune_idle_days` | int | `14` | Remove a synced directory from a host after this many days without a sync or `rr exec`. `0` keeps them. See [Remote cleanup](#remote-cleanup). |
 | `logs.dir` | string | `~/.rr/logs` | Where run logs are written (single runs and parallel tasks). |
-| `logs.keep_runs` | int | `10` | Keep this many recent runs per task. `0` disables count-based cleanup. |
+| `logs.keep_runs` | int | `10` | Keep this many recent runs per task name, over all projects, and every run that ended less than an hour ago. `0` disables count-based cleanup. |
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
 | `logs.max_size_mb` | int | `0` | Delete the oldest logs to keep the finished ones under this total size. `0` disables it. |
 
-Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`, that holds only what a run leaves there: a single run's `output.log`, or a parallel run's `summary.json` and the logs it lists. `rr` can't tell your own folder apart if it has such a name and is empty or holds just an `output.log`, so give `logs.dir` a directory of its own. The log of a run that's still going is never deleted. Cleanup leaves other folders and symlinks alone, and also a log directory you put a file of your own in.
+Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`, that holds only what a run leaves there: a single run's `output.log`, or a parallel run's `summary.json` and the logs it lists. `rr` can't tell your own folder apart if it has such a name and is empty or holds just an `output.log`, so give `logs.dir` a directory of its own. The log of a run that's still going is never deleted. One that ended less than an hour ago can only go because of `max_size_mb`, `--all` or `--older`, so the `log_file` in a result is still there when you read it. Cleanup leaves other folders and symlinks alone, and also a log directory you put a file of your own in.
 
 ### Host fields
 
@@ -732,6 +732,8 @@ Run the suite once with nothing else on the host, and read `details.load` in the
 Start with `slots: 2`, watch `rr monitor` while two runs overlap, and raise it if there's room.
 
 Use the same number on every machine that shares the host. Runs with different numbers [wait for each other](#who-waits-for-whom).
+
+`slots` also raises the limit on SSH logins. rr logs in to a host 20 times a minute from one machine before it [spreads logins out](troubleshooting.md#waiting-3s-before-logging-in-to-x). With `slots` it's 20 for each slot, up to 100.
 
 ### Give each run its own ports, databases and files
 

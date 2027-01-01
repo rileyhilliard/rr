@@ -39,7 +39,8 @@ type logDir struct {
 //  2. KeepDays - Applied second for time-based retention. Deletes any directory
 //     older than the specified number of days.
 //  3. KeepRuns - Applied last for count-based retention per task. Keeps only
-//     the N most recent runs for each unique task name.
+//     the N most recent runs for each unique task name, and any that ended
+//     within recentRun.
 //
 // This ordering ensures disk space is always respected (safety), then age-based
 // cleanup removes stale data, and finally run count limits prevent accumulation.
@@ -92,8 +93,14 @@ func Cleanup(cfg config.LogsConfig) error {
 	return nil
 }
 
+// recentRun is how long the number of runs doesn't cost a finished run its log.
+// Its result names the log, and when many runs of one task end together, whoever
+// reads the result may not have got to it yet.
+const recentRun = time.Hour
+
 // CleanByRuns keeps only the last N runs per parallel task.
-// Groups log directories by task name prefix and keeps the most recent N.
+// Groups log directories by task name prefix and keeps the most recent N, and
+// those of runs that ended within recentRun.
 func CleanByRuns(baseDir string, keep int) error {
 	if keep <= 0 {
 		return nil
@@ -121,6 +128,9 @@ func CleanByRuns(baseDir string, keep int) error {
 		// Delete older runs
 		if len(group) > keep {
 			for _, d := range group[keep:] {
+				if time.Since(d.modTime) < recentRun {
+					continue
+				}
 				if _, err := deleteUnchanged(d); err != nil {
 					return err
 				}

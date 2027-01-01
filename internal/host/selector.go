@@ -336,6 +336,7 @@ func (s *Selector) trySSHAliases(hostName string, host config.Host) (*Connection
 	result, err := DialAliases(hostName, host.SSH, DialOptions{
 		Context: s.ctx,
 		Timeout: s.timeout,
+		Slots:   host.SlotCount(),
 		OnEvent: s.eventHandler,
 	})
 	if err != nil {

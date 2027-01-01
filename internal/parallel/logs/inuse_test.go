@@ -81,6 +81,30 @@ func TestCleanByRuns_GoesByTheEndOfTheRun(t *testing.T) {
 	assert.Empty(t, remainingNames(t, long.Dir()), "nothing of ours stays in the directory")
 }
 
+// When more than keep_runs runs end together, each result still names a log that
+// exists. Those runs count toward the limit, and the size limit still applies.
+func TestCleanup_KeepRunsSparesARunThatJustEnded(t *testing.T) {
+	baseDir := t.TempDir()
+	ended := func(name string, ago time.Duration) string {
+		dir := filepath.Join(baseDir, name)
+		writeLogDir(t, dir, map[string]string{"output.log": "ok\n"}, time.Now().Add(-ago))
+		return name
+	}
+	recent := []string{
+		ended("run-20240101-100000", 59*time.Minute),
+		ended("run-20240101-100000.2", time.Minute),
+		ended("run-20240101-100000.3", 0),
+	}
+	ended("run-20240101-090000", 61*time.Minute)
+	other := ended("test-20240101-080000", 3*time.Hour)
+
+	require.NoError(t, Cleanup(config.LogsConfig{Dir: baseDir, KeepRuns: 2}))
+	assert.ElementsMatch(t, append(recent, other), remainingNames(t, baseDir))
+
+	require.NoError(t, CleanBySize(baseDir, 3))
+	assert.Equal(t, []string{"run-20240101-100000.3"}, remainingNames(t, baseDir))
+}
+
 // Another rr can look at a directory before the run that made it has locked it.
 func TestCleanAll_KeepsADirectoryWithoutALogYet(t *testing.T) {
 	baseDir := t.TempDir()

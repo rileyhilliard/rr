@@ -229,7 +229,7 @@ The host is usually overloaded. Log in by hand and look at what's running. If a 
 
 ### "Waiting 3s before logging in to X"
 
-rr has logged in to that host 20 times in the last minute, and spreads further logins out, one every 3 seconds. The command isn't refused. If you run many small commands, join them in one `rr run`.
+rr has logged in to that host 20 times in the last minute, and spreads further logins out, one every 3 seconds. On a host with `slots` it's 20 for each slot, up to 100, and the gap is shorter to match. Commands log in in the order they came, and the message says how many go first. The command isn't refused. If you run many small commands, join them in one `rr run`.
 
 ### "SSH config contains Match directive" warning
 

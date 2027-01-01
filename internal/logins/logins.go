@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/errors"
-	"github.com/rileyhilliard/rr/internal/filelock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -150,11 +149,27 @@ type Turn struct {
 	probe   bool
 }
 
-// Before waits for a login slot, or refuses a host that isn't answering.
-func (l *Limiter) Before(ctx context.Context, alias string, probe bool) (*Turn, error) {
+// Option adjusts a call of Before.
+type Option func(*pace)
+
+// WithSlots gives the entry the allowance of a host that takes this many runs
+// at once, up to maxShares times the usual one.
+func WithSlots(slots int) Option {
+	return func(p *pace) { *p = paceFor(slots) }
+}
+
+// Before waits until the caller may log in, or refuses a host that isn't
+// answering. Callers that have to wait go in the order they came.
+func (l *Limiter) Before(ctx context.Context, alias string, probe bool, opts ...Option) (*Turn, error) {
 	if l == nil {
 		return nil, nil
 	}
+	p := paceFor(1)
+	for _, opt := range opts {
+		opt(&p)
+	}
+	var line *place
+	defer func() { line.leave() }()
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -162,11 +177,16 @@ func (l *Limiter) Before(ctx context.Context, alias string, probe bool) (*Turn, 
 		var d decision
 		var turn *Turn
 		err := l.update(ctx, func(s store, now time.Time) error {
-			d = mayLogIn(s.records[key(alias)], now, probe)
-			if d.missed != 0 || d.wait > 0 {
+			records := s.records[key(alias)]
+			d = mayLogIn(records, now, probe, p, ahead(records, line, now))
+			if d.missed != 0 {
 				return nil
 			}
 			var err error
+			if d.wait > 0 {
+				line, err = s.keepPlace(line, alias, now)
+				return err
+			}
 			turn, err = l.reserve(s, alias, now, probe)
 			return err
 		})
@@ -194,38 +214,11 @@ func (l *Limiter) reserve(s store, alias string, now time.Time, probe bool) (*Tu
 	if probe {
 		kind = probing
 	}
-	r, f, err := s.add(alias, kind, now)
+	r, f, err := s.hold(alias, kind, now)
 	if err != nil {
 		return nil, err
 	}
-	ok, err := filelock.TryLock(f)
-	if !ok {
-		_ = f.Close() // the next transaction discards the unlocked reservation
-		if err == nil {
-			err = fmt.Errorf("couldn't reserve a login for %s", alias)
-		}
-		return nil, err
-	}
 	return &Turn{l, s.dir, f, r, probe}, nil
-}
-
-func (l *Limiter) waitForTurn(ctx context.Context, alias string, d decision) error {
-	if l.Notice != nil {
-		if _, sent := l.waiting.LoadOrStore(alias, true); !sent {
-			l.Notice(alias, d.waitNotice(alias)+" To run several commands on a host, join them in one 'rr run', which logs in once.")
-		}
-	}
-	if l.Wait != nil {
-		return l.Wait(ctx, d.wait)
-	}
-	return wait(ctx, d.wait)
-}
-
-func (d decision) waitNotice(alias string) string {
-	if d.count >= burst {
-		return fmt.Sprintf("Waiting %s before logging in to %s: rr has logged in %d times in the last minute.", seconds(d.wait), alias, d.count)
-	}
-	return fmt.Sprintf("Waiting for other rr commands to log in to %s: %d are doing so now, and rr has logged in %d times in the last minute.", alias, d.pending, d.count)
 }
 
 func seconds(d time.Duration) time.Duration {

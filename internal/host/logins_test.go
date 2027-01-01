@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
@@ -142,10 +143,34 @@ func TestLoginPacedAlias(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		_, _, err := probeAndConnectWhen(ctx, first.addr, 2*time.Second, false, nil, nil)
+		_, _, err := probeAndConnectWhen(ctx, first.addr, 2*time.Second, 1, false, nil, nil)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.EqualValues(t, 21, first.connections.Load())
 	})
+}
+
+// A host with slots gets their allowance, also after other commands used up what
+// a host without them has.
+func TestLoginAllowanceOfAHostWithSlots(t *testing.T) {
+	loginClock(t)
+	server := startAliasServer(t, nil, nil)
+	paced := errors.New("has to wait")
+	logins.Default.Wait = func(context.Context, time.Duration) error { return paced }
+	for range 20 {
+		_, err := Probe(server.addr, time.Second)
+		require.NoError(t, err)
+	}
+	slots := 2
+	for name, want := range map[string]error{"shared": nil, "single": paced} {
+		h := config.Host{SSH: []string{server.addr}}
+		if name == "shared" {
+			h.Slots = &slots
+		}
+		selector := NewSelector(map[string]config.Host{name: h})
+		t.Cleanup(func() { _ = selector.Close() })
+		_, err := selector.Select(name)
+		require.ErrorIs(t, err, want, name)
+	}
 }
 
 // TestLoginChild runs in the test's own HOME, with the time the parent

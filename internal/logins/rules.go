@@ -7,8 +7,9 @@ const (
 	// A burst covers a normal series of commands, including status's probes.
 	burst  = 20
 	window = time.Minute
-	// Once the burst is spent, spread the same allowance over a minute.
-	spacing = window / burst
+	// A host gets a burst for each of its slots, but no more than this many: it
+	// still runs its login scripts for every login.
+	maxShares = 5
 	// A host may need a few seconds to start its first shell.
 	answerGrace = 5 * time.Second
 	// One lost connection may be a fluke. After two, give the host a rest.
@@ -16,11 +17,26 @@ const (
 	pause       = 30 * time.Second
 )
 
+// pace is how often a host may be logged in to.
+type pace struct {
+	burst   int           // logins a minute that don't wait
+	spacing time.Duration // between logins once the burst is spent
+}
+
+// paceFor spreads the same allowance over a minute once the burst is spent.
+func paceFor(slots int) pace {
+	logins := burst * min(max(slots, 1), maxShares)
+	return pace{burst: logins, spacing: window / time.Duration(logins)}
+}
+
 type record struct {
 	key, id string
 	kind    string // a look's command, or one of the kinds below
 	at      time.Time
 	prior   int // earlier misses covered by this retry once it, too, goes unanswered
+	// checked is when a waiting rr last looked whether it may go. It's the
+	// file's modification time.
+	checked time.Time
 }
 
 const (
@@ -28,6 +44,7 @@ const (
 	probing = "probing" // the same, for a login that won't run a command
 	login   = "login"   // a probe or a login that got an answer
 	asking  = "asking"  // logged in and expecting a command to answer
+	waiting = "waiting" // a place in line, which an older rr doesn't know and leaves alone
 )
 
 // LookCommand is a command that only looks at hosts. Its value is what the
@@ -82,9 +99,10 @@ func checkLooks(records []record, now time.Time) LookLimit {
 }
 
 type decision struct {
-	wait     time.Duration
+	wait     time.Duration // until the next look at the records
+	due      time.Duration // about how long until the login, 0 if rr can't tell
+	first    int           // logins that go before this one
 	count    int
-	pending  int
 	missed   int
 	age      time.Duration
 	retrying bool
@@ -123,7 +141,7 @@ func summarize(records []record, now time.Time) history {
 			// An answer clears the misses, so a login after a miss was a probe.
 			h.lastProbe = later(h.lastProbe, r.at)
 		default:
-			continue // a look, which may not have reached the host
+			continue // a place in line, or a look, which may not have reached the host
 		}
 		if now.Sub(r.at) < window {
 			h.count++
@@ -135,8 +153,9 @@ func summarize(records []record, now time.Time) history {
 }
 
 // A new login doesn't count as a miss for five seconds. During a recovery
-// attempt those seconds still belong to the one rr trying the host.
-func mayLogIn(records []record, now time.Time, probe bool) decision {
+// attempt those seconds still belong to the one rr trying the host. ahead is how
+// many others have waited longer.
+func mayLogIn(records []record, now time.Time, probe bool, p pace, ahead int) decision {
 	h := summarize(records, now)
 	d := decision{count: h.count}
 	if h.missed >= missedLimit {
@@ -154,10 +173,13 @@ func mayLogIn(records []record, now time.Time, probe bool) decision {
 			return d
 		}
 	}
-	if h.count >= burst {
-		d.wait = max(0, spacing-max(0, now.Sub(h.lastLogin)))
+	pending := h.dials + h.probes
+	d.first = ahead + pending
+	if h.count >= p.burst {
+		d.wait = max(0, p.spacing-max(0, now.Sub(h.lastLogin)))
+		d.due = d.wait + time.Duration(d.first)*p.spacing
 	}
-	if d.pending = h.dials + h.probes; d.wait == 0 && d.pending > 0 && h.count+d.pending >= burst {
+	if d.wait == 0 && (ahead > 0 || pending > 0 && h.count+pending >= p.burst) {
 		// A pending signature may still fail. Recheck without charging it.
 		d.wait = pendingRecheck
 	}
