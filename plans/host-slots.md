@@ -3,7 +3,7 @@
 Skill: deliver. Profile: deliver. On resume, re-read shared/lane-dag.md before anything else.
 plan_graph: /Users/riley/.claude/plugins/cache/claude-essentials/ce/6.4.1/shared/scripts/plan_graph.py
 Started: 2027-01-01. Timebox: none. Landing branch: deliver/host-slots.
-Gate: `timeout 1500 /private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain verify --exclude-host prod --exclude-host mbp`. Filtered tests: `timeout 1200 /private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain test --exclude-host prod --exclude-host mbp <package> -run '<regex>'`. Typecheck: `go build ./... && go vet ./... && go vet -tags integration ./tests/...`.
+Gate: `timeout 1500 /private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain verify --exclude-host prod --exclude-host mbp`. Filtered tests: `timeout 1200 /private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain test --exclude-host prod --exclude-host mbp -- <package> -run '<regex>'`. Typecheck: `go build ./... && go vet ./... && go vet -tags integration ./tests/...`.
 Runner: `/private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain` (rr built from main, because the installed one has no --exclude-host; remote hosts m4-mini and m1-mini, shared with other runs; it queues by itself).
 Worktree setup: `go build ./...`.
 
@@ -17,7 +17,7 @@ Error model: the RFC's table.
 
 ## Rules for every lane
 
-- Tests run through rr on m4-mini or m1-mini, never on prod and never with a bare `go test` on this machine: `timeout 1200 /private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain test --exclude-host prod --exclude-host mbp ./internal/lock -run 'TestX|TestY'`. Start it in the background if it takes over a minute. rr waits for a free host by itself. Never run `rr unlock`, never poll `rr ps`, `rr monitor` or `rr status` in a loop, never run bare `golangci-lint`.
+- Tests run through rr on m4-mini or m1-mini, never on prod and never with a bare `go test` on this machine: `timeout 1200 /private/tmp/claude-501/-Users-riley-Projects-rr/d11a32b4-c3a4-4620-9e9b-de1049c064e8/scratchpad/bin/rrmain test --exclude-host prod --exclude-host mbp -- ./internal/lock -run 'TestX|TestY'`. Start it in the background if it takes over a minute. rr waits for a free host by itself. Never run `rr unlock`, never poll `rr ps`, `rr monitor` or `rr status` in a loop, never run bare `golangci-lint`.
 - Keep runs few: only the tests you changed or could have broken. A test that needs several shells runs them in parallel and finishes in seconds.
 - Errors are structured (`internal/errors`), with a code from the RFC's error model and a suggestion the user can act on.
 - Shell that runs on hosts has to work in dash, bash, zsh and sh, with GNU and BSD tools. No `local`, no arrays, no unquoted globs that may not match (zsh stops at one), no reliance on word splitting of variables (zsh doesn't).
@@ -254,6 +254,7 @@ Depends on: phase 2
 - `RR_SLOT` is the lane's slot. Setup gets the session's first slot. An exclusive subtask gets 0 of 1.
 - Exclusive subtasks: `otherHold`, then release and lock again as a yield does, never in place.
 - Everything that assumed one task per host: `UpdateCommand` names all running subtasks (`lint, test`); `hostWorker.sampler` (load per subtask: with several at once it's the host's load during that subtask, say so in the doc comment); `reportUnavailable` and `leaveWithTask` for several subtasks in hand when the connection dies or the lock is lost (each goes back exactly once, the host is reported once); `failedCheck`; `othersAtWork`; fail-fast and Ctrl+C stop every lane and wait for them; `afterTask`'s pull runs while the lane keeps its slot and its pull paths; output and summary with several tasks running on one host; `PhaseDurations` per host stay sums of wall time that don't count overlapping lanes twice where that would mislead (say what you chose); history timing: a duration measured beside others is longer, so check what `history.go` feeds the scheduler and the `--pretty` estimates, and record it the same way, since the next run will share again.
+- From lane 1d: an idle host without a worker still holds back a second subtask on the others, so call `startSpares` when a lane gets mustWait. Call `pulled` after every `finish`. `take` decides in one step, so asking from several goroutines is safe.
 - SSH sessions: at most 5 lanes. Canceling opens another session to stop a command (`pkg/sshutil/exec.go`): those go one at a time per connection, in `internal/parallel`, unless sshutil already does. sshd's default MaxSessions is 10.
 - A warning, once per run, when `keptApart()` says pulls kept subtasks from running together: names the task and suggests `{shard}` in `pull:`, or different paths.
 - CLI: `slot` and `slots` per subtask in the JSON results when the host has more than one slot, and in the subtask events.
