@@ -62,11 +62,10 @@ func silentFor(staleAfter time.Duration) string {
 //
 // free_slot sets slot to the lowest one below $1 that no run has.
 //
-// claim_removal, which needs no mutex, creates the guard file that whoever
-// removes the directory $1 has to have, as removeLockHeldBy does, and waits for
-// another removal for up to $2 seconds. It says on stderr what it waited for: the
-// mutex is the only thing a command can wait for without a word. Older versions
-// don't know the mutex but they do know this guard.
+// must_claim_removal, which needs no mutex, is claim_removal for a command that
+// can't go on without (see removalGuardFunctions). It says on stderr what it waited
+// for: the mutex is the only thing a command can wait for without a word. Older
+// versions don't know the mutex but they do know this guard.
 //
 // being_removed prints something while an older rr may be about to take the lock
 // away because nobody touched it for long. Such an rr makes its guard first and
@@ -79,7 +78,7 @@ func silentFor(staleAfter time.Duration) string {
 // lock has no file shared.
 //
 // remove_run takes $run away, and the lock with it if that was the last one.
-var sharedFunctions = `mtime() { ` + mtimeOf("$1") + `; }
+var sharedFunctions = removalGuardFunctions + `
 last_sign() {
 	at=$(mtime "$1/info.json")
 	if [ "$at" -gt 0 ]; then echo "$at"; else mtime "$1"; fi
@@ -105,26 +104,8 @@ free_slot() {
 	return 1
 }
 has_no_runs() { [ ! -e "$lock/runs" ] || { names=$(ls "$lock/runs" 2>/dev/null) && [ -z "$names" ]; }; }
-left_over() {
-	at=$(mtime "$1")
-	[ "$at" -gt 0 ] && [ $(($(date +%s) - at)) -gt "$guard_ttl" ]
-}
-claim_removal() {
-	tries=0
-	while :; do
-		number=1
-		while left_over "$1/removing.$number"; do number=$((number + 1)); done
-		guard="$1/removing.$number"
-		( set -C; true > "$guard" ) 2>/dev/null && return
-		[ -d "$1" ] || exit "$held"
-		tries=$((tries + 1))
-		if [ "$tries" -gt "$2" ]; then
-			if [ -e "$guard" ]; then echo "another run is removing $1, as $guard says" >&2; exit "$busy"; fi
-			echo "cannot create $guard" >&2
-			exit "$failed"
-		fi
-		sleep 1
-	done
+must_claim_removal() {
+	claim_removal "$1" "$2" || { echo "another run is removing $1, as $guard says" >&2; exit "$busy"; }
 }
 being_removed() {
 	ls "$lock" | while IFS= read -r name; do
@@ -132,7 +113,7 @@ being_removed() {
 	done
 }
 close_lock() {
-	claim_removal "$lock" ` + fmt.Sprint(closeWaitSeconds) + `
+	must_claim_removal "$lock" ` + fmt.Sprint(closeWaitSeconds) + `
 	if [ ! -f "$lock/shared" ] || [ "$(ls "$lock/runs" 2>/dev/null)" != "$1" ]; then rm -f "$guard"; exit "$held"; fi
 	mv "$lock" "$scratch" || { rm -f "$guard"; exit "$failed"; }
 }

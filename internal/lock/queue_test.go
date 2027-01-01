@@ -176,6 +176,33 @@ func TestAcquire_WorksWithoutAQueue(t *testing.T) {
 	require.NoError(t, held.Release())
 }
 
+// joinsLine reports whether cmd is the one that writes a new ticket.
+func joinsLine(cmd string) bool { return strings.Contains(cmd, `write_ticket "$n"`) }
+
+// A host can have a queue that this run can't write in, another user's for
+// example. Its run could never get to the front there, so it doesn't wait for
+// those in line, and doesn't keep asking.
+func TestTryAcquire_RefusedTicketDoesNotWaitForTheLine(t *testing.T) {
+	cfg, _ := freeLocalLock(t, time.Second)
+	otherTicket(t, cfg, 0)
+	conn, client := scriptedConn(repoDir)
+	asked := 0
+	client.refuse = func(cmd string) bool {
+		if !joinsLine(cmd) {
+			return false
+		}
+		asked++
+		return true
+	}
+
+	ticket := JoinQueue(t.Context(), conn, cfg, "make test")
+	held, err := TryAcquire(conn, cfg, "make test", WithTicket(ticket))
+
+	require.NoError(t, err)
+	require.NoError(t, held.Release())
+	assert.Equal(t, 1, asked)
+}
+
 // pollWith tries for the free lock with ticket, as a waiting run does on each
 // poll, and gives it up again.
 func pollWith(t *testing.T, conn *host.Connection, cfg config.LockConfig, ticket *Ticket) {

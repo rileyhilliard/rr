@@ -21,7 +21,7 @@ import (
 
 // removesLock reports whether cmd is the one that removes a held lock.
 func removesLock(cmd string) bool {
-	return strings.HasPrefix(cmd, "d=") && strings.Contains(cmd, "$d/removing.")
+	return strings.HasPrefix(cmd, "d=") && strings.Contains(cmd, "claim_removal \"$d\"")
 }
 
 // beforeRemoval runs hook once, right before conn's first removal command.

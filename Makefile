@@ -1,6 +1,6 @@
 .PHONY: build test lint fmt clean test-integration test-integration-ssh test-integration-no-ssh completions
 .PHONY: setup setup-hooks verify check ci coverage-check coverage-merged coverage-ci fmt-check install-linter demos demos-mock
-.PHONY: test-local lint-local verify-local test-all verify-all
+.PHONY: test-local lint-local check-windows verify-local test-all verify-all
 
 # Read golangci-lint version from file (shared with CI)
 GOLANGCI_LINT_VERSION := $(shell cat .golangci-version 2>/dev/null || echo "2.15.0")
@@ -142,8 +142,12 @@ coverage-ci:
 	fi; \
 	rm -f coverage-unit.out coverage-integration.out
 
-lint-local: install-linter
+lint-local: install-linter check-windows
 	"$(GOLANGCI_LINT)" run
+
+# Releases include Windows, and nothing else here compiles its files.
+check-windows:
+	GOOS=windows go build ./...
 
 lint-fix: install-linter
 	"$(GOLANGCI_LINT)" run --fix

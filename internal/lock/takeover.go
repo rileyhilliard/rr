@@ -66,7 +66,7 @@ cat "$run/retired"`, condition)
 // a job is left.
 func endJobs(condition string, jobs jobsMode) string {
 	return fmt.Sprintf(`{ %[1]s; } || exit "$held"
-claim_removal "$run" %[2]d
+must_claim_removal "$run" %[2]d
 { %[1]s; } || { rm -f "$guard"; exit "$held"; }
 d=$run%[3]s
 rm -f "$guard"`, condition, removalWaitSeconds, jobs.step(exitLockHeld))

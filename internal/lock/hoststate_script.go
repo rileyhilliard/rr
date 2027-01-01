@@ -40,8 +40,7 @@ printf 'dir %%s\n' "$(printf '%%s' "$resolved" | to_hex)"
 q=%q
 `, realDir(dir), exitUnknownDir, queueDir(cfg))
 	if own != nil && own.name != "" {
-		cmd += fmt.Sprintf("own=%q; content=%s; new=%q\n%s\n", own.name, util.ShellQuote(own.content),
-			filepath.Join(filepath.Dir(LockDir(cfg)), "rr.scratch."+rand.Text()), refreshTicket)
+		cmd += ticketWriting(cfg, own.content) + fmt.Sprintf("own=%q\n%s\n", own.name, refreshTicket)
 	}
 	onExpired := `rm -f "$q/$n"`
 	if readOnly {
@@ -51,10 +50,23 @@ q=%q
 		fmt.Sprintf(`printf 'ticket i%%s %%s\n' "$(hex_of "$q/$n" %d)" "$n"`, maxTicketBytes), onExpired)
 }
 
-// refreshTicket keeps the ticket $own alive, with $content. It goes into place
-// in one rename: a run that reads half a ticket would take it for an older rr's.
+// ticketWriting is shell that defines write_ticket, which writes content as the
+// ticket $1 in the queue dir $q. It goes into place in one rename: a run that
+// reads half a ticket would take it for an older rr's. Until then it's next to the
+// queue, because an older rr counts every file in there.
+func ticketWriting(cfg config.LockConfig, content string) string {
+	return fmt.Sprintf(`content=%s; new=%q
+write_ticket() {
+	mkdir -p "$q" && printf '%%s\n' "$content" > "$new" && mv -f "$new" "$q/$1" && return
+	rm -f "$new"
+	return 1
+}
+`, util.ShellQuote(content), filepath.Join(filepath.Dir(LockDir(cfg)), "rr.scratch."+rand.Text()))
+}
+
+// refreshTicket keeps the ticket $own alive, with $content.
 const refreshTicket = `if [ "$(cat "$q/$own" 2>/dev/null)" = "$content" ]; then touch -c "$q/$own"; else
-	mkdir -p "$q" && printf '%s\n' "$content" > "$new" && mv -f "$new" "$q/$own" || { rm -f "$new"; touch -c "$q/$own"; }
+	write_ticket "$own" || touch -c "$q/$own"
 fi`
 
 // readStateFunctions are the functions of readStateCommand. hex_of prints at most

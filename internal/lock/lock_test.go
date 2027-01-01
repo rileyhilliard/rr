@@ -808,10 +808,10 @@ func TestIsLocked_NoConnection(t *testing.T) {
 }
 
 // ============================================================================
-// GetLockHolder tests
+// GetLockInfo tests
 // ============================================================================
 
-func TestGetLockHolder_EmptyWhenNoLock(t *testing.T) {
+func TestGetLockInfo_NilWhenNoLock(t *testing.T) {
 	conn, _ := newMockConnection("testhost")
 
 	cfg := config.LockConfig{
@@ -820,11 +820,10 @@ func TestGetLockHolder_EmptyWhenNoLock(t *testing.T) {
 		Dir:     "/tmp",
 	}
 
-	holder := GetLockHolder(conn, cfg)
-	assert.Empty(t, holder)
+	assert.Nil(t, GetLockInfo(conn, cfg))
 }
 
-func TestGetLockHolder_EmptyWhenStale(t *testing.T) {
+func TestGetLockInfo_NilWhenStale(t *testing.T) {
 	conn, mock := newMockConnection("testhost")
 
 	// Create a stale lock
@@ -844,9 +843,7 @@ func TestGetLockHolder_EmptyWhenStale(t *testing.T) {
 		Dir:     "/tmp",
 	}
 
-	// Stale lock should return empty holder
-	holder := GetLockHolder(conn, cfg)
-	assert.Empty(t, holder)
+	assert.Nil(t, GetLockInfo(conn, cfg))
 }
 
 // ============================================================================
