@@ -3,7 +3,6 @@ package exec
 import (
 	"fmt"
 	"maps"
-	"os"
 )
 
 // Slot names one of a host's slots for the command that runs in it.
@@ -25,12 +24,12 @@ func (s Slot) Export(cmd string) string {
 	return fmt.Sprintf("export %s=%d; export %s=%d; %s", SlotVar, s.Index, SlotsVar, max(s.Count, 1), cmd)
 }
 
-// environ is this process's environment with the slot's variables set. It's for a
-// bare local command, which has to stay as the user wrote it: with exports in
-// front, some shells start a single command as a child instead of becoming it,
-// and a stop signal sent to the shell then doesn't reach the command.
-func (s Slot) environ() []string {
-	return append(os.Environ(),
+// addTo is environ, as in os/exec, with the slot's variables set. It's for a bare
+// local command, which has to stay as the user wrote it: with exports in front,
+// some shells start a single command as a child instead of becoming it, and a
+// stop signal sent to the shell then doesn't reach the command.
+func (s Slot) addTo(environ []string) []string {
+	return append(environ,
 		fmt.Sprintf("%s=%d", SlotVar, s.Index), fmt.Sprintf("%s=%d", SlotsVar, max(s.Count, 1)))
 }
 
