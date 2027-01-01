@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,7 +15,7 @@ import (
 // part to run. By default rr tells the test runner with --shard=i/N, which
 // Vitest, Jest, Playwright and Bun understand. A run command that contains
 // {shard} or {shards} says it its own way, for example pytest-split's
-// `--splits {shards} --group {shard}`.
+// `--splits {shards} --group {shard}`. Both also work in `pull:`.
 
 // shardPlaceholderRe matches {shard} (this shard's number, from 1) and
 // {shards} (how many there are).
@@ -85,8 +86,28 @@ func (t *TaskConfig) SingleRun() string {
 	return fillShard(t.Run, 1, 1)
 }
 
-func fillShard(run string, shard, shards int) string {
-	return shardPlaceholderRe.ReplaceAllStringFunc(run, func(m string) string {
+// ShardPull returns a task's pull items for one shard, with {shard} and
+// {shards} filled in, so each shard can have files of its own.
+func ShardPull(items []PullItem, shard, shards int) []PullItem {
+	filled := slices.Clone(items)
+	for i, item := range filled {
+		filled[i].Src = fillShard(item.Src, shard, shards)
+		filled[i].Dest = fillShard(item.Dest, shard, shards)
+	}
+	return filled
+}
+
+// SinglePull returns the task's pull items for running it whole, filled in as
+// SingleRun does for the command.
+func (t *TaskConfig) SinglePull() []PullItem {
+	if t.Shards < 1 {
+		return t.Pull
+	}
+	return ShardPull(t.Pull, 1, 1)
+}
+
+func fillShard(text string, shard, shards int) string {
+	return shardPlaceholderRe.ReplaceAllStringFunc(text, func(m string) string {
 		if m == "{shards}" {
 			return strconv.Itoa(shards)
 		}

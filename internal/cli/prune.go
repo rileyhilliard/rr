@@ -146,7 +146,7 @@ func pruneHost(hostName string, hostCfg config.Host, projectRoot string, lockCfg
 func pruneConnectedHost(conn *host.Connection, projectRoot string, lockCfg config.LockConfig, opts rrsync.PruneOptions) hostPruneOutcome {
 	outcome := hostPruneOutcome{Host: conn.Name}
 	if lockCfg.Enabled && !opts.DryRun {
-		hostLock, err := lock.TryAcquire(conn, lockCfg, "prune",
+		hostLock, err := lock.TryAcquire(conn, lockCfg, "prune", lock.WithExclusive(true),
 			lock.WithWarnFunc(lockWarn(conn.Name)), slowHostNotice("lock", conn.Name, nil))
 		if stderrors.Is(err, lock.ErrLocked) {
 			outcome.Status = "busy"

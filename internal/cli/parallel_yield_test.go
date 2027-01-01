@@ -24,7 +24,7 @@ func TestParallelRuns_YieldedEvent(t *testing.T) {
 		{name: "parallel task", run: func() (int, error) {
 			return RunParallelTask(ParallelTaskOptions{TaskName: "pair", Local: true, NoLogs: true})
 		}},
-		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("one", nil, 2, "", "", nil, true) }},
+		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("one", nil, 2, "", "", nil, true, nil) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

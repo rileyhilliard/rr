@@ -335,7 +335,7 @@ tasks:
 `)
 	repeat := func(task, hostFlag string, local bool) (code int, err error) {
 		captureStderr(t, func() {
-			captureStdout(t, func() { code, err = runTaskRepeated(task, nil, 2, hostFlag, "", nil, local) })
+			captureStdout(t, func() { code, err = runTaskRepeated(task, nil, 2, hostFlag, "", nil, local, nil) })
 		})
 		return code, err
 	}

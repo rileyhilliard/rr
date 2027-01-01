@@ -1,0 +1,159 @@
+//go:build !windows
+
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// slotProject writes a project on the local host dev whose tasks append the
+// slot they see to ran.log, and moves the test there. Every env: in it claims
+// another slot. hostExtra goes into the host's config.
+func slotProject(t *testing.T, hostExtra string) (ranLog string) {
+	t.Helper()
+	withStructuredOutput(t)
+	t.Setenv("RR_SLOT", "7") // as when rr runs inside an rr command
+	writeGlobalConfig(t, `version: 1
+hosts:
+  dev:
+    local: true
+    env: {RR_SLOT: "9", RR_SLOTS: "9"}
+`+hostExtra)
+	dir, err := filepath.EvalSymlinks(inProject(t, `version: 1
+hosts: [dev]
+lock:
+  dir: `+filepath.Join(t.TempDir(), "locks")+`
+defaults:
+  env: {RR_SLOT: "9"}
+tasks:
+  one:
+    setup: echo setup $RR_SLOT of $RR_SLOTS >> ran.log
+    run: echo run $RR_SLOT of $RR_SLOTS >> ran.log
+    env: {RR_SLOTS: "9"}
+  steps:
+    steps:
+      - run: echo first $RR_SLOT of $RR_SLOTS >> ran.log
+      - run: echo second $RR_SLOT of $RR_SLOTS >> ran.log
+  chain:
+    depends: [one, {parallel: [steps]}]
+    run: echo chain $RR_SLOT of $RR_SLOTS >> ran.log
+`))
+	require.NoError(t, err)
+	return filepath.Join(dir, "ran.log")
+}
+
+func TestSlot_EveryCommandOfARunSeesIt(t *testing.T) {
+	const adHoc = `echo run $RR_SLOT of $RR_SLOTS >> ran.log`
+	tests := []struct {
+		name string
+		run  func() (int, error)
+		want string
+	}{
+		{"rr run", func() (int, error) { return Run(RunOptions{Command: adHoc}) }, "run 0 of 1"},
+		{"rr exec", func() (int, error) { return Run(RunOptions{Command: adHoc, SkipSync: true, LogName: "exec"}) }, "run 0 of 1"},
+		{"rr run without a lock", func() (int, error) { return Run(RunOptions{Command: adHoc, SkipLock: true}) }, "run 0 of 1"},
+		{"a task and its setup", func() (int, error) { return RunTask(TaskOptions{TaskName: "one"}) }, "setup 0 of 1\nrun 0 of 1"},
+		{"steps", func() (int, error) { return RunTask(TaskOptions{TaskName: "steps"}) }, "first 0 of 1\nsecond 0 of 1"},
+		{"dependencies", func() (int, error) { return RunTask(TaskOptions{TaskName: "chain"}) },
+			"setup 0 of 1\nrun 0 of 1\nfirst 0 of 1\nsecond 0 of 1\nchain 0 of 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ranLog := slotProject(t, "")
+			var code int
+			var err error
+			_, events := runCaptured(t, func() { code, err = tt.run() })
+			require.NoError(t, err, events)
+			require.Zero(t, code, events)
+			assert.Equal(t, tt.want, readTrimmed(t, ranLog))
+			assert.NotContains(t, events, "export RR_SLOT", "the command is reported as the user wrote it")
+		})
+	}
+}
+
+// With no local host there's no lock to have a slot of.
+func TestSlot_BareLocalRun(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		projectDir, _ := writeRoutingConfigs(t, false, "hosts: [box]")
+		t.Chdir(projectDir)
+		t.Setenv("RR_SLOT", "7")
+		out := filepath.Join(projectDir, "ran.log")
+
+		var code int
+		var err error
+		_, events := runCaptured(t, func() {
+			code, err = Run(RunOptions{Command: "echo $RR_SLOT of $RR_SLOTS >> ran.log", Local: true, TTY: tty})
+		})
+		require.NoError(t, err, events)
+		require.Zero(t, code, events)
+		assert.Equal(t, "0 of 1", readTrimmed(t, out), "--tty: %v", tty)
+	}
+}
+
+// The slot is in the output only where it says something, so scripts that read
+// today's output see no change.
+func TestSlot_Reported(t *testing.T) {
+	tests := []struct {
+		name      string
+		hostExtra string
+		want      map[string]interface{}
+	}{
+		{name: "one slot", want: map[string]interface{}{}},
+		{name: "several slots", hostExtra: "    slots: 4\n", want: map[string]interface{}{"slot": 0.0, "slots": 1.0}},
+	}
+	slotKeys := func(details map[string]interface{}) map[string]interface{} {
+		found := map[string]interface{}{}
+		for _, key := range []string{"slot", "slots"} {
+			if value, ok := details[key]; ok {
+				found[key] = value
+			}
+		}
+		return found
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			slotProject(t, tt.hostExtra)
+			var err error
+			_, stderr := runCaptured(t, func() { _, err = RunTask(TaskOptions{TaskName: "one", Host: "dev"}) })
+			require.NoError(t, err, stderr)
+
+			events := parseEvents(t, stderr)
+			locked := eventsWith(events, "lock", "complete")
+			require.Len(t, locked, 1, stderr)
+			assert.Equal(t, "dev", locked[0].Host)
+			assert.Equal(t, tt.want, slotKeys(locked[0].Details))
+			assert.Equal(t, tt.want, slotKeys(resultEvent(t, events).Details))
+		})
+	}
+}
+
+// A task run whole pulls the files its command wrote with {shard} in the name.
+func TestRunTask_PullOfAWholeShardedTask(t *testing.T) {
+	skipWithoutRsync(t)
+	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+	t.Chdir(projectDir)
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".rr.yaml"), []byte(`version: 1
+hosts: [dev]
+lock:
+  dir: `+lockCfg.Dir+`
+tasks:
+  suite:
+    run: echo {shard} of {shards} > report-{shard}.txt
+    shards: 3
+    pull:
+      - src: report-{shard}.txt
+        dest: out/of-{shards}
+`), 0o644))
+
+	var code int
+	var err error
+	_, events := runCaptured(t, func() { code, err = RunTask(TaskOptions{TaskName: "suite"}) })
+	require.NoError(t, err, events)
+	require.Zero(t, code, events)
+	assert.Equal(t, "1 of 1", readTrimmed(t, filepath.Join(projectDir, "out", "of-1", "report-1.txt")))
+}

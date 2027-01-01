@@ -347,6 +347,7 @@ type TaskConfig struct {
 	// Can be simple strings (patterns) or objects with src/dest fields.
 	// Simple: pull: [coverage.xml, htmlcov/]
 	// With destinations: pull: [{src: dist/*.whl, dest: ./artifacts/}]
+	// On a task with shards, {shard} and {shards} work as in Run (see ShardPull).
 	Pull []PullItem `yaml:"pull,omitempty" mapstructure:"pull"`
 
 	// Shards splits a run of the whole task into this many commands and

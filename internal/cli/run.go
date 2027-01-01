@@ -41,6 +41,7 @@ type RunOptions struct {
 	Tail             int           // Print the last N lines of the run log after completion
 	LogName          string        // Run log directory prefix (defaults to "run")
 	TTY              bool          // Give the command a terminal (--tty)
+	Exclusive        *bool         // --exclusive, nil when it wasn't passed
 }
 
 // Run syncs files and executes a command on the remote host.
@@ -60,6 +61,7 @@ func Run(opts RunOptions) (int, error) {
 		Local:            opts.Local,
 		Command:          opts.Command,
 		TTY:              opts.TTY,
+		Exclusive:        opts.Exclusive,
 	})
 	if err != nil {
 		return 1, err
@@ -122,7 +124,7 @@ func Run(opts RunOptions) (int, error) {
 		}
 		stopLoad := wf.sampleLoad(wf.Context())
 		start := time.Now()
-		exitCode, err = runRemote(wf.Context(), wf.Conn.Client, opts.TTY, fullCmd, ttyOutput, streamHandler)
+		exitCode, err = runRemote(wf.Context(), wf.Conn.Client, opts.TTY, wf.slot().Export(fullCmd), ttyOutput, streamHandler)
 		wf.durations.Exec = time.Since(start)
 		stopLoad()
 	}
@@ -549,6 +551,7 @@ type runCmdFlags struct {
 	RemoteCWD        string
 	Tail             int
 	TTY              bool
+	Exclusive        *bool // nil when the flag wasn't passed
 }
 
 // runCommand is the shared implementation behind 'rr run' and 'rr exec'.
@@ -585,7 +588,7 @@ func runCommand(args []string, f runCmdFlags) error {
 
 	// If --repeat is specified, use parallel execution
 	if f.Repeat > 1 {
-		exitCode, err := runRepeated(cmd, f.Repeat, f.Host, f.Tag, f.Exclude, f.Local, f.RemoteCWD)
+		exitCode, err := runRepeated(cmd, f.Repeat, f.Host, f.Tag, f.Exclude, f.Local, f.RemoteCWD, f.Exclusive)
 		if err != nil {
 			return err
 		}
@@ -611,6 +614,7 @@ func runCommand(args []string, f runCmdFlags) error {
 		Tail:             f.Tail,
 		LogName:          f.Verb,
 		TTY:              f.TTY,
+		Exclusive:        f.Exclusive,
 	})
 
 	if err != nil {
@@ -703,7 +707,7 @@ func warnMissingSubdir(result *parallel.Result, subdir exec.Subdir) {
 // runRepeated runs a command N times in parallel across available hosts, in
 // remoteCWD (--cwd) or the caller's subdirectory.
 // Used for flake detection - run the same test multiple times to surface intermittent failures.
-func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, excluded []string, localFlag bool, remoteCWD string) (int, error) {
+func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, excluded []string, localFlag bool, remoteCWD string, exclusive *bool) (int, error) {
 	start := time.Now()
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag, excluded)
@@ -746,10 +750,11 @@ func runRepeated(cmd string, repeatCount int, hostFlag, tagFlag string, excluded
 	tasks := make([]parallel.TaskInfo, repeatCount)
 	for i := 0; i < repeatCount; i++ {
 		tasks[i] = parallel.TaskInfo{
-			Name:    fmt.Sprintf("run-%d", i+1),
-			Index:   i,
-			Command: cmd,
-			WorkDir: workDir,
+			Name:      fmt.Sprintf("run-%d", i+1),
+			Index:     i,
+			Command:   cmd,
+			WorkDir:   workDir,
+			Exclusive: exclusiveOr(exclusive, false),
 		}
 	}
 

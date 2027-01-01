@@ -40,6 +40,10 @@ type TaskExecOptions struct {
 	// SetupCommands are prepended to each command (from host + project defaults).
 	SetupCommands []string
 
+	// Slot is the host's slot the run has. The zero Slot is a run that nothing
+	// coordinates.
+	Slot Slot
+
 	// StepHandler is called before and after each step in multi-step tasks.
 	// If nil, steps run silently without progress output.
 	StepHandler StepHandler
@@ -228,18 +232,20 @@ func executeSteps(ctx context.Context, conn *host.Connection, steps []config.Tas
 }
 
 // executeCommand runs a single command on the connection. Remote commands cd
-// into workDir first; local ones run in the current directory. With
+// into workDir first; local ones run in the current directory. Either way the
+// command sees opts.Slot in its environment, whatever env says. With
 // opts.TTY, stdout gets a remote PTY's merged output and stderr is unused.
 func executeCommand(ctx context.Context, conn *host.Connection, cmd string, env map[string]string, workDir string, opts *TaskExecOptions, stdout, stderr io.Writer) (int, error) {
+	env = opts.Slot.Env(env)
 	if conn.IsLocal {
-		localCmd := BuildCommand(cmd, env, "", opts.SetupCommands)
+		localCmd := opts.Slot.Export(BuildCommand(cmd, env, "", opts.SetupCommands))
 		if opts.TTY {
 			return ExecuteLocalTTYContext(ctx, localCmd, "")
 		}
 		return ExecuteLocalContext(ctx, localCmd, "", stdout, stderr)
 	}
 
-	fullCmd := BuildCommand(cmd, env, config.ExpandRemote(workDir), opts.SetupCommands)
+	fullCmd := opts.Slot.Export(BuildCommand(cmd, env, config.ExpandRemote(workDir), opts.SetupCommands))
 	if opts.TTY {
 		return ExecuteTTY(ctx, conn.Client, fullCmd, stdout)
 	}

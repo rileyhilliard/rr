@@ -1,0 +1,99 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/rileyhilliard/rr/internal/errors"
+)
+
+// loadHostWith loads a global config whose host has the given extra line, and
+// checks it as a run does.
+func loadHostWith(t *testing.T, kind, line string) (*GlobalConfig, error) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".rr"), 0o755))
+	yaml := "version: 1\nhosts:\n  runner:\n    " + kind + "\n    " + line + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".rr", "config.yaml"), []byte(yaml), 0o644))
+	global, err := LoadGlobal()
+	if err != nil {
+		return nil, err
+	}
+	return global, ValidateGlobal(global)
+}
+
+func TestHostSlots(t *testing.T) {
+	kinds := map[string]string{"remote": "ssh: [runner]\n    dir: ~/rr", "local": "local: true"}
+	tests := []struct {
+		name    string
+		slots   string
+		want    int
+		wantErr string
+	}{
+		{name: "unset is one", want: 1},
+		{name: "one", slots: "1", want: 1},
+		{name: "several", slots: "4", want: 4},
+		{name: "zero", slots: "0", wantErr: "host 'runner' has slots: 0"},
+		{name: "negative", slots: "-2", wantErr: "host 'runner' has slots: -2"},
+		{name: "not a number", slots: "many", wantErr: "Slots"},
+	}
+	for kind, settings := range kinds {
+		for _, tt := range tests {
+			t.Run(kind+"/"+tt.name, func(t *testing.T) {
+				line := ""
+				if tt.slots != "" {
+					line = "slots: " + tt.slots
+				}
+				global, err := loadHostWith(t, settings, line)
+				if tt.wantErr != "" {
+					require.Error(t, err)
+					assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+					assert.Contains(t, err.Error(), tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, global.Hosts["runner"].SlotCount())
+			})
+		}
+	}
+}
+
+// Commands such as `rr host add` write the whole config back.
+func TestHostSlots_SurviveSaving(t *testing.T) {
+	global, err := loadHostWith(t, "local: true", "slots: 4")
+	require.NoError(t, err)
+	global.Hosts["other"] = Host{SSH: []string{"other"}, Dir: "~/rr"}
+	require.NoError(t, SaveGlobal(global))
+
+	saved, err := LoadGlobal()
+	require.NoError(t, err)
+	assert.Equal(t, 4, saved.Hosts["runner"].SlotCount())
+	assert.Nil(t, saved.Hosts["other"].Slots, "an unset value isn't written")
+}
+
+func TestTaskExclusive_OnEveryKindOfTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".rr.yaml")
+	yaml := `version: 1
+tasks:
+  plain: {run: "true"}
+  single: {run: "true", exclusive: true}
+  steps: {steps: [{run: "true"}], exclusive: true}
+  sharded: {run: "true", shards: 2, exclusive: true}
+  parallel: {parallel: [plain], exclusive: true}
+  depends: {depends: [plain], exclusive: true}
+`
+	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o644))
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	require.NoError(t, Validate(cfg))
+	assert.Empty(t, cfg.Warnings)
+	for name, task := range cfg.Tasks {
+		assert.Equal(t, name != "plain", task.Exclusive, name)
+	}
+}

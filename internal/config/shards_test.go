@@ -37,6 +37,23 @@ func TestSingleRun(t *testing.T) {
 	assert.Equal(t, "echo {shard}", unsharded.SingleRun(), "{shard} means nothing on a task without shards")
 }
 
+func TestShardPull(t *testing.T) {
+	items := []PullItem{{Src: "report-{shard}.xml", Dest: "reports/{shard}-of-{shards}"}, {Src: "coverage/"}}
+
+	assert.Equal(t, []PullItem{{Src: "report-2.xml", Dest: "reports/2-of-4"}, {Src: "coverage/"}}, ShardPull(items, 2, 4))
+	assert.Equal(t, "report-{shard}.xml", items[0].Src, "the task's own items stay as they are, for the next shard")
+}
+
+func TestSinglePull(t *testing.T) {
+	items := []PullItem{{Src: "report-{shard}.xml", Dest: "of-{shards}"}}
+
+	split := &TaskConfig{Shards: 4, Pull: items}
+	assert.Equal(t, []PullItem{{Src: "report-1.xml", Dest: "of-1"}}, split.SinglePull())
+
+	unsharded := &TaskConfig{Pull: items}
+	assert.Equal(t, items, unsharded.SinglePull(), "{shard} means nothing on a task without shards")
+}
+
 func TestValidateShards(t *testing.T) {
 	tests := []struct {
 		name    string
