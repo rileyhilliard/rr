@@ -1,12 +1,53 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/rileyhilliard/rr/internal/errors"
 )
+
+func TestTaskExclusive_IsTrueOrFalse(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    bool
+		wantErr string
+	}{
+		{name: "true", value: "true", want: true},
+		{name: "false", value: "false"},
+		{name: "quoted", value: `"true"`, want: true},
+		{name: "no value", value: "null"},
+		{name: "a number of slots", value: "2", wantErr: "'tasks[bench]' exclusive is 2, but it needs to be true or false"},
+		{name: "one", value: "1", wantErr: "exclusive is 1,"},
+		{name: "zero", value: "0", wantErr: "exclusive is 0,"},
+		{name: "a fraction", value: "0.5", wantErr: "exclusive is 0.5,"},
+		{name: "another word", value: "always", wantErr: `exclusive is "always",`},
+		{name: "empty", value: `""`, wantErr: `exclusive is "",`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".rr.yaml")
+			yaml := "version: 1\ntasks:\n  bench:\n    run: \"true\"\n    exclusive: " + tt.value + "\n"
+			require.NoError(t, os.WriteFile(path, []byte(yaml), 0o644))
+			cfg, err := Load(path)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Contains(t, err.Error(), "In "+path+", set exclusive to true or false, or remove it.")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Tasks["bench"].Exclusive)
+		})
+	}
+}
 
 func TestRunIsExclusive(t *testing.T) {
 	tasks := map[string]TaskConfig{

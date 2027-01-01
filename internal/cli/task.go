@@ -44,6 +44,9 @@ type TaskInfo struct {
 	Shards      int      `json:"shards,omitempty"` // runs with no args split this many ways
 	// ShardWithArgs says that runs with args split too.
 	ShardWithArgs bool `json:"shard_with_args,omitempty"`
+	// Exclusive says that a run of the task needs its host to itself, because of
+	// its own exclusive or a dependency's.
+	Exclusive bool `json:"exclusive,omitempty"`
 }
 
 // TaskOptions holds options for task execution.
@@ -736,6 +739,7 @@ func outputTasksJSON(cfg *config.Config) error {
 			Shards:      task.Shards,
 
 			ShardWithArgs: task.ShardWithArgs,
+			Exclusive:     config.RunIsExclusive(cfg.Tasks, name),
 		}
 
 		if config.IsParallelTask(&task) {
@@ -821,6 +825,10 @@ func outputTasksText(cfg *config.Config) error {
 			fmt.Printf("    %s\n", mutedStyle.Render(shards))
 		}
 
+		if config.RunIsExclusive(cfg.Tasks, name) {
+			fmt.Printf("    %s\n", mutedStyle.Render("exclusive: takes the whole host"))
+		}
+
 		// Host restrictions if any
 		if len(task.Hosts) > 0 {
 			fmt.Printf("    %s\n", mutedStyle.Render("hosts: "+util.JoinOrNone(task.Hosts)))
@@ -854,6 +862,7 @@ func RegisterTaskCommands(cfg *config.Config) {
 		// Create a command for this task
 		task := cfg.Tasks[name]
 		taskCmd := createTaskCommand(name, task)
+		taskCmd.Long += exclusiveHelp(cfg.Tasks, name)
 		taskCmd.Annotations = map[string]string{taskCommandAnnotation: name}
 		rootCmd.AddCommand(taskCmd)
 	}

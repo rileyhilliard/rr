@@ -125,7 +125,7 @@ hosts:
 | `shell` | string | no | Shell for `rr run` and `rr exec`, ending in a flag (e.g., `zsh -l -c`). Default is `$SHELL -c`. Tasks and `--repeat` don't use it, see [How commands are built](#how-commands-are-built). |
 | `setup_commands` | list | no | Commands to run before each command (e.g., `source ~/.nvm/nvm.sh`). |
 | `require` | list | no | Tools that must exist on this host (verified before running commands). |
-| `slots` | int | no | How many runs, or subtasks of a parallel one, may use this host at once. Default `1`. Has to be a whole number, 1 or more. See [Running several things on one host](#running-several-things-on-one-host). |
+| `slots` | int | no | How many runs, or subtasks of a parallel one, may use this host at once. Default `1`, at most `1000`. Has to be a whole number. See [Running several things on one host](#running-several-things-on-one-host). |
 
 ### SSH connection strings
 
@@ -177,7 +177,7 @@ What's different:
 
 Only one host can be `local`, and it can't be named `local`: that name is what structured output reports for a bare local run (below). Local hosts aren't supported on Windows, since commands run through `/bin/sh`; run `rr` from WSL instead.
 
-Add one with `rr host add --local --name dev` (`--tag` and `--env` work as for a remote host; it can't be combined with `--ssh` or `--dir`). The interactive `rr host add` and `rr init` also offer "This machine" when no host is local yet.
+Add one with `rr host add --local --name dev` (`--tag`, `--env` and `--slots` work as for a remote host; it can't be combined with `--ssh` or `--dir`). The interactive `rr host add` and `rr init` also offer "This machine" when no host is local yet.
 
 **Adding one to an existing setup:** a project without a `hosts:` list uses every global host, in alphabetical order. Adding a local host therefore puts this machine into the rotation of every such project, and first if its name sorts first. Give those projects a `hosts:` list, or pick a name that sorts after your remotes, if you don't want that.
 
@@ -485,7 +485,7 @@ sync:
 | `respect_gitignore` | bool | `true` | Apply the `.gitignore` in the project root (the directory holding `.rr.yaml`) as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
 | `flags` | list | `[]` | Extra flags passed to rsync when syncing. Pulls don't use them, since a `--delete` here would delete local files. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
-| `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
+| `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). When it's off, or `dir` has no `${PROJECT}`, checkouts replace each other's files there. A sync that follows one from another checkout compares every file's checksum, because two checkouts can have different files of the same size and time. That takes longer than a normal sync. |
 | `prune_worktrees` | bool | `true` | After a sync, remove the remote directories nothing needs any more. See [Remote cleanup](#remote-cleanup). |
 
 `rr sync`, `rr pull` and the sync of a run give up when the host doesn't answer for about a minute. For that `rr` passes `ConnectTimeout`, `ServerAliveInterval` and `ServerAliveCountMax` to rsync's `ssh`, and they win over the ones in your `~/.ssh/config`.
@@ -806,6 +806,8 @@ rr bench --exclusive=false
 - On a parallel or sharded task, `exclusive` goes for each subtask. They then run one at a time on each host.
 - One exclusive task in a `depends` chain makes the whole run exclusive, unless `--skip-deps` or `--from` leaves that task out.
 - On a host with one slot it changes nothing.
+
+`rr tasks`, a task's `--help` and its `--dry-run` say when it's exclusive.
 
 ### Who waits for whom
 
@@ -1707,8 +1709,9 @@ Fields that accept durations use Go's duration format:
 | "host 'X' needs a 'dir'" | Add `dir:` to the host in global config |
 | "host 'X' can't set both 'local: true' and 'ssh'" | A local host runs on this machine. Remove `ssh:`, or remove `local: true` for a remote host |
 | "host 'X' is local, so it runs in the project directory and can't set 'dir'" | Remove `dir:` from the local host |
-| "'hosts[X]' slots is 2.5, but it needs to be a whole number, 1 or more" | Write `slots` as a whole number, such as `2` |
-| "host 'X' has slots: 0, but it needs to be 1 or more" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
+| "'hosts[X]' slots is 2.5, but it needs to be a whole number from 1 to 1000" | Write `slots` as a whole number, such as `2` |
+| "host 'X' has slots: 0, but it needs to be a whole number from 1 to 1000" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
+| "'tasks[X]' exclusive is 2, but it needs to be true or false" | `exclusive` takes the whole host or none of it. To let fewer runs share a host, lower its `slots` |
 | "only one host can be local" | Keep `local: true` on one host |
 | "a host can't be named 'local'" | `local` is reserved for rr's local fallback. Rename the host (for example `dev`) and update any `hosts:` lists that use it |
 | "host 'X' sets 'local: true', which isn't supported on Windows" | Local hosts run commands through `/bin/sh`. Use a remote host, or run rr from WSL |

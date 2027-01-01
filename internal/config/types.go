@@ -170,7 +170,7 @@ type Host struct {
 	Shell string `yaml:"shell,omitempty" mapstructure:"shell"`
 
 	// Slots is how many runs, or subtasks of parallel ones, may use this host at
-	// once. Nil means one (see SlotCount). A pointer, so that an explicit 0 is an
+	// once, up to MaxSlots. Nil means one (see SlotCount). A pointer, so that an explicit 0 is an
 	// error instead of the default.
 	Slots *int `yaml:"slots,omitempty" mapstructure:"slots"`
 

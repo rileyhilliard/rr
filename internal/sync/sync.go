@@ -197,7 +197,10 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 	_ = os.MkdirAll(controlSocketDir, 0700)
 
 	// Warn if the remote dir was last synced from a different tree/machine
-	shared := checkSourceMarker(conn, localDir, opts)
+	dest := checkSourceMarker(conn, localDir, opts)
+	if dest.mixed {
+		cfg.Flags = append(slices.Clone(cfg.Flags), "--checksum")
+	}
 
 	flags, refused := recordServer(conn, cfg.Flags)
 	cfg.Flags = flags
@@ -209,9 +212,10 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 
 	// The marker's age is what keeps another project's cleanup away from this
 	// directory (see Prune), so it has to be fresh before rsync starts. That
-	// project may not share our lock.
+	// project may not share our lock. It also names this tree from now on, so it
+	// has to say when the other tree's files aren't all replaced yet.
 	if !opts.DryRun {
-		if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared); err != nil {
+		if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), dest); err != nil {
 			return err
 		}
 	}
@@ -231,8 +235,10 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 		return nil
 	}
 
-	// Again, in case the synced files had a marker of their own.
-	if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared); err != nil {
+	// Again, now that every file is this tree's. The synced files could also have
+	// had a marker of their own.
+	dest.mixed = false
+	if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), dest); err != nil {
 		return err
 	}
 

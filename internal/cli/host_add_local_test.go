@@ -166,7 +166,7 @@ func TestAddLocalHost(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		cfg := seedGlobalConfig(t, map[string]config.Host{"box": {SSH: []string{"box.local"}, Dir: "~/rr"}})
 
-		require.NoError(t, addLocalHost(cfg, "dev", []string{"fast"}, map[string]string{"K": "v"}))
+		require.NoError(t, addLocalHost(cfg, "dev", config.Host{Tags: []string{"fast"}, Env: map[string]string{"K": "v"}}))
 
 		assert.Equal(t, config.Host{Local: true, Tags: []string{"fast"}, Env: map[string]string{"K": "v"}}, cfg.Hosts["dev"])
 		saved, err := config.LoadGlobal()
@@ -178,14 +178,14 @@ func TestAddLocalHost(t *testing.T) {
 	t.Run("nil hosts map", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		cfg := seedGlobalConfig(t, nil)
-		require.NoError(t, addLocalHost(cfg, "dev", nil, nil))
+		require.NoError(t, addLocalHost(cfg, "dev", config.Host{}))
 		assert.True(t, cfg.Hosts["dev"].Local)
 	})
 
 	t.Run("refuses a second local host and leaves cfg untouched", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		cfg := seedGlobalConfig(t, map[string]config.Host{"mine": {Local: true}})
-		rrErr := requireConfigError(t, addLocalHost(cfg, "dev", nil, nil))
+		rrErr := requireConfigError(t, addLocalHost(cfg, "dev", config.Host{}))
 		assert.Contains(t, rrErr.Message, "only one host can be local")
 		assert.Contains(t, rrErr.Suggestion, "mine")
 		assert.NotContains(t, cfg.Hosts, "dev")
@@ -194,7 +194,7 @@ func TestAddLocalHost(t *testing.T) {
 	t.Run("empty name", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
 		cfg := seedGlobalConfig(t, map[string]config.Host{})
-		requireConfigError(t, addLocalHost(cfg, "", nil, nil))
+		requireConfigError(t, addLocalHost(cfg, "", config.Host{}))
 		assert.Empty(t, cfg.Hosts)
 	})
 }
@@ -236,7 +236,7 @@ func TestNewHostNameValidator(t *testing.T) {
 			}
 			// A name the prompt accepts is one addLocalHost accepts.
 			if err == nil {
-				assert.NoError(t, addLocalHost(cfg, strings.TrimSpace(tt.input), nil, nil))
+				assert.NoError(t, addLocalHost(cfg, strings.TrimSpace(tt.input), config.Host{}))
 			}
 		})
 	}

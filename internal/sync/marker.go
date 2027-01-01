@@ -50,6 +50,9 @@ type SourceMarker struct {
 	// directory. The rest of the marker describes only the last of them, so
 	// what became of that one doesn't settle whether the directory is needed.
 	Shared bool `json:"shared,omitempty"`
+	// Mixed means that files of another tree may still be here: a sync that was
+	// to replace them has started and not finished. See destination.
+	Mixed bool `json:"mixed,omitempty"`
 	// UsedAt is when a run that didn't sync last used the directory. See MarkUsed.
 	UsedAt time.Time `json:"used_at,omitzero"`
 }
@@ -165,33 +168,43 @@ func markerRemotePath(conn *host.Connection) string {
 	return remoteDir + "/" + sourceMarkerFile
 }
 
-// checkSourceMarker warns when the remote dir was last synced from a
-// different local tree or machine - the observable version of what used to
-// be a silent clobber. It reports whether more than one tree syncs there, which
-// is also the answer when the marker can't be read.
-func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) (shared bool) {
+// destination is what a remote directory's marker says about the directory.
+type destination struct {
+	shared bool // more than one tree syncs there
+	// mixed means that files of another tree may be there. Two trees can have
+	// different files of the same size and time, which rsync takes for equal
+	// unless it compares their checksums.
+	mixed bool
+}
+
+// checkSourceMarker describes the remote dir for a sync from localDir, and
+// warns when it was last synced from a different local tree or machine - the
+// observable version of what used to be a silent clobber. A marker that can't
+// be read may be another tree's, so the directory is shared and mixed then.
+func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) destination {
 	if conn == nil || conn.Client == nil {
-		return false
+		return destination{}
 	}
 
+	othersFiles := destination{shared: true, mixed: true}
 	stamp, err := MarkerStamp(conn)
 	if err != nil {
-		return true
+		return othersFiles
 	}
 	if stamp == "" {
-		return false // no marker (first sync or old rr) - nothing to compare
+		return destination{} // no marker (first sync or old rr) - nothing to compare
 	}
 	var prev SourceMarker
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stamp)), &prev); err != nil {
-		return true
+		return othersFiles
 	}
 
 	current := filepath.Clean(localDir)
 	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine(localDir)) {
-		return prev.Shared
+		return destination{shared: prev.Shared, mixed: prev.Mixed}
 	}
 	if opts == nil || opts.Warn == nil {
-		return true
+		return othersFiles
 	}
 
 	prevDesc := prev.SourcePath
@@ -217,7 +230,7 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 			"current_source":    current,
 		},
 	})
-	return true
+	return othersFiles
 }
 
 // MarkerStamp returns the raw text of the remote directory's provenance
@@ -249,10 +262,10 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 }
 
 // writeSourceMarker records this sync's provenance on the remote. autoPrune is
-// the project's sync.prune_worktrees setting, and shared is what
-// checkSourceMarker found.
+// the project's sync.prune_worktrees setting, and dest is the directory as it is
+// when this is called.
 // Best-effort: the only errors are storeMarker's.
-func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared bool) error {
+func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool, dest destination) error {
 	if conn == nil || conn.Client == nil {
 		return nil
 	}
@@ -260,7 +273,8 @@ func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared
 	marker := buildSourceMarker(localDir, localMachine(localDir))
 	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
 	marker.AutoPrune = &autoPrune
-	marker.Shared = shared
+	marker.Shared = dest.shared
+	marker.Mixed = dest.mixed
 	return storeMarker(conn, marker)
 }
 

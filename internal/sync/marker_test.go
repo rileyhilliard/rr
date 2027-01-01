@@ -1,9 +1,13 @@
 package sync
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,7 +58,7 @@ func TestWriteSourceMarker(t *testing.T) {
 	conn := markerTestConn(mock)
 	localDir := t.TempDir()
 
-	writeSourceMarker(conn, localDir, true, false)
+	writeSourceMarker(conn, localDir, true, destination{})
 
 	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
 	require.NoError(t, err)
@@ -73,7 +77,7 @@ func TestWriteSourceMarker(t *testing.T) {
 func TestWriteSourceMarker_RecordsWhatPruningNeeds(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
 		mock := sshtesting.NewMockClient("test-host")
-		writeSourceMarker(markerTestConn(mock), t.TempDir(), allowed, false)
+		writeSourceMarker(markerTestConn(mock), t.TempDir(), allowed, destination{})
 
 		data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
 		require.NoError(t, err)
@@ -148,12 +152,12 @@ func TestMarkerStamp(t *testing.T) {
 		assert.Empty(t, stamp(), "nothing synced yet")
 
 		localDir := t.TempDir()
-		writeSourceMarker(conn, localDir, true, false)
+		writeSourceMarker(conn, localDir, true, destination{})
 		first := stamp()
 		assert.Contains(t, first, localDir)
 		assert.Equal(t, first, stamp())
 
-		writeSourceMarker(conn, localDir, true, false)
+		writeSourceMarker(conn, localDir, true, destination{})
 		assert.NotEqual(t, first, stamp())
 	})
 
@@ -198,8 +202,8 @@ func TestProvablySyncedBy(t *testing.T) {
 
 func TestWriteSourceMarker_NilSafe(t *testing.T) {
 	assert.NotPanics(t, func() {
-		writeSourceMarker(nil, "/tmp/x", true, false)
-		writeSourceMarker(&host.Connection{}, "/tmp/x", true, false)
+		writeSourceMarker(nil, "/tmp/x", true, destination{})
+		writeSourceMarker(&host.Connection{}, "/tmp/x", true, destination{})
 	})
 }
 
@@ -220,7 +224,7 @@ func TestCheckSourceMarker(t *testing.T) {
 		conn := shellHostConn(t, "sh", "myapp")
 		localDir := t.TempDir()
 
-		writeSourceMarker(conn, localDir, true, false)
+		writeSourceMarker(conn, localDir, true, destination{})
 
 		opts, warnings := collect()
 		checkSourceMarker(conn, localDir, opts)
@@ -335,4 +339,115 @@ func TestSync_MarkerIsFreshBeforeRsyncStarts(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &marker))
 	assert.WithinDuration(t, time.Now(), marker.SyncedAt, time.Minute)
 	assert.Equal(t, projectDir, marker.SourcePath, "a relative directory is recorded in full")
+}
+
+// stubSSH makes rsync's ssh run the remote command on this machine.
+func stubSSH(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	script := `#!/bin/sh
+while [ "$1" != test-host ]; do shift; done
+shift
+exec sh -c "$*"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// forEachServerRsync runs fn with the rsync flags for each rsync a host may
+// have: the one installed here, and macOS's own where there is one.
+func forEachServerRsync(t *testing.T, fn func(t *testing.T, flags []string)) {
+	t.Helper()
+	t.Run("rsync", func(t *testing.T) { fn(t, nil) })
+	const system = "/usr/bin/rsync"
+	if out, err := exec.Command(system, "--version").Output(); err == nil && strings.Contains(string(out), "openrsync") {
+		t.Run("openrsync", func(t *testing.T) { fn(t, []string{"--rsync-path=" + system}) })
+	}
+}
+
+// treeWith is a checkout whose file f has the given content, and the same time
+// as in every other one.
+func treeWith(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeAtFixedTime(t, filepath.Join(dir, "f"), content)
+	return dir
+}
+
+func writeAtFixedTime(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(path, at, at))
+}
+
+// Checkouts that share a directory on the host can have files that differ and
+// still have the same size and time, which rsync's quick check takes for equal.
+func TestSync_SeesEveryChangeBetweenTrees(t *testing.T) {
+	requireRsync31(t)
+	stubSSH(t)
+	forEachServerRsync(t, func(t *testing.T, flags []string) {
+		connect := func(t *testing.T) *host.Connection {
+			conn := shellHostConn(t, "sh", "myapp")
+			conn.Alias = "test-host"
+			return conn
+		}
+		sync := func(t *testing.T, conn *host.Connection, tree string, opts *SyncOptions, extra ...string) (output string) {
+			t.Helper()
+			var progress bytes.Buffer
+			cfg := config.SyncConfig{Flags: slices.Concat(flags, extra)}
+			require.NoError(t, SyncWithOptions(t.Context(), conn, tree, cfg, &progress, opts))
+			return progress.String()
+		}
+		onHost := func(t *testing.T, conn *host.Connection) string {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(conn.Host.Dir, "f"))
+			require.NoError(t, err)
+			return string(data)
+		}
+
+		t.Run("when they take turns", func(t *testing.T) {
+			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
+			sync(t, conn, mine, nil)
+			sync(t, conn, theirs, nil)
+			assert.Equal(t, "them", onHost(t, conn))
+			sync(t, conn, mine, nil)
+			assert.Equal(t, "mine", onHost(t, conn))
+		})
+
+		t.Run("after a sync that was cut short", func(t *testing.T) {
+			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
+			sync(t, conn, mine, nil)
+			require.Error(t, SyncWithOptions(t.Context(), conn, theirs, badRsyncFlagCfg(), nil, nil))
+			require.Equal(t, "mine", onHost(t, conn))
+			sync(t, conn, theirs, nil)
+			assert.Equal(t, "them", onHost(t, conn))
+		})
+
+		t.Run("when the marker can't be read", func(t *testing.T) {
+			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
+			sync(t, conn, mine, nil)
+			require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), []byte("{"), 0o600))
+			sync(t, conn, theirs, nil)
+			assert.Equal(t, "them", onHost(t, conn))
+		})
+
+		t.Run("in a dry run, which leaves that to the next sync too", func(t *testing.T) {
+			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
+			sync(t, conn, mine, nil)
+			assert.Regexp(t, `(?m)^f$`, sync(t, conn, theirs, &SyncOptions{DryRun: true}, "-v"))
+			sync(t, conn, theirs, nil)
+			assert.Equal(t, "them", onHost(t, conn))
+		})
+
+		// Reading every file on both sides is too slow to do each time.
+		t.Run("and goes by size and time while one tree syncs", func(t *testing.T) {
+			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
+			sync(t, conn, mine, nil)
+			sync(t, conn, theirs, nil)
+			writeAtFixedTime(t, filepath.Join(conn.Host.Dir, "f"), "odd!")
+			sync(t, conn, theirs, nil)
+			assert.Equal(t, "odd!", onHost(t, conn))
+		})
+	})
 }

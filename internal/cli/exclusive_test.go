@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -168,4 +171,116 @@ func TestSubtasks_PullTheirOwnShard(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, whole, 1)
 	assert.Equal(t, []config.PullItem{{Src: "report-1.xml", Dest: "of-1"}}, whole[0].Pull)
+}
+
+// Which tasks of exclusiveTasks take the whole host by themselves. In `all`
+// only some subtasks do.
+var wholeHostTasks = []string{"bench", "bench-first", "chain", "heavy", "heavy-shards", "inner"}
+
+func TestListTasks_Exclusive(t *testing.T) {
+	inExclusiveProject(t)
+
+	stdout := captureStdout(t, func() { require.NoError(t, ListTasks()) })
+	var listed struct {
+		Data struct{ Tasks []map[string]any }
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &listed))
+	var inJSON []string
+	for _, task := range listed.Data.Tasks {
+		if exclusive, shown := task["exclusive"]; shown {
+			assert.Equal(t, true, exclusive, "a task that shares has no such field")
+			inJSON = append(inJSON, task["name"].(string))
+		}
+	}
+	assert.Equal(t, wholeHostTasks, inJSON)
+
+	withPrettyOutput(t)
+	stdout = captureStdout(t, func() { require.NoError(t, ListTasks()) })
+	assert.Equal(t, len(wholeHostTasks), strings.Count(stdout, "exclusive"), stdout)
+	assert.Regexp(t, `(?m)^  bench\n    true\n    exclusive: takes the whole host$`, stdout)
+}
+
+func TestTaskHelp_Exclusive(t *testing.T) {
+	inExclusiveProject(t)
+	cfg, err := config.Load(".rr.yaml")
+	require.NoError(t, err)
+	RegisterTaskCommands(cfg)
+	help := map[string]string{}
+	for _, cmd := range slices.Clone(rootCmd.Commands()) { // removing one changes the original
+		name := cmd.Annotations[taskCommandAnnotation]
+		if _, mine := cfg.Tasks[name]; mine {
+			help[name] = cmd.Long
+			rootCmd.RemoveCommand(cmd)
+		}
+	}
+
+	const meaning = "waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
+	own, dependency := "\nExclusive: "+meaning, "\nExclusive, because a dependency is: "+meaning
+	want := map[string]string{
+		"bench": own, "heavy": own, "heavy-shards": own,
+		"bench-first": dependency, "chain": dependency, "inner": dependency,
+	}
+	for name := range cfg.Tasks {
+		require.Contains(t, help, name)
+		if want[name] == "" {
+			assert.NotContains(t, help[name], "xclusive", name)
+			continue
+		}
+		assert.Contains(t, help[name], want[name], name)
+	}
+}
+
+func TestDryRun_Exclusive(t *testing.T) {
+	tests := []struct {
+		name string
+		task string
+		args []string
+		want []string // the lines that say so
+	}{
+		{name: "the subtasks that are", task: "all", want: []string{
+			"  2. bench (exclusive)", "  5. plain (exclusive)", "  6. sharded-1-of-2 (exclusive)", "  7. sharded-2-of-2 (exclusive)",
+		}},
+		{name: "--exclusive=false", task: "all", args: []string{"--exclusive=false"}},
+		{name: "shards", task: "heavy-shards", want: []string{"  1. heavy-shards-1-of-2 (exclusive)", "  2. heavy-shards-2-of-2 (exclusive)"}},
+		{name: "shards that share", task: "sharded"},
+		{name: "a whole run", task: "heavy-shards", args: []string{"--shards=1"}, want: []string{"Exclusive: takes the whole host"}},
+		{name: "a whole run that shares", task: "sharded", args: []string{"--shards=1"}},
+		{name: "a whole run with --exclusive", task: "sharded", args: []string{"--shards=1", "--exclusive"}, want: []string{"Exclusive: takes the whole host"}},
+		{name: "a whole run with --exclusive=false", task: "heavy-shards", args: []string{"--shards=1", "--exclusive=false"}},
+		{name: "a run with --local", task: "heavy-shards", args: []string{"--local"}, want: []string{"Exclusive: takes the whole host"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inExclusiveProject(t)
+			withPrettyOutput(t)
+			cfg, err := config.Load(".rr.yaml")
+			require.NoError(t, err)
+			cmd := createTaskCommand(tt.task, cfg.Tasks[tt.task])
+			cmd.SetArgs(append([]string{"--dry-run"}, tt.args...))
+
+			out := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+
+			var got []string
+			for line := range strings.Lines(out) {
+				if strings.Contains(line, "xclusive") {
+					got = append(got, strings.TrimSuffix(line, "\n"))
+				}
+			}
+			assert.Equal(t, tt.want, got, out)
+		})
+	}
+}
+
+// Without hosts a sharded task is planned as a split, and then runs whole here.
+func TestDryRun_ExclusiveInLocalMode(t *testing.T) {
+	writeGlobalConfig(t, "version: 1\nhosts:\n  dev:\n    local: true\n    slots: 4\n")
+	inProject(t, strings.Replace(exclusiveTasks, "hosts: [dev]", "local_fallback: true", 1))
+	for name, want := range map[string]int{"heavy-shards": 1, "sharded": 0} {
+		out := captureStdout(t, func() {
+			_, err := RunParallelTask(ParallelTaskOptions{TaskName: name, Shards: 2, DryRun: true})
+			require.NoError(t, err)
+		})
+		assert.Contains(t, out, "Runs whole on this machine:", name)
+		assert.Equal(t, want, strings.Count(out, "Exclusive: takes the whole host\n"), out)
+	}
 }
