@@ -157,8 +157,12 @@ func (l *Lock) Lost() bool {
 	}
 	l.infoMu.Lock()
 	defer l.infoMu.Unlock()
-	if !l.lost && !l.released && l.conn.Alive() {
-		if _, held, err := l.stillOurs(background(l.conn)); err == nil && !held {
+	if l.lost || l.released {
+		return l.lost
+	}
+	a := l.askAtWork()
+	if a.conn.Alive() {
+		if _, held, err := l.stillOurs(a); err == nil && !held {
 			l.setLost(nil)
 		}
 	}

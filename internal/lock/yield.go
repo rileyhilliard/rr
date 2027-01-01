@@ -24,6 +24,9 @@ var resumeWaitLimit = time.Hour
 // On a shared host it gives up all its slots if the runs in line need any of
 // them (see Demand), and comes back with one.
 //
+// The run comes back the way it took the host: for all of it if that was with
+// WithExclusive, whatever opts say, and else as the host's config has it.
+//
 // l stays the same lock throughout: afterwards its heartbeat runs if it ran
 // before, and callbacks holding l keep working. Its jobs (SetJobPGID) are
 // cleared. yielded is false, and l was never let go, when nobody else could

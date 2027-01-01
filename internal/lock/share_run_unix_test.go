@@ -326,11 +326,8 @@ func TestShare_RetiredRunHasLostTheHost(t *testing.T) {
 func TestShare_StoppingRunKeepsItsPlace(t *testing.T) {
 	cfg, _ := freeLocalLock(t, time.Second)
 	conn := slotsIn(repoDir, 2)
-	conn.Client = recordingClient{host.NewLocalClient(), func() (bool, error) { return true, nil }}
+	conn.Client = &recordingClient{LocalClient: host.NewLocalClient(), leftRunning: func() (bool, error) { return true, nil }}
 	stopped := hold(t, cfg, conn)
-	keys, err := filepath.Glob(filepath.Join(stopped.Dir, "key.*"))
-	require.NoError(t, err)
-	assert.Len(t, keys, 1, "its commands may start")
 	command := onRecord(t, stopped)
 
 	require.NoError(t, stopped.Release())
@@ -341,6 +338,39 @@ func TestShare_StoppingRunKeepsItsPlace(t *testing.T) {
 
 	endJob(t, command)
 	hold(t, cfg, slotsIn(repoDir, 2), WithWarnFunc(func(msg string) { t.Errorf("a normal end, only later: %s", msg) }))
+}
+
+// A run's commands are on record in its own directory, where a run that takes its
+// place looks for them, and only start while the key there does.
+func TestShare_RecordsItsCommandsInItsPlace(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cfg, _ := freeLocalLock(t, time.Second)
+	client := &recordingClient{LocalClient: host.NewLocalClient(), leftRunning: func() (bool, error) { return false, nil }}
+	conn := slotsIn(repoDir, 2)
+	conn.Client = client
+	hold(t, cfg, slotsIn(otherDir, 2))
+	l := hold(t, cfg, conn)
+	recordsInPlace := func() {
+		t.Helper()
+		assert.Equal(t, l.Dir, client.jobs.Path)
+		require.NotEmpty(t, client.jobs.Key)
+		assert.FileExists(t, filepath.Join(l.Dir, "key."+client.jobs.Key))
+	}
+	recordsInPlace()
+	first := client.jobs.Key
+
+	waiter := lineUp(t, cfg, nil, slotsIn(thirdDir, 2))
+	yielded, err := l.Yield(t.Context(), cfg, WithWaitFunc(func(Wait) {
+		assert.Empty(t, client.jobs, "it has no place now")
+		assert.NoError(t, takeTurn(t, cfg, slotsIn(thirdDir, 2), waiter).Release())
+	}))
+	require.NoError(t, err)
+	require.True(t, yielded)
+	recordsInPlace()
+	assert.NotEqual(t, first, client.jobs.Key)
+
+	require.NoError(t, l.Release())
+	assert.Empty(t, client.jobs)
 }
 
 // The heartbeat shows two kinds of rr that the run is there: one that knows

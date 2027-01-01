@@ -106,22 +106,23 @@ func TestStaleLock_StaysWhenItsCommandCannotBeStopped(t *testing.T) {
 type recordingClient struct {
 	*host.LocalClient
 	leftRunning func() (bool, error)
+	jobs        sshutil.JobDir // where it was told to record them
 }
 
-func (recordingClient) RecordJobs(sshutil.JobDir) {}
+func (c *recordingClient) RecordJobs(jobs sshutil.JobDir) { c.jobs = jobs }
 
-func (recordingClient) RecordedProgram(program string) (string, func(string) error) {
+func (*recordingClient) RecordedProgram(program string) (string, func(string) error) {
 	return program, func(string) error { return nil }
 }
 
-func (c recordingClient) LeftRunning() (bool, error) { return c.leftRunning() }
+func (c *recordingClient) LeftRunning() (bool, error) { return c.leftRunning() }
 
 // Not knowing whether a canceled command still runs is no reason to give the
 // host away.
 func TestRelease_KeepsTheLockWhenItCannotAsk(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
 	refusal := stderrors.New("open failed")
-	conn.Client = recordingClient{host.NewLocalClient(), func() (bool, error) { return false, refusal }}
+	conn.Client = &recordingClient{LocalClient: host.NewLocalClient(), leftRunning: func() (bool, error) { return false, refusal }}
 	held, err := TryAcquire(conn, cfg, "make test")
 	require.NoError(t, err)
 

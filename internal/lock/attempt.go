@@ -14,6 +14,7 @@ import (
 
 // bid is a run that wants a host, and how it wants it.
 type bid struct {
+	conn      *host.Connection
 	info      *LockInfo // the run. Started is set when it gets the host
 	slots     int       // it shares a host that has this many; 0 when it needs all of it
 	exclusive bool      // it needs all of it because it asked to, not because the host has one slot
@@ -21,12 +22,12 @@ type bid struct {
 	ticket    *Ticket   // its place in line; nil when it hasn't joined
 	warn      func(msg string)
 
-	dir string // where it works, as the host resolved that last; "" when it couldn't
+	dir string // what it claims of its directory, as the host resolved that last; "" when it couldn't
 }
 
 // newBid is a bid for conn's host by info's run.
 func newBid(conn *host.Connection, info *LockInfo, options *acquireOptions) *bid {
-	b := &bid{info: info, exclusive: options.whole, idleOnly: options.idleOnly, warn: options.warnFunc}
+	b := &bid{conn: conn, info: info, exclusive: options.whole, idleOnly: options.idleOnly, warn: options.warnFunc}
 	if slots := conn.Host.SlotCount(); slots > 1 && !options.whole {
 		b.slots = slots
 	}
@@ -64,7 +65,7 @@ func (b *bid) queuedRun(resuming bool) QueuedRun {
 	run := newQueuedRun(b.info.Command, b.info.Dir, resuming)
 	run.Slots, run.RealDir = b.slots, b.dir
 	if run.RealDir == "" {
-		run.RealDir = b.info.Dir
+		run.RealDir = claimedDir(b.conn, b.info.Dir)
 	}
 	if run.RealDir == "" {
 		run.RealDir = "~" // the login directory. Without any, the ticket would pass for an older rr's
@@ -270,6 +271,9 @@ const holderInfoPoll = 50 * time.Millisecond
 
 // nameHolder is wait as it is once somebody is known to have the host, if that's
 // within holderInfoGrace.
+//
+// A host with one slot that's still free then counts as held. Waiting there always
+// meant that one run has the host, and nothing about it has to do with slots.
 func (a *asker) nameHolder(cfg config.LockConfig, b *bid, wait Wait) Wait {
 	deadline := time.Now().Add(holderInfoGrace)
 	for len(wait.Holders) == 0 && time.Now().Before(deadline) {
@@ -287,6 +291,9 @@ func (a *asker) nameHolder(cfg config.LockConfig, b *bid, wait Wait) Wait {
 		if ok, now := b.judge(state); !ok {
 			wait = now
 		}
+	}
+	if isFree := wait.Slots == 0 && len(wait.Holders) == 0; isFree && b.conn.Host.SlotCount() == 1 {
+		return Wait{Reason: WaitHeld, Slots: 1, Wants: wait.Wants}
 	}
 	return wait
 }
