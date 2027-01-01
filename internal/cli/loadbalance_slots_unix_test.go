@@ -501,6 +501,34 @@ func TestTryHosts_AnotherRunIsNextOnHostsWithoutSlots(t *testing.T) {
 	}
 }
 
+// Where hosts have slots, the run says that it's only the line that it waits for.
+func TestTryHosts_AnotherRunIsNextOnHostsWithSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		withStructuredOutput(t)
+		p := newHostPool(t, "one", "two")
+		me := comer{dir: "/rr/me", slots: 4}
+		p.standInLine("one", "1000000000-1-other")
+		p.standInLine("two", "1000000000-1-other")
+
+		stderr := captureStderr(t, func() {
+			_, err := p.run(p.workflow(me, config.LocalFallbackNever), me, "one", "two")
+			assert.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+		})
+
+		waiting := eventsWith(parseEvents(t, stderr), "connect", "waiting")
+		require.Len(t, waiting, 1)
+		assert.Equal(t, map[string]any{
+			"message": "Waiting up to 20s for its turn on one, because another run is ahead in line; or its turn on two, because another run is ahead in line",
+			"holders": []any{},
+			"hosts": []any{
+				map[string]any{"host": "one", "reason": "line", "slots": 0.0},
+				map[string]any{"host": "two", "reason": "line", "slots": 0.0},
+			},
+			"wait_timeout_s": 20.0,
+		}, waiting[0].Details)
+	})
+}
+
 // A host without slots still counts as the last run's while the next one in line
 // hasn't taken it.
 func TestRoundRobinWait_HostBetweenTwoRuns(t *testing.T) {
