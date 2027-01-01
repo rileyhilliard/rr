@@ -22,6 +22,11 @@ type QueuedRun struct {
 	PID      int       `json:"pid"`
 	Since    time.Time `json:"since"`              // when it started waiting
 	Resuming bool      `json:"resuming,omitempty"` // it gave the host up with Yield and wants it back
+
+	// An older rr's ticket has none of these.
+	Slots     int    `json:"slots,omitempty"`     // it shares a host that has this many slots; 0 when it needs the whole host
+	RealDir   string `json:"real_dir,omitempty"`  // Dir as the host resolves it
+	Elsewhere bool   `json:"elsewhere,omitempty"` // it counts on another host (see Ticket.CountOn)
 }
 
 // maxTicketBytes bounds how much of a ticket ListQueue reads, in case

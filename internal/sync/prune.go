@@ -42,6 +42,11 @@ type PrunedDir struct {
 	SyncedAt time.Time   `json:"synced_at,omitzero"` // its last sync, from its marker
 }
 
+// RemovalGuard makes script, which moves the directory target away, do so only
+// while no other run uses that directory. Otherwise it exits with inUse. It's
+// lock.(*Lock).GuardRemoval, which says more.
+type RemovalGuard func(target, script string, inUse int) string
+
 // PruneOptions tunes a prune pass.
 type PruneOptions struct {
 	// DryRun lists what would be removed without removing it.
@@ -54,6 +59,9 @@ type PruneOptions struct {
 	// IdleAfter is how long a directory may go without a sync before it's
 	// removed. 0 keeps idle directories.
 	IdleAfter time.Duration
+	// GuardRemoval keeps the directories of other runs on a host that several
+	// share. Nil when this run has the host to itself.
+	GuardRemoval RemovalGuard
 	// Pruned is called with each remote directory removed (or, with DryRun,
 	// each that would be). Nil means silent.
 	Pruned func(PrunedDir)

@@ -698,9 +698,9 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 		var err error
 		ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
 			slowHostNotice("lock", hostName, lockSpinner),
-			lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			lock.WithWaitFunc(func(wait lock.Wait) {
 				waiting = time.Now()
-				lockSpinner.SetLabel(lockWaitMessage(hostName, holder, lockCfg.Timeout))
+				lockSpinner.SetLabel(lockWaitMessage(hostName, wait, lockCfg.Timeout))
 			}))...)
 		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {
@@ -721,9 +721,9 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	var err error
 	ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
 		slowHostNotice("lock", hostName, nil),
-		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+		lock.WithWaitFunc(func(wait lock.Wait) {
 			waiting = time.Now()
-			lockWaitingEvent(hostName, holder, lockCfg.Timeout)
+			lockWaitingEvent(hostName, wait, lockCfg.Timeout)
 		}))...)
 	ctx.durations.AddLock(lockStart, waiting)
 	if err != nil {
@@ -737,17 +737,17 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	return nil
 }
 
-// lockWaitingEvent emits the lock/waiting event: the run found hostName's
-// lock held by holder (nil when unknown) and waits up to timeout for it.
-func lockWaitingEvent(hostName string, holder *lock.LockInfo, timeout time.Duration) {
+// lockWaitingEvent emits the lock/waiting event: the run can't have hostName
+// yet and waits up to timeout for it.
+func lockWaitingEvent(hostName string, wait lock.Wait, timeout time.Duration) {
 	WritePhaseEvent(PhaseEvent{
 		Type:   "phase",
 		Phase:  "lock",
 		Status: "waiting",
 		Host:   hostName,
 		Details: map[string]interface{}{
-			"message":        lockWaitMessage(hostName, holder, timeout),
-			"holders":        holderDetails([]hostAttempt{{hostName: hostName, lockInfo: holder}}),
+			"message":        lockWaitMessage(hostName, wait, timeout),
+			"holders":        holderDetails([]hostAttempt{{hostName: hostName, lockInfo: wait.Holder()}}),
 			"wait_timeout_s": timeout.Seconds(),
 		},
 	})
@@ -814,8 +814,8 @@ func hostSlowEvent(phase, hostName string) {
 
 // lockYieldedEvent emits the lock/yielded event: this run let runs that were
 // waiting for hostName have it between two subtasks, and carries on there
-// after them. holder is the run that has it now, nil when unknown.
-func lockYieldedEvent(hostName string, holder *lock.LockInfo) {
+// after them.
+func lockYieldedEvent(hostName string, wait lock.Wait) {
 	WritePhaseEvent(PhaseEvent{
 		Type:   "phase",
 		Phase:  "lock",
@@ -823,16 +823,16 @@ func lockYieldedEvent(hostName string, holder *lock.LockInfo) {
 		Host:   hostName,
 		Details: map[string]interface{}{
 			"message": fmt.Sprintf("Other runs were waiting for %s, so they go first. This run carries on there after them.", hostName),
-			"holders": holderDetails([]hostAttempt{{hostName: hostName, lockInfo: holder}}),
+			"holders": holderDetails([]hostAttempt{{hostName: hostName, lockInfo: wait.Holder()}}),
 		},
 	})
 }
 
 // lockWaitMessage says whose lock on hostName a run is waiting for, and for
 // how long it will wait.
-func lockWaitMessage(hostName string, holder *lock.LockInfo, timeout time.Duration) string {
+func lockWaitMessage(hostName string, wait lock.Wait, timeout time.Duration) string {
 	desc := "holder unknown"
-	if holder != nil {
+	if holder := wait.Holder(); holder != nil {
 		desc = holder.Describe()
 	}
 	return fmt.Sprintf("Waiting up to %s for the lock on %s: %s", timeout, hostName, desc)

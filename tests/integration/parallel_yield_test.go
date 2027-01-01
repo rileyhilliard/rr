@@ -71,7 +71,7 @@ func TestParallelRunLetsAWaitingRunIn(t *testing.T) {
 				OutputMode:  parallel.OutputQuiet,
 				Setup:       "echo setup >> " + journal,
 				SyncOptions: func(string) *rrsync.SyncOptions { syncs++; return nil },
-				OnYield:     func(string, *lock.LockInfo) { yields++ },
+				OnYield:     func(string, lock.Wait) { yields++ },
 				CheckTask: func(context.Context, *host.Connection, parallel.TaskInfo) error {
 					if !started { // the host is locked by now, so the other run has to wait
 						started = true

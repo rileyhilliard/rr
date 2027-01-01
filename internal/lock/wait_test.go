@@ -49,7 +49,7 @@ func TestAcquire_CancelStopsWait(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := Acquire(conn, cfg, "make test", WithContext(ctx),
-			WithWaitFunc(func(*LockInfo) { close(waiting) }))
+			WithWaitFunc(func(Wait) { close(waiting) }))
 		done <- err
 	}()
 
@@ -97,7 +97,8 @@ func TestAcquire_WaitFuncReportsHolderOnce(t *testing.T) {
 	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
 
 	var holders []*LockInfo
-	_, err := Acquire(conn, cfg, "make test", WithWaitFunc(func(holder *LockInfo) {
+	_, err := Acquire(conn, cfg, "make test", WithWaitFunc(func(wait Wait) {
+		holder := wait.Holder()
 		holders = append(holders, holder)
 	}))
 	require.Error(t, err)
@@ -116,7 +117,7 @@ func TestAcquire_WaitFuncNotCalledWhenFree(t *testing.T) {
 	cfg := config.LockConfig{Enabled: true, Timeout: time.Second, Stale: time.Minute, Dir: filepath.Join(t.TempDir(), "locks")}
 	called := false
 	lck, err := Acquire(host.NewLocalHostConnection("dev", config.Host{Local: true}), cfg, "make test",
-		WithWaitFunc(func(*LockInfo) { called = true }))
+		WithWaitFunc(func(Wait) { called = true }))
 	require.NoError(t, err)
 	require.NoError(t, lck.Release())
 	assert.False(t, called)
@@ -144,7 +145,7 @@ func TestAcquire_WaitFuncWaitsBrieflyForHolderInfo(t *testing.T) {
 
 	var holders []*LockInfo
 	_, err = Acquire(host.NewLocalHostConnection("dev", config.Host{Local: true}), cfg, "make test",
-		WithWaitFunc(func(h *LockInfo) { holders = append(holders, h) }))
+		WithWaitFunc(func(w Wait) { holders = append(holders, w.Holder()) }))
 	require.Error(t, err, "the other run still holds the lock")
 	require.Len(t, holders, 1)
 	require.NotNil(t, holders[0], "the holder was identified once its info file appeared")

@@ -322,7 +322,7 @@ func TestPs_RunsFromThisMachine(t *testing.T) {
 	lockBase := psProject(t, "hosts: [dev]")
 	lockCfg := config.LockConfig{Enabled: true, Timeout: time.Second, Stale: 10 * time.Minute, Dir: lockBase}
 	holdLocalHostLock(t, lockCfg)
-	waiting := lock.JoinQueue(t.Context(), host.NewLocalHostConnection("dev", config.Host{Local: true, Dir: "/srv/rr/web"}), lockCfg, "rr lint", nil)
+	waiting := lock.JoinQueue(t.Context(), host.NewLocalHostConnection("dev", config.Host{Local: true, Dir: "/srv/rr/web"}), lockCfg, "rr lint")
 	t.Cleanup(func() { waiting.Leave(context.Background()) })
 
 	got := runPsProcess(t, "ps")

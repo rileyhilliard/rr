@@ -360,7 +360,7 @@ func TestStalled_JoiningTheQueueEnds(t *testing.T) {
 		stalling(t, conn).stallWhen(everyCommand)
 
 		var ticket *Ticket
-		soon(t, "JoinQueue", func() { ticket = JoinQueue(t.Context(), conn, cfg, "make test", nil) })
+		soon(t, "JoinQueue", func() { ticket = JoinQueue(t.Context(), conn, cfg, "make test") })
 
 		assert.Empty(t, ticket.name, "it has no place in line")
 		soon(t, "Leave", func() { ticket.Leave(t.Context()) })
@@ -373,6 +373,6 @@ func TestStalled_JoiningTheQueueEnds(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		stalling(t, conn).stallWhen(nthCommand(1, cancel))
 
-		soon(t, "JoinQueue", func() { JoinQueue(ctx, conn, cfg, "make test", nil) })
+		soon(t, "JoinQueue", func() { JoinQueue(ctx, conn, cfg, "make test") })
 	})
 }

@@ -115,7 +115,7 @@ type Config struct {
 	// host's lock held and starts waiting, with the holder (nil when its
 	// info can't be read), so the CLI can say who the run is waiting on.
 	// Workers call it concurrently.
-	OnLockWait func(hostName string, holder *lock.LockInfo)
+	OnLockWait func(hostName string, wait lock.Wait)
 
 	// OnHostSlow, if set, is called when a host has left a lock command
 	// unanswered for host.SlowAnswer, so the CLI can say which one the run is
@@ -126,7 +126,7 @@ type Config struct {
 	// that were waiting for it. The host carries on with this run after them.
 	// holder is the run that has it now, nil when that isn't known yet.
 	// Workers call it concurrently.
-	OnYield func(hostName string, holder *lock.LockInfo)
+	OnYield func(hostName string, wait lock.Wait)
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -252,6 +252,9 @@ type TaskInfo struct {
 	// Pull is the subtask's `pull:` config. The orchestrator doesn't act on
 	// it; the caller pulls in Config.AfterTask.
 	Pull []config.PullItem
+
+	// Exclusive is whether the task needs its host to itself.
+	Exclusive bool
 
 	// Estimate is how long the task took in earlier runs, 0 when unknown.
 	// The scheduler starts long tasks first.

@@ -301,8 +301,8 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 		cfg.OutputMode = parallel.OutputNone
 	}
 	cfg.OnRequeue = requeuedEvent
-	cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
-		lockWaitingEvent(hostName, holder, lockTimeout)
+	cfg.OnLockWait = func(hostName string, wait lock.Wait) {
+		lockWaitingEvent(hostName, wait, lockTimeout)
 	}
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
 	cfg.OnYield = lockYieldedEvent

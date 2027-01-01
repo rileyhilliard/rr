@@ -23,10 +23,12 @@ type AcquireOption func(*acquireOptions)
 
 type acquireOptions struct {
 	warnFunc func(msg string)
-	waitFunc func(holder *LockInfo)
+	waitFunc func(Wait)
 	ctx      context.Context
 	ticket   *Ticket
 	returns  bool
+	whole    bool
+	idleOnly bool
 	patience func() bool
 	slowFunc func()
 }
@@ -43,10 +45,10 @@ func WithWarnFunc(fn func(msg string)) AcquireOption {
 	}
 }
 
-// WithWaitFunc sets a callback Acquire calls once, the first time it finds
-// the lock held and starts waiting, so the caller can say who it's waiting
-// on. holder is nil when the holder's info file can't be read.
-func WithWaitFunc(fn func(holder *LockInfo)) AcquireOption {
+// WithWaitFunc sets a callback Acquire calls once, the first time it can't
+// have the host and starts waiting, so the caller can say who it's waiting on
+// and why.
+func WithWaitFunc(fn func(Wait)) AcquireOption {
 	return func(o *acquireOptions) {
 		o.waitFunc = fn
 	}
@@ -85,6 +87,22 @@ func WithTicket(t *Ticket) AcquireOption {
 func WithReturn() AcquireOption {
 	return func(o *acquireOptions) {
 		o.returns = true
+	}
+}
+
+// WithExclusive makes the run take the whole host, whatever slots the host's
+// config gives it. on is the run's own setting, so callers can pass it as is.
+func WithExclusive(on bool) AcquireOption {
+	return func(o *acquireOptions) {
+		o.whole = on
+	}
+}
+
+// WithIdleOnly makes TryAcquire take the host only if nobody has it. It then
+// returns ErrLocked for a host that's shared but has a free slot.
+func WithIdleOnly() AcquireOption {
+	return func(o *acquireOptions) {
+		o.idleOnly = true
 	}
 }
 
@@ -280,7 +298,11 @@ func (a *asker) waitForLock(cfg config.LockConfig, info *LockInfo, options *acqu
 				ticket = joined
 			}
 			if options.waitFunc != nil {
-				options.waitFunc(a.awaitHolderInfo(infoFile))
+				wait := Wait{Reason: WaitHeld, Slots: 1}
+				if holder := a.awaitHolderInfo(infoFile); holder != nil {
+					wait.Holders = []Holding{{Info: holder}}
+				}
+				options.waitFunc(wait)
 			}
 		}
 		if a.noAnswer != nil {
@@ -608,6 +630,33 @@ func GetLockInfo(conn *host.Connection, cfg config.LockConfig) *LockInfo {
 	}
 	return info
 }
+
+// Slot returns the slot this run has on the host, from 0, and how many slots
+// the host has meanwhile. A run that has the host to itself, or no lock, has
+// slot 0 of 1.
+func (l *Lock) Slot() (index, count int) { return 0, 1 }
+
+// Shared reports whether other runs may use the host at the same time.
+func (l *Lock) Shared() bool { return false }
+
+// AddSlot takes another slot of a shared host for this run. ok is false when
+// none is free, runs in line want them, or the host isn't shared. The slot is
+// this run's until DropSlot or Release.
+func (l *Lock) AddSlot(ctx context.Context) (slot int, ok bool, err error) { return 0, false, nil }
+
+// DropSlot gives back one of several slots. The last one goes with Release.
+func (l *Lock) DropSlot(ctx context.Context, slot int) error { return nil }
+
+// Demand asks what the runs in line for the host need from this one.
+func (l *Lock) Demand(ctx context.Context) (Demand, error) { return DemandNone, nil }
+
+// GuardRemoval makes script, which moves the directory target out of the way,
+// safe on a shared host. The result runs script only if no other run works in
+// target, inside it or around it, and no run can begin to while script runs. If
+// one does, or that can't be told in time, it exits with inUse. script and the
+// result are for sh. target is an absolute path in shell syntax, quoted, so it
+// can use script's parameters. It's script itself when the host isn't shared.
+func (l *Lock) GuardRemoval(target, script string, inUse int) string { return script }
 
 // Release removes the lock, allowing others to acquire it.
 //

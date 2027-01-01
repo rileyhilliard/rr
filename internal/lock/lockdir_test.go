@@ -75,7 +75,7 @@ func TestLockDirCannotBeCreated(t *testing.T) {
 				tt.breakDir(t, cfg)
 
 				waited := false
-				_, err := acquire(conn, cfg, "make test", WithWaitFunc(func(*LockInfo) { waited = true }))
+				_, err := acquire(conn, cfg, "make test", WithWaitFunc(func(Wait) { waited = true }))
 
 				require.Error(t, err)
 				assert.NotErrorIs(t, err, ErrLocked)
@@ -108,7 +108,7 @@ for n in $(seq %d); do
 done
 exec "$REAL" "$@"`, misses, marks))
 
-				held, err := acquire(conn, cfg, "make test", WithWaitFunc(func(*LockInfo) {
+				held, err := acquire(conn, cfg, "make test", WithWaitFunc(func(Wait) {
 					t.Error("waited for a lock nobody holds")
 				}))
 				require.NoError(t, err)

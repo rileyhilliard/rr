@@ -50,10 +50,16 @@ type Ticket struct {
 // to TryAcquire with WithTicket on each attempt, and calls Leave when it
 // stops waiting. If the ticket can't be written, the returned ticket holds no
 // place and its run competes for the lock without waiting its turn. That goes
-// for a host that doesn't answer before ctx ends, too. slow, if set, is called
-// as WithSlowFunc's callback is.
-func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig, command string, slow func()) *Ticket {
-	a := &asker{conn: conn, ctx: ctx, slow: slow}
+// for a host that doesn't answer before ctx ends, too.
+//
+// WithExclusive and WithSlowFunc work as in Acquire. WithContext is ignored:
+// ctx decides when to stop.
+func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) *Ticket {
+	options := &acquireOptions{}
+	for _, opt := range opts {
+		opt(options)
+	}
+	a := &asker{conn: conn, ctx: ctx, slow: options.slowFunc}
 	return a.joinQueue(cfg, newQueuedRun(command, runDir(conn), false), 0)
 }
 
@@ -90,6 +96,13 @@ mkdir -p "$q" && { printf '%%s\n' "$content" > "$q/$n" || { rm -f "$q/$n"; false
 	t.name = strings.TrimSpace(string(answer.Stdout))
 	return t
 }
+
+// CountOn says whether the run counts on this ticket's host, or only takes it if
+// it gets there first. A run that needs an empty host and waits on several counts
+// on one of them: on the others, new runs may go on sharing a host that's
+// shared already. A new ticket counts on its host. The host hears of a change
+// the next time the ticket is refreshed.
+func (t *Ticket) CountOn(on bool) {}
 
 // ticketNameTail is a ticket's name without the epoch, which the host adds.
 func ticketNameTail(run QueuedRun) string {

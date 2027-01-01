@@ -89,6 +89,8 @@ type SyncOptions struct {
 	// after the sync, because another run may be using a directory that looks
 	// unneeded (see Prune).
 	HoldsLock bool
+	// GuardRemoval is PruneOptions.GuardRemoval for the prune after the sync.
+	GuardRemoval RemovalGuard
 	// PruneIdleAfter is PruneOptions.IdleAfter for the prune after the sync.
 	PruneIdleAfter time.Duration
 }
