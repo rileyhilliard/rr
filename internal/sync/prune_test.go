@@ -245,6 +245,50 @@ func TestSync_PrunesOnlyWithTheLock(t *testing.T) {
 	}
 }
 
+// On a host that several runs share, a sync passes over the directories of the
+// others: that's neither a removal nor a problem.
+func TestSync_LeavesDirectoriesOfOtherRuns(t *testing.T) {
+	tests := []struct {
+		name  string
+		guard string // runs before the script; %[1]s is the directory and %[2]d says it's in use
+		left  bool   // whether the directory is still there
+	}{
+		{"another run uses it", `case %[1]s in (*@b) exit %[2]d;; esac`, true},
+		{"another run just removed it", `case %[1]s in (*@b) rmdir %[1]s;; esac; : %[2]d`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPruneHost(t)
+			putRsyncOnPath(t)
+			first, others, last := f.goneWorktree(t, "a"), f.goneWorktree(t, "b"), f.goneWorktree(t, "c")
+			var pruned []PrunedDir
+			var warnings []SyncWarning
+
+			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{
+				HoldsLock: true,
+				GuardRemoval: func(target, script string, inUse int) string {
+					return fmt.Sprintf(tt.guard, target, inUse) + "\n" + script
+				},
+				Pruned: func(p PrunedDir) { pruned = append(pruned, p) },
+				Warn:   func(w SyncWarning) { warnings = append(warnings, w) },
+			})
+
+			require.NoError(t, err)
+			assert.Empty(t, warnings)
+			assert.Equal(t, []PrunedDir{
+				{Dir: f.parent + "/" + first, Reason: PruneWorktreeGone},
+				{Dir: f.parent + "/" + last, Reason: PruneWorktreeGone},
+			}, pruned)
+			left := []string{trashName(), config.ProjectName()}
+			if tt.left {
+				left = append(left, others)
+			}
+			assert.ElementsMatch(t, left, dirNames(t, f.parent))
+			waitForEmptyTrash(t, f.parent)
+		})
+	}
+}
+
 func TestSplitRemoteDir(t *testing.T) {
 	for dir, want := range map[string][2]string{
 		"~/rr/app":         {"~/rr", "app"},

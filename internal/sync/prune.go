@@ -72,7 +72,9 @@ type PruneOptions struct {
 // project's local root. The directories are out of the way when it returns;
 // their contents are deleted in the background on the host. The caller holds
 // the host's lock, unless this is a dry run: a marker can't tell that a run is
-// using its directory right now.
+// using its directory right now. On a host that several runs share, opts has to
+// have GuardRemoval too. A directory that another run uses is left out of the
+// result.
 //
 // It does nothing when the connection is nil or runs in place (see
 // host.Connection.InPlace), or when the host dir doesn't end in ${PROJECT}:
@@ -151,7 +153,8 @@ func findGarbage(parent string, dirs []syncedDir, rules cleanupRules) []PrunedDi
 }
 
 // pruneDirs removes the given directories and reports each one once it's out
-// of the way, so a failed removal never shows up as pruned. In dry-run mode
+// of the way, so a failed removal never shows up as pruned. One that another run
+// uses, or has just removed, is passed over. In dry-run mode
 // nothing is removed and every directory is reported.
 func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []PrunedDir, opts PruneOptions) ([]PrunedDir, error) {
 	var pruned []PrunedDir
@@ -159,11 +162,15 @@ func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []Prune
 	for _, dir := range garbage {
 		if !opts.DryRun {
 			name := strings.TrimPrefix(dir.Dir, parent+"/")
-			if err := moveToTrash(conn, parent, currentDir, name); err != nil {
+			moved, err := moveToTrash(conn, parent, currentDir, name, opts.GuardRemoval)
+			if err != nil {
 				failures = append(failures, err)
 				if lostHost(err) {
 					break // the others would fail the same way
 				}
+				continue
+			}
+			if !moved {
 				continue
 			}
 		}
