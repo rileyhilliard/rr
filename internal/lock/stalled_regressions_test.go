@@ -3,6 +3,7 @@ package lock
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,16 +18,6 @@ import (
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
-
-// isLockStale runs the staleness tests with their mock as the host.
-func isLockStale(client sshutil.SSHClient, file string, stale time.Duration) bool {
-	return background(&host.Connection{Client: client}).isLockStale(file, stale)
-}
-
-// readLockHolder reads from the holder test's mock host.
-func readLockHolder(client sshutil.SSHClient, file string) string {
-	return background(&host.Connection{Client: client}).readLockHolder(file)
-}
 
 // removeLockHeldBy runs the removal tests without a caller deadline.
 func removeLockHeldBy(conn *host.Connection, dir string, holder []byte, stale time.Duration, jobs jobsMode) (bool, bool, error) {
@@ -126,7 +117,7 @@ func TestFailedLockCommandRemovesItsOwnLock(t *testing.T) {
 // A yield can stall before the run even gets to wait for the lock again.
 func TestStalled_YieldStopsOnCancel(t *testing.T) {
 	for name, matches := range map[string]func(string) bool{
-		"reading the queue":  func(cmd string) bool { return strings.HasPrefix(cmd, "q=") },
+		"reading the queue":  readsState,
 		"releasing the lock": removesLock,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -172,7 +163,7 @@ func TestStalled_LateUpdateLeavesTheNextHolderAlone(t *testing.T) {
 		soon(t, "UpdateCommand", func() { err = held.UpdateCommand("two") })
 		require.ErrorIs(t, err, sshutil.ErrNoAnswer)
 		other := host.NewLocalHostConnection("dev", config.Host{Local: true})
-		require.NoError(t, ForceRelease(other, LockDir(cfg)))
+		require.NoError(t, os.RemoveAll(LockDir(cfg)))
 		next := holdLock(t, other, cfg)
 
 		client.recover()
@@ -233,7 +224,7 @@ func TestStalled_LateHeartbeatChangesNothing(t *testing.T) {
 
 			stop(t, held)
 			other := host.NewLocalHostConnection("dev", config.Host{Local: true})
-			_ = ForceRelease(other, LockDir(cfg))
+			require.NoError(t, os.RemoveAll(LockDir(cfg)))
 			holdLock(t, other, cfg)
 			before := client.commands()
 			client.recover()
