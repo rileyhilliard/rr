@@ -277,7 +277,7 @@ Depends on: phase 3
 
 | Lane | Size | Owns files | Reads | Tests | Model | Status | Branch | Done when |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| a | M | docs/, README.md, CHANGELOG.md, plugins/, .claude/CLAUDE.md, internal/cli/setup_guide.md | plans/rfc-host-slots.md | none, prose | opus | running | deliver/host-slots-4a | every document that says how hosts are shared is right |
+| a | M | docs/, README.md, CHANGELOG.md, plugins/, .claude/CLAUDE.md, internal/cli/setup_guide.md | plans/rfc-host-slots.md | none, prose | opus | merged | deliver/host-slots-4a | every document that says how hosts are shared is right |
 | b | S | scripts/e2e-test.sh | plans/rfc-host-slots.md | the script itself | opus | pending | | the script passes |
 
 #### Lane a brief
@@ -308,3 +308,6 @@ Depends on: phase 3
 ## Follow-ups
 
 - After lane 2a: run `TestSlot_EveryCommandOfARunSeesIt` also as the second run on a host with slots, so a `depends` chain is proven to see slot 1 of 2 (internal/deps gets its slot from internal/cli/task.go). Test that `--exclusive` and `WithExclusive(true)` in prune and host remove reach the lock, and `exclusive` under `--repeat`.
+- Docs (4a) were written before the code. Check against the finished tool: `rr ps` fields and pretty output; `rr monitor` `runs[]`, `slots_used`; `rr unlock --slot` `released[]` and its refusal with `--all`; waiting events' `reason` (also `held`), `slots`, one reason per host; the timeout error names every holder; `slot`/`slots` in results, `lock` `complete` and subtasks; the pull overlap warning; the Playwright example (`--output` is from memory).
+- `slots: 0` is refused by `rr run`, but `rr host list` and `rr ps` take it silently. Decide whether they should warn.
+- site/ needs "by default" where it says a host runs one thing at a time: blog `git-worktree-test-database-conflicts` 95,97,105,109; `run-multiple-claude-code-agents` 15,76,78,80,82,90,92,140; `run-claude-code-tests-on-remote-machine` 79; `split-test-suite-across-machines` 21,149; `ssh-run-command-on-remote-machine` 154; `site/src/config.ts` 67,68,76; `site/docs/PRODUCT.md` 40-42; QueueBoard and FlowDiagram. `site/src/content-drift.test.ts` pins wording from loadbalance.go, so run it after 3a. `.claude-plugin/plugin.json` version bump goes with the release.
