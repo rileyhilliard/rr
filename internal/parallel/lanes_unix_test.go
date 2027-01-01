@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	toolcheck "github.com/rileyhilliard/rr/internal/require"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -267,22 +269,122 @@ func TestLanes_SharingRunGetsASlot(t *testing.T) {
 	assert.Empty(t, f.yields, "the run kept its other slot")
 }
 
-// lostAnswerClient carries out the commands that give back a slot, but its answer
-// to them gets lost.
-type lostAnswerClient struct{ sshutil.SSHClient }
+// What only the commands that take another slot or give one back have in them.
+const (
+	takesASlot    = `free_slot "$(head`
+	givesBackSlot = `rm -f "$slot"`
+)
+
+// lostAnswerClient carries out every command, but the answers to those with part
+// in them get lost, except the first few.
+type lostAnswerClient struct {
+	sshutil.SSHClient
+	part     string
+	answered *atomic.Int32 // how many of them are still answered
+}
 
 func (c lostAnswerClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
 	stdout, stderr, exitCode, err = c.SSHClient.Exec(cmd)
-	if strings.Contains(cmd, `rm -f "$slot"`) {
+	if strings.Contains(cmd, c.part) && c.answered.Add(-1) < 0 {
 		return nil, nil, -1, stderrors.New("the session ended early")
 	}
 	return stdout, stderr, exitCode, err
 }
 
+// losesAnswers makes the answers of a host to commands with part in them get
+// lost, after the first answered ones.
+func (f *lockFleet) losesAnswers(name, part string, answered int32) {
+	left := &atomic.Int32{}
+	left.Store(answered)
+	f.wrap[name] = func(inner sshutil.SSHClient) sshutil.SSHClient { return lostAnswerClient{inner, part, left} }
+}
+
+// busyMutexClient is a host where others are changing the lock when the first
+// command with part in it comes.
+type busyMutexClient struct {
+	sshutil.SSHClient
+	part string
+	met  *atomic.Bool
+}
+
+func (c busyMutexClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	const exitMutexBusy = 79 // as in internal/lock
+	if strings.Contains(cmd, c.part) && !c.met.Swap(true) {
+		return nil, nil, exitMutexBusy, nil
+	}
+	return c.SSHClient.Exec(cmd)
+}
+
+// setIntervals changes how often a host looks at the line, and how soon it asks
+// about a slot again, until the test ends.
+func setIntervals(t *testing.T, line, slotRetry time.Duration) {
+	oldLine, oldRetry := lineInterval, slotRetryInterval
+	lineInterval, slotRetryInterval = line, slotRetry
+	t.Cleanup(func() { lineInterval, slotRetryInterval = oldLine, oldRetry })
+}
+
+// A host whose lock others are changing at the moment is asked again.
+func TestLanes_BusyMutexOnlyPutsASlotOff(t *testing.T) {
+	tests := []struct {
+		name  string
+		part  string
+		first func(f *lockFleet, log slotLog) string // what the first subtask waits for
+		long  func(log slotLog) string               // what the second one waits for
+	}{
+		{"taking one", takesASlot,
+			func(_ *lockFleet, log slotLog) string { return log.started(2) },
+			func(log slotLog) string { return log.started(2) + "; " + log.wrote("start:other") }},
+		{"giving one back", givesBackSlot,
+			func(f *lockFleet, log slotLog) string { return log.started(2) + "; " + f.untilQueued("a") },
+			func(log slotLog) string { return log.wrote("start:other") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setIntervals(t, time.Hour, 50*time.Millisecond)
+			f, log := slotFleet(t, 2, "a"), newSlotLog(t)
+			met := &atomic.Bool{}
+			f.wrap["a"] = func(inner sshutil.SSHClient) sshutil.SSHClient { return busyMutexClient{inner, tt.part, met} }
+			f.startsWhenFull(log, 2, func() {
+				f.queueUp("a", t.TempDir(), func() { log.note("start", "other", 9, 9); log.note("end", "other", 9, 9) })
+			})
+			result := f.run(t.Context(), Config{}, []string{"a"},
+				TaskInfo{Name: "first", Command: log.during("first", tt.first(f, log))},
+				TaskInfo{Name: "long", Command: log.during("long", tt.long(log))})
+
+			require.Equal(t, 2, result.Passed)
+			log.check()
+			assert.True(t, met.Load())
+			assert.Equal(t, 1, f.warningCount)
+			assert.Contains(t, f.warnings["a"], "another run has been changing the lock")
+		})
+	}
+}
+
+// A run that can't tell which slots it has still gives others the one it doesn't
+// use. Here it doesn't know that it got the third.
+func TestLanes_UnusedSlotGoesToAWaitingRunWhenAnotherIsUnknown(t *testing.T) {
+	setIntervals(t, 50*time.Millisecond, 50*time.Millisecond)
+	f, log := slotFleet(t, 3, "a"), newSlotLog(t)
+	f.losesAnswers("a", takesASlot, 1)
+	f.when(log.hasWritten("end:3"), func() {
+		f.queueUp("a", t.TempDir(), func() { log.note("start", "other", 9, 9); log.note("end", "other", 9, 9) })
+	})
+	tasks := numberedTasks(3)
+	tasks[0].Command = log.during("1", log.started(2)+"; sleep 0.3") // until the third slot was asked for
+	tasks[1].Command = log.during("2", log.wrote("start:other"))
+	tasks[2].Command = log.during("3", "true")
+	result := f.run(t.Context(), Config{}, []string{"a"}, tasks...)
+
+	require.Equal(t, 3, result.Passed)
+	assert.Contains(t, f.warnings["a"], "couldn't take another slot on a")
+	assert.NotContains(t, log.check().beside["1"], "3", "the unknown slot isn't used")
+	assert.False(t, f.isLocked("a"))
+}
+
 // A slot that may be another run's by now gets no more subtasks.
 func TestLanes_SlotThatMayBeGoneIsLeftAlone(t *testing.T) {
 	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
-	f.wrap["a"] = func(inner sshutil.SSHClient) sshutil.SSHClient { return lostAnswerClient{inner} }
+	f.losesAnswers("a", givesBackSlot, 0)
 	tasks := numberedTasks(6)
 	for i := range tasks {
 		tasks[i].Command = log.during(tasks[i].Name, "sleep 0.2")
@@ -350,9 +452,8 @@ func TestLanes_PullsOfTheSameFilesStayApart(t *testing.T) {
 	require.Equal(t, 4, result.Passed)
 	assert.Equal(t, map[string]string{"one": "one", "two": "two", "three": "three"}, pulled)
 	assert.NotEmpty(t, log.check().beside["lint"], "a subtask without a pull runs beside them")
-	require.Len(t, warnings, 1, "said once per run")
-	assert.Contains(t, warnings[0], "two: ")
-	assert.Contains(t, warnings[0], "{shard}")
+	assert.Equal(t, []string{"two: two can't run beside another subtask on its host, because its pull: fetches the same files. " +
+		"Give each subtask paths of its own to run them together. Shards can have {shard} in the path."}, warnings, "said once per run")
 }
 
 // A slot stays taken for other runs until the files of its subtask are here.
@@ -531,6 +632,38 @@ func TestLanes_LockNamesEveryRunningSubtask(t *testing.T) {
 		TaskInfo{Name: "lint", Command: log.wrote("both")},
 		TaskInfo{Name: "test", Command: log.wrote("rest")})
 	assert.Equal(t, 2, result.Passed)
+}
+
+// lookupCounter notes how many lookups of a tool its host got at once.
+type lookupCounter struct {
+	sshutil.SSHClient
+	running, most *atomic.Int32
+}
+
+func (c lookupCounter) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if strings.Contains(cmd, "command -v") {
+		c.most.Store(max(c.most.Load(), c.running.Add(1)))
+		defer c.running.Add(-1)
+		time.Sleep(50 * time.Millisecond) // long enough for others to come
+	}
+	return c.SSHClient.Exec(cmd)
+}
+
+// Each lookup takes a session on the connection, and the subtasks that run there
+// leave few.
+func TestLanes_ToolsAreCheckedOneAtATimeBesideOthers(t *testing.T) {
+	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
+	var running, most atomic.Int32
+	f.wrap["a"] = func(inner sshutil.SSHClient) sshutil.SSHClient { return lookupCounter{inner, &running, &most} }
+	result := f.run(t.Context(), Config{CheckTask: func(ctx context.Context, conn *host.Connection, task TaskInfo) error {
+		_, err := toolcheck.CheckAll(ctx, conn, task.Require, toolcheck.NewCache())
+		return err
+	}}, []string{"a"},
+		TaskInfo{Name: "first", Command: log.during("first", log.started(2))},
+		TaskInfo{Name: "second", Command: log.during("second", log.started(2)), Require: []string{"sh", "ls", "cat", "grep"}})
+
+	require.Equal(t, 2, result.Passed)
+	assert.Equal(t, int32(1), most.Load())
 }
 
 // Without the lock nobody hands out slots.

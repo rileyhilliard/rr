@@ -124,13 +124,14 @@ func compareStartOrder(a, b *scheduledTask) int {
 // one beside those it runs. A task pinned to hosts comes before one that can run
 // anywhere, since other hosts can help with the latter, and of those one it
 // should run rather than another host (see planned). It returns nil when
-// there's nothing the host may start now, which can change (see changes).
-func (s *schedule) take(host string, h hold) *scheduledTask {
+// there's nothing the host may start now, which can change (see changes), and
+// when canStart, the host's own say, turns that task down.
+func (s *schedule) take(host string, h hold, canStart func(TaskInfo) bool) *scheduledTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	next := s.nextToStart(host, h)
-	if next < 0 {
+	if next < 0 || !canStart(s.pending[next].TaskInfo) {
 		return nil
 	}
 	task := s.pending[next]
@@ -236,8 +237,9 @@ func (s *schedule) pulled(task *scheduledTask) {
 	s.announceChange()
 }
 
-// keptApart names the first task that a host with a free lane couldn't start only
-// because it pulls the same files as one that ran there, "" when there was none.
+// keptApart names the first task that a host couldn't start beside another only
+// because both pull the same files, "" when there was none. It goes by the host's
+// slots in the config, so other runs can have had them all at the time.
 func (s *schedule) keptApart() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

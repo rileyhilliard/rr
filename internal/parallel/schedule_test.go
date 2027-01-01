@@ -27,10 +27,13 @@ func namedTasks(names ...string) []TaskInfo {
 	return tasks
 }
 
+// anyTask is what a host tells take when it could start any task.
+func anyTask(TaskInfo) bool { return true }
+
 // mustTake takes host's next task and fails the test when there's none.
 func mustTake(t *testing.T, s *schedule, host string) *scheduledTask {
 	t.Helper()
-	task := s.take(host, holdWhole)
+	task := s.take(host, holdWhole, anyTask)
 	require.NotNil(t, task, "%s has something to run", host)
 	return task
 }
@@ -39,7 +42,7 @@ func mustTake(t *testing.T, s *schedule, host string) *scheduledTask {
 // the order it got them.
 func runAll(s *schedule, host string) []string {
 	var names []string
-	for task := s.take(host, holdWhole); task != nil; task = s.take(host, holdWhole) {
+	for task := s.take(host, holdWhole, anyTask); task != nil; task = s.take(host, holdWhole, anyTask) {
 		names = append(names, task.Name)
 		s.finish(task)
 	}
@@ -135,7 +138,7 @@ func TestSchedule_MaxRunningCountsTasksOnAllHosts(t *testing.T) {
 	s := newSchedule(namedTasks("one", "two", "three"), []string{"a", "b", "c"}, 2, nil)
 	one := mustTake(t, s, "a")
 	mustTake(t, s, "b")
-	assert.Nil(t, s.take("c", holdWhole), "two tasks already run")
+	assert.Nil(t, s.take("c", holdWhole, anyTask), "two tasks already run")
 
 	s.finish(one)
 	assert.Equal(t, "three", mustTake(t, s, "c").Name, "a finished task frees its slot for any host")
@@ -171,7 +174,7 @@ func TestSchedule_PutBackTwiceQueuesOnce(t *testing.T) {
 	assert.Equal(t, []string{"one"}, runAll(s, "a"))
 
 	s.putBack(task)
-	assert.Nil(t, s.take("a", holdWhole), "a finished task can't come back")
+	assert.Nil(t, s.take("a", holdWhole, anyTask), "a finished task can't come back")
 }
 
 func TestSchedule_ExcludeKeepsOnlyThatTaskOffThatHost(t *testing.T) {
@@ -189,7 +192,7 @@ func TestSchedule_DownHostGetsNothing(t *testing.T) {
 	s.markDown("a", errUnreachable)
 	s.putBack(inHand)
 
-	assert.Nil(t, s.take("a", holdWhole))
+	assert.Nil(t, s.take("a", holdWhole, anyTask))
 	assert.Empty(t, strandedCauses(s))
 	assert.Equal(t, []string{"one", "two"}, runAll(s, "b"))
 }
@@ -267,7 +270,7 @@ func TestSchedule_RunningTaskIsStrandedOnlyOnceItComesBack(t *testing.T) {
 func TestSchedule_ChangesWakesWaiters(t *testing.T) {
 	newPair := func() *schedule { return newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0, nil) }
 	changes := map[string]func(s *schedule, inHand *scheduledTask){
-		"take":     func(s *schedule, _ *scheduledTask) { s.take("b", holdWhole) },
+		"take":     func(s *schedule, _ *scheduledTask) { s.take("b", holdWhole, anyTask) },
 		"finish":   func(s *schedule, inHand *scheduledTask) { s.finish(inHand) },
 		"putBack":  func(s *schedule, inHand *scheduledTask) { s.putBack(inHand) },
 		"exclude":  func(s *schedule, inHand *scheduledTask) { s.exclude(inHand, "a", errNoTool) },
@@ -302,7 +305,7 @@ func TestSchedule_ChangesWakesWaiters(t *testing.T) {
 	t.Run("take with nothing to give", func(t *testing.T) {
 		s := newSchedule(nil, []string{"a"}, 0, nil)
 		before := s.changes()
-		assert.Nil(t, s.take("a", holdWhole))
+		assert.Nil(t, s.take("a", holdWhole, anyTask))
 		assert.False(t, isClosed(before), "workers that find nothing don't wake each other")
 	})
 }
@@ -377,7 +380,7 @@ func TestSchedule_ConcurrentHostsSettleEachTaskOnce(t *testing.T) {
 			if seen.countSettled() == taskCount {
 				return
 			}
-			task := s.take(host, holdWhole)
+			task := s.take(host, holdWhole, anyTask)
 			if task == nil {
 				<-changed
 				continue

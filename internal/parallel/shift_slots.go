@@ -35,17 +35,21 @@ func (s *shift) askTheLine(ctx context.Context) {
 }
 
 // addSlot asks the host for another slot. It gets none while runs in line want
-// it.
+// it, or when the host can't change its lock now, because others are changing it
+// for one. It's asked again later. Without an answer the host may have given one
+// that nobody knows the number of, so it isn't.
 func (s *shift) addSlot(ctx context.Context) {
 	slot, ok, err := s.host.hostLock.AddSlot(ctx)
 	switch {
-	case err != nil:
-		s.fixedSlots = true
-		s.trouble(ctx, "take another slot", err)
 	case ok:
 		s.addFree(slot)
-	default:
+	case err == nil || errors.IsCode(err, errors.ErrLockFailed):
 		s.slotRefused = time.Now()
+	default:
+		s.fixedSlots = true
+	}
+	if err != nil {
+		s.trouble(ctx, "take another slot", err)
 	}
 }
 
@@ -57,23 +61,26 @@ func (s *shift) addFree(slot int) {
 // dropIdleSlots gives back every slot without a lane. Lanes are at work, so the
 // run keeps at least one.
 func (s *shift) dropIdleSlots(ctx context.Context) {
-	for len(s.free) > 0 && !s.fixedSlots {
-		s.dropSlot(ctx, s.free[0])
+	for dropped := true; dropped && len(s.free) > 0; {
+		dropped = s.dropSlot(ctx, s.free[0])
 	}
 }
 
-// dropSlot gives back a free slot. When the host refuses, the run keeps it. When
-// it doesn't answer, the slot may be another run's already, so no lane uses it
-// again.
-func (s *shift) dropSlot(ctx context.Context, slot int) {
+// dropSlot gives back a free slot and reports whether that worked. When the host
+// refuses, the run keeps it and can try again later. When it doesn't answer, the
+// slot may be another run's already, so no lane uses it again.
+func (s *shift) dropSlot(ctx context.Context, slot int) bool {
 	err := s.host.hostLock.DropSlot(ctx, slot)
-	if !errors.IsCode(err, errors.ErrLockFailed) {
+	if errors.IsCode(err, errors.ErrLockFailed) {
+		s.dropRefused = time.Now()
+	} else {
 		s.free = slices.DeleteFunc(s.free, func(f int) bool { return f == slot })
+		s.fixedSlots = s.fixedSlots || err != nil
 	}
 	if err != nil {
-		s.fixedSlots = true
 		s.trouble(ctx, "give back a slot", err)
 	}
+	return err == nil
 }
 
 // trouble deals with a failed request about the lock that no subtask depends on.
@@ -103,7 +110,6 @@ func (s *shift) trouble(ctx context.Context, action string, err error) {
 
 // leave takes the host out of the run while its lanes finish.
 func (s *shift) leave(ctx context.Context, cause error) {
-	s.putBackHeld()
 	s.host.leaveUnavailable(ctx, LockFailed, cause)
 	s.left = true
 }

@@ -19,11 +19,11 @@ import (
 // the lock held that way.
 var errNothingLeft = stderrors.New("no task left for this host")
 
-// slotSettleTime is how long a max_parallel slot has to stay free before a host
-// that had nothing to do goes for it. The host that freed the slot usually
-// takes its next task right away, and losing the slot would make it give up
+// placeSettleTime is how long a max_parallel place has to stay free before a host
+// that had nothing to do goes for it. The host that freed the place usually
+// takes its next task right away, and losing the place would make it give up
 // its lock and sync again.
-const slotSettleTime = 50 * time.Millisecond
+const placeSettleTime = 50 * time.Millisecond
 
 // run connects to the host and runs tasks on it until none is left for it, the
 // host fails, or ctx ends. The host is locked only while it has tasks to run.
@@ -102,7 +102,7 @@ func (w *hostWorker) awaitWork(ctx context.Context) (next hold, ok bool) {
 			if !waited {
 				return next, true
 			}
-			settled = time.After(slotSettleTime)
+			settled = time.After(placeSettleTime)
 		case mustWait:
 			waited = true
 		}

@@ -6,16 +6,22 @@ import "time"
 // rules: shift.go looks at the host and carries them out.
 
 // maxLanes lanes need up to this many commands at the same moment, so what a host
-// asks about its slots is spaced out.
-const (
+// asks about its slots is spaced out. The intervals are vars so tests can shorten
+// them.
+var (
 	// lineInterval is how often a host looks at the line of other runs while its
 	// lanes are busy. A run that needs the host empty then gets in after the
 	// current subtasks, and none starts in between.
 	lineInterval = 5 * time.Second
 	// slotRetryInterval is how long a host waits before it asks for another slot
-	// again after it got none.
+	// again after it got none, or gives one back again after that failed.
 	slotRetryInterval = 2 * time.Second
 )
+
+// idleSlotTime is how long a slot has to have nothing to run before the host
+// gives it back. Something often turns up right after a subtask ended, and then
+// the host would have to ask for a slot again.
+const idleSlotTime = 50 * time.Millisecond
 
 // move is what a host does next.
 type move int
@@ -27,22 +33,20 @@ const (
 	yieldHost                 // let waiting runs have the host, if there are any, and take it back
 	askTheLine                // find out what waiting runs need
 	takeSubtask               // start the next subtask in a free slot
-	startHeld                 // set up and start the subtask that waited for the lanes to end
 	addSlot                   // ask the host for another slot
 	dropIdleSlots             // give back the slots nothing runs in
 )
 
 // situation is all that matters for a host's next move.
 type situation struct {
-	outlook   outlook
-	lanes     int // subtasks that run or are being pulled
+	outlook   outlook // mustWait also while the next subtask waits for the lanes to end
+	lanes     int     // subtasks that run or are being pulled
 	maxLanes  int
 	freeSlots int // slots this run has and doesn't use
 
 	stopped      bool // the run ended, or the host left it
 	lockGone     bool // the lock was given up already
 	makeWay      bool // another run needs the host empty, or has it already
-	holdsTask    bool // a subtask waits for the lanes to end, to be set up
 	subtaskEnded bool // one ended since the host last looked at the line
 
 	lineDue bool // it's time to look at the line again
@@ -61,8 +65,6 @@ func (s situation) next() move {
 		return waitForChange
 	case s.lineDue:
 		return askTheLine
-	case s.holdsTask:
-		return waitForChange
 	case s.outlook != workNow && s.idleDue:
 		return dropIdleSlots
 	case s.outlook != workNow, s.lanes >= s.maxLanes:
@@ -85,10 +87,6 @@ func (s situation) nextWhenQuiet() move {
 		return leaveRun
 	case s.lockGone:
 		return giveUpLock
-	case s.holdsTask && s.subtaskEnded:
-		return askTheLine
-	case s.holdsTask:
-		return startHeld
 	case s.outlook != workNow:
 		return giveUpLock
 	case s.makeWay:

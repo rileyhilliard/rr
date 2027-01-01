@@ -79,7 +79,7 @@ func (r *fuzzedRun) take(host string) bool {
 		r.held[host], _ = r.s.holdFor(host)
 	}
 	saidWorkNow := r.s.outlookFor(host, r.held[host]) == workNow
-	task := r.s.take(host, r.held[host])
+	task := r.s.take(host, r.held[host], anyTask)
 	require.Equal(r.t, saidWorkNow, task != nil, "outlookFor and take agree on %s", host)
 	if task == nil {
 		return false
