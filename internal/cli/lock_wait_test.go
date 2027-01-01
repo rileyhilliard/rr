@@ -66,6 +66,28 @@ func TestRun_LockWaitReportsHolder(t *testing.T) {
 	assert.Equal(t, float64(os.Getpid()), holder["pid"])
 }
 
+// The host is free, but another run is ahead in line, as it is right after a run
+// let others go first. Where hosts have no slots the event is the one it always
+// was: someone has the host, and it's not known who.
+func TestRun_LockWaitBehindAnotherRun(t *testing.T) {
+	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+	t.Chdir(projectDir)
+	defer lock.SetRetryIntervalForTesting(20 * time.Millisecond)()
+	queue := filepath.Join(lockCfg.Dir, "rr.queue")
+	require.NoError(t, os.MkdirAll(queue, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(queue, "1000000001-7-aaaaaaaa-w045ad805"), nil, 0o644))
+
+	_, events, err := runQuietly(t, RunOptions{Command: "true"})
+	assert.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+	waiting := phaseEvents(t, events, "lock", "waiting")
+	require.Len(t, waiting, 1, events)
+	assert.Equal(t, map[string]any{
+		"message":        "Waiting up to 300ms for the lock on dev: holder unknown",
+		"wait_timeout_s": 0.3,
+		"holders":        []any{map[string]any{"host": "dev"}},
+	}, waiting[0].Details)
+}
+
 // waitingOn is a run that has the host someone waits for, on another machine.
 func waitingOn(command, user string, slots ...int) lock.Holding {
 	info := &lock.LockInfo{User: user, Hostname: "far-away", PID: 7, Command: command, Dir: "~/rr/" + user, MachineToken: "another"}

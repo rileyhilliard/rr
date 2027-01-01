@@ -19,7 +19,7 @@ type QueuedRun struct {
 
 	// An older rr's ticket has none of these.
 	Slots     int    `json:"slots,omitempty"`     // it shares a host that has this many slots; 0 when it needs the whole host
-	RealDir   string `json:"real_dir,omitempty"`  // Dir as the host resolves it
+	RealDir   string `json:"real_dir,omitempty"`  // what it claims of Dir, as the host resolves it (see claimedDir)
 	Elsewhere bool   `json:"elsewhere,omitempty"` // it counts on another host (see Ticket.CountOn)
 }
 

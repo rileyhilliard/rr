@@ -168,6 +168,10 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 			writeTicket(s.t, s.cfg, ticket, "")
 			age(s.t, filepath.Join(queueDir(s.cfg), ticket), time.Minute)
 		}, joined, map[string][]int{repoDir: {0}}},
+		{"run in place in its directory", func(s sharing) { s.join(repoDir+"/.", 2) }, joinSameDir, map[string][]int{repoDir + "/.": {0}}},
+		{"run in place inside its directory", func(s sharing) { s.join(repoDir+"/sub/.", 2) }, joinSameDir, map[string][]int{repoDir + "/sub/.": {0}}},
+		{"run in place around its directory", func(s sharing) { s.join("/srv/rr/.", 2) }, joined, map[string][]int{"/srv/rr/.": {0}, repoDir: {1}}},
+		{"run in place in the root directory", func(s sharing) { s.join("/.", 2) }, joined, map[string][]int{"/.": {0}, repoDir: {1}}},
 		{"older rr removing the lock", func(s sharing) {
 			s.join(otherDir, 2)
 			s.write(s.inLock("removing.1"), "")

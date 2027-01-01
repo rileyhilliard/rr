@@ -182,13 +182,25 @@ func (s *hostState) othersWait(self request) bool {
 	return slices.ContainsFunc(s.counted(), func(t ticketState) bool { return !t.sameDir(own) })
 }
 
+// askAtWork asks the host about this run's own record while the run uses the host.
+// On a shared host several of its commands can be running on the connection, and
+// one that's slow to answer this mustn't end them (see askBeside). Release still
+// closes the connection then: no command is left by that time.
+func (l *Lock) askAtWork() *asker {
+	if l.Shared() {
+		return l.askBeside(context.Background())
+	}
+	return background(l.conn)
+}
+
 // askBeside asks the host on a connection that may be running commands of the
 // user's at the same time. A question that isn't answered in time is given up
 // by itself. Elsewhere that closes the connection, which would end those
 // commands.
 func (l *Lock) askBeside(ctx context.Context) *asker {
 	return &asker{ctx: ctx, conn: &host.Connection{
-		Name: l.conn.Name, Alias: l.conn.Alias, Host: l.conn.Host, Client: keptOpen{l.conn.Client},
+		Name: l.conn.Name, Alias: l.conn.Alias, Host: l.conn.Host, IsLocal: l.conn.IsLocal,
+		Client: keptOpen{l.conn.Client},
 	}}
 }
 

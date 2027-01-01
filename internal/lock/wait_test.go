@@ -151,3 +151,39 @@ func TestAcquire_WaitFuncWaitsBrieflyForHolderInfo(t *testing.T) {
 	require.NotNil(t, holders[0], "the holder was identified once its info file appeared")
 	assert.Equal(t, "go test ./... (other run)", holders[0].Command)
 }
+
+// Nobody has the host, but another run goes first. On a host with one slot that
+// was always reported as held, by a run that isn't known yet. With more slots it
+// says what it is.
+func TestAcquire_ReportsATurnOnAHostWithOneSlotAsHeld(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	tests := []struct {
+		name string
+		host config.Host
+		opts []AcquireOption
+		kind string // of the other run's ticket
+		dir  string // and its directory
+		want Wait
+	}{
+		{"one slot", config.Host{Dir: repoDir}, nil, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
+		{"one slot, with exclusive", config.Host{Dir: repoDir}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
+		{"one slot, its directory's run is coming back", config.Host{Dir: repoDir}, nil, "r", repoDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
+		{"two slots", config.Host{Dir: repoDir, Slots: new(2)}, nil, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 2}},
+		{"two slots, with exclusive", config.Host{Dir: repoDir, Slots: new(2)}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, _ := freeLocalLock(t, 20*time.Millisecond)
+			writeTicket(t, cfg, "1000000001-7-aaaaaaaa-"+tt.kind+dirHash(tt.dir), "")
+			var waits []Wait
+			record := WithWaitFunc(func(wait Wait) { waits = append(waits, wait) })
+			_, err := Acquire(host.NewLocalHostConnection("dev", tt.host), cfg, "late", append(tt.opts, record)...)
+			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+			for i := range waits {
+				waits[i].Holders = append([]Holding{}, waits[i].Holders...)
+			}
+			tt.want.Holders = []Holding{}
+			assert.Equal(t, []Wait{tt.want}, waits)
+		})
+	}
+}

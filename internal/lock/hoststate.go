@@ -36,7 +36,7 @@ type hostState struct {
 	runs     []sharedRun // in no particular order
 
 	tickets []ticketState // the live ones, in line order
-	dir     string        // the asking run's directory as the host resolves it
+	dir     string        // what the asking run claims of its directory (see claimedDir)
 }
 
 // sharedRun is a run that has slots on a shared host: a directory in
@@ -46,7 +46,7 @@ type sharedRun struct {
 	raw       []byte        // its info.json as it is; nil when unreadable
 	info      *LockInfo     // nil when unreadable
 	heartbeat time.Duration // how long ago it was last alive; negative when unknown
-	dir       string        // the directory it works in, as the host resolves it
+	dir       string        // what it claims of its directory
 	slots     []int         // lowest first
 	retired   bool          // another run is taking it over, so it has lost the host for good
 }
@@ -84,6 +84,7 @@ func (a *asker) readHostState(cfg config.LockConfig, dir string, own *Ticket, re
 	}
 
 	state := parseHostState(answer.Stdout)
+	state.dir = claimedDir(a.conn, state.dir)
 	ended := state.dropEndedTickets()
 	if len(ended) > 0 && !readOnly {
 		a.removeTickets(cfg, ended)

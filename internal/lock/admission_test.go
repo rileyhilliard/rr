@@ -93,6 +93,13 @@ func TestDirsOverlap(t *testing.T) {
 		{"unknown", "", "/a", false},
 		{"unknown next to root", "", "/", false},
 		{"both unknown", "", "", false},
+		{"in place, the same checkout", "/a/b/.", "/a/b/.", true},
+		{"in place, a checkout inside the other", "/a/b/.", "/a/b/c/.", false},
+		{"in place, in the root directory", "/.", "/a/.", false},
+		{"one syncs to the other's checkout", "/a/b", "/a/b/.", true},
+		{"one syncs around the other's checkout", "/a", "/a/b/.", true},
+		{"one syncs inside the other's checkout", "/a/b/c", "/a/b/.", false},
+		{"one syncs to the root directory", "/", "/.", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

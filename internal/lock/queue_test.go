@@ -238,9 +238,10 @@ const (
 	thirdDir = "/srv/rr/third"
 )
 
-// connIn is a connection to this machine for a run that works in dir.
+// connIn is a connection to this machine, as a host that's synced to, for a run
+// that works in dir.
 func connIn(dir string) *host.Connection {
-	return host.NewLocalHostConnection("dev", config.Host{Local: true, Dir: dir})
+	return host.NewLocalHostConnection("dev", config.Host{Dir: dir})
 }
 
 // writeTicket puts a live ticket with this name in the queue.

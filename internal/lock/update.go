@@ -26,7 +26,7 @@ func (l *Lock) UpdateCommand(command string) error {
 
 	// Update the in-memory info
 	l.Info.Command = command
-	return l.writeInfo(background(l.conn))
+	return l.writeInfo(l.askAtWork())
 }
 
 // SetJobPGID records the process group of a job running under this lock, and
@@ -53,7 +53,7 @@ func (l *Lock) SetJobPGID(pgid int) error {
 	jobs = append(jobs, job)
 	l.Info.Jobs = jobs
 	l.Info.JobPGID, l.Info.JobStarted = job.PGID, job.Started
-	return l.writeInfo(background(l.conn))
+	return l.writeInfo(l.askAtWork())
 }
 
 // writeInfo rewrites the lock's info file from l.Info. The caller holds

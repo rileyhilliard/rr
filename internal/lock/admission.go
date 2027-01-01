@@ -11,7 +11,7 @@ import (
 // request is what a run wants from a host.
 type request struct {
 	slots    int    // share the host at this many slots; under 2 for the whole host
-	dir      string // the directory it works in, as the host resolves it; "" when unknown
+	dir      string // what it claims of its directory (see claimedDir); "" when unknown
 	dirHash  string // the hash of the directory as its config names it (see dirHash)
 	resuming bool   // it had the host before, and takes it back after a Yield
 	ticket   string // its ticket's name; "" puts it behind everyone in line

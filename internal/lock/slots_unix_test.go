@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
@@ -200,6 +201,9 @@ func TestSlots_SlowHostKeepsTheConnection(t *testing.T) {
 		assert.ErrorIs(t, l.DropSlot(t.Context(), 1), sshutil.ErrNoAnswer)
 		_, err = l.Demand(t.Context())
 		assert.ErrorIs(t, err, sshutil.ErrNoAnswer)
+		assert.ErrorIs(t, l.UpdateCommand("next"), sshutil.ErrNoAnswer)
+		assert.ErrorIs(t, l.SetJobPGID(4242), sshutil.ErrNoAnswer)
+		assert.False(t, l.Lost())
 		assert.False(t, client.closed.Load())
 
 		client.recover()
@@ -207,6 +211,53 @@ func TestSlots_SlowHostKeepsTheConnection(t *testing.T) {
 		require.NoError(t, l.Release())
 		assert.NoDirExists(t, LockDir(cfg), "whatever it did late is gone too")
 	})
+}
+
+// silentClient is a client whose connection is there, but doesn't answer when
+// it's asked whether it is.
+type silentClient struct {
+	*host.LocalClient
+	closed chan struct{}
+}
+
+func (c *silentClient) SendRequest(string, bool, []byte) (bool, []byte, error) {
+	<-c.closed
+	return false, nil, errors.New(errors.ErrSSH, "closed", "")
+}
+
+func (c *silentClient) Close() error {
+	close(c.closed)
+	return nil
+}
+
+// Lost first asks whether the connection still works, and that mustn't end the
+// run's commands either.
+func TestSlots_LostKeepsASilentConnection(t *testing.T) {
+	for name, tt := range map[string]struct {
+		slots  int
+		closed bool
+	}{"shared": {4, false}, "whole host": {1, true}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, _ := freeLocalLock(t, time.Minute)
+				conn := slotsIn(repoDir, tt.slots)
+				client := &silentClient{host.NewLocalClient(), make(chan struct{})}
+				conn.Client = client
+				l, err := TryAcquire(conn, cfg, "run")
+				require.NoError(t, err)
+
+				assert.False(t, l.Lost())
+				select {
+				case <-client.closed:
+					assert.True(t, tt.closed)
+				default:
+					assert.False(t, tt.closed)
+					close(client.closed)
+				}
+				require.NoError(t, l.Release())
+			})
+		})
+	}
 }
 
 // Each of a run's lanes takes and gives back slots on its own, beside the
