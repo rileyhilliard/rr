@@ -170,7 +170,7 @@ Depends on: phase 1
 | a | L | internal/lock/lock.go, internal/lock/attempt.go, internal/lock/abandoned.go, internal/lock/slots.go, internal/lock/yield.go, internal/lock/heartbeat.go, internal/lock/queue.go, internal/lock/claim.go, internal/lock/remove.go, internal/lock/info.go, internal/lock/errors.go, internal/lock/scaffold.go, internal/lock/share_run_unix_test.go, internal/lock/share_line_unix_test.go, internal/lock/slots_unix_test.go, internal/lock/lock_test.go, internal/lock/lockdir_test.go, internal/lock/wait_test.go, internal/lock/stalled_test.go, internal/lock/stalled_regressions_test.go, internal/lock/release_test.go, internal/lock/queue_test.go, internal/lock/yield_test.go, internal/lock/testing/ | plans/rfc-host-slots.md, internal/lock/hoststate.go, internal/lock/shared.go, internal/lock/admission.go | | opus | pending | | its tests pass |
 | b | M | internal/lock/held.go, internal/lock/held_unix_test.go, internal/lock/usage.go, internal/lock/read_usage.go, internal/lock/read_usage_unix_test.go, internal/lock/release_runs.go, internal/lock/release_runs_unix_test.go, internal/lock/holder_test.go, internal/lock/queue_info.go, internal/lock/queue_info_test.go, internal/cli/ps.go, internal/cli/ps_text.go, internal/cli/ps_test.go, internal/cli/unlock.go, internal/cli/unlock_test.go, internal/cli/commands.go | plans/rfc-host-slots.md, internal/lock/hoststate.go, internal/lock/shared.go | | opus | pending | | its tests pass |
 | c | M | internal/lock/guard_removal.go, internal/lock/guard_removal_unix_test.go, internal/sync/, internal/cli/sync.go, internal/cli/workflow.go, internal/cli/lock_wait.go, internal/cli/lock_wait_test.go, internal/cli/shared_cleanup_unix_test.go, internal/parallel/worker.go | plans/rfc-host-slots.md, internal/lock/mutex.go, internal/lock/shared.go | | opus | pending | | its tests pass |
-| d | M | internal/monitor/, internal/cli/monitor.go, internal/cli/monitor_once.go, internal/cli/monitor_once_test.go, internal/cli/monitor_watch.go, internal/cli/doctor.go, internal/cli/doctor_test.go, internal/doctor/ | plans/rfc-host-slots.md, internal/lock/shared.go | | opus | running | deliver/host-slots-2d | its tests pass |
+| d | M | internal/monitor/, internal/cli/monitor.go, internal/cli/monitor_once.go, internal/cli/monitor_once_test.go, internal/cli/monitor_watch.go, internal/cli/doctor.go, internal/cli/doctor_test.go, internal/doctor/ | plans/rfc-host-slots.md, internal/lock/shared.go | | opus | merged | deliver/host-slots-2d | its tests pass |
 
 #### Lane a brief
 
@@ -277,7 +277,24 @@ Depends on: phase 3
 
 | Lane | Size | Owns files | Reads | Tests | Model | Status | Branch | Done when |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| a | M | docs/, README.md, CHANGELOG.md, plugins/, scripts/e2e-test.sh, .claude/CLAUDE.md | | | opus | pending | | |
+| a | M | docs/, README.md, CHANGELOG.md, plugins/, .claude/CLAUDE.md, internal/cli/setup_guide.md | plans/rfc-host-slots.md | none, prose | opus | running | deliver/host-slots-4a | every document that says how hosts are shared is right |
+| b | S | scripts/e2e-test.sh | plans/rfc-host-slots.md | the script itself | opus | pending | | the script passes |
+
+#### Lane a brief
+
+- Started before the code it describes is merged: the RFC is the source for behavior, and the code in the base for names, flags and messages that are there. Write for the finished feature. Don't quote output that isn't built yet beyond what the RFC fixes; list every such claim in your report, so it can be checked against the real thing at the end.
+- Load the `ce:writer` guidance (/Users/riley/.claude/plugins/cache/claude-essentials/ce/6.4.1/skills/writer/SKILL.md, The Engineer persona) and `~/.claude/skills/ai-slop-writing/SKILL.md`. Plain words, no marketing, no em dashes.
+- Find every place that says a host runs one thing at a time, describes the lock, `rr ps`, `rr unlock`, `rr monitor` or `rr doctor` output, lists `RR_*` variables, `{shard}`, task or host keys, or `max_parallel` (grep, not memory). Fix what slots change; leave the rest alone.
+- docs/configuration.md is the main place. A section "Running several things on one host" that starts from what the user has and wants: when it helps (suites that wait or use a few cores, memory to spare) and when it doesn't (a suite that already uses every core just gets slower); `slots` on the host; how to pick N (measure one run's peak memory and CPU, leave headroom, start with 2); `RR_SLOT` for ports, databases and temp dirs, with one example each; `RR_SLOTS` to divide cores, with why it's 1 in an exclusive run; `exclusive` and `--exclusive[=false]`; who waits for whom (same remote directory, `worktree_isolation: false`, a dir without `${PROJECT}`, different `slots` values, older rr); parallel tasks and shards fill free slots on their own, at most 5 on one host, and what that changes for an existing sharded task: shards now overlap in one directory. Playwright's blob reporter empties `blob-report` before it writes, so show the fix with `{shard}`. `{shard}` in `pull:`, and that subtasks pulling overlapping paths are kept apart. A `setup` or `setup_commands` that makes one database per slot has to cover them all, as setup runs once per host. Commands in a `depends` parallel group share one slot. Worth a table of "what you see" to "what to do" in docs/troubleshooting.md.
+- Update rr on every machine that shares a host before setting `slots`, and why: an older rr needs the host empty, and one that takes over a stale shared host doesn't stop the old jobs.
+- CHANGELOG under [Unreleased]: Added for users, in the file's style, with (#388), plus Fixed entries for the two bugs in the RFC's "Existing bugs fixed first". Anything in docs/MIGRATION.md? Only if an existing setup behaves differently without touching its config; check the RFC and say what you found.
+- docs/ARCHITECTURE.md and .claude/CLAUDE.md: the lock layout on the host, sessions and lanes, the placement rules. Keep CLAUDE.md's entries as short as their neighbors. Plugin skill (plugins/rr/): what an agent needs: the config keys, flags, `slot`/`slots` in results, `reason` and holders in waiting events, `rr ps` fields, `rr unlock --slot N`. Follow the repo's rule for the plugin's version if there is one.
+- docs/examples/global-config.yaml: `slots`, commented like its neighbors.
+- site/ isn't yours. Report the statements there that slots make false.
+
+#### Lane b brief
+
+- Goal: the end-to-end script covers slots on a real host without changing the user's `~/.rr/config.yaml`.
 
 ## Log
 
