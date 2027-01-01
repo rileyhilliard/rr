@@ -236,7 +236,7 @@ Depends on: phase 2
 | Lane | Size | Owns files | Reads | Tests | Model | Status | Branch | Done when |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | a | M | internal/cli/loadbalance.go, internal/cli/loadbalance_wait.go, internal/cli/loadbalance_slots_unix_test.go, internal/cli/loadbalance_test.go, internal/cli/loadbalance_wait_test.go, internal/cli/workflow.go, internal/cli/lock_wait.go | plans/rfc-host-slots.md, internal/lock/usage.go, internal/lock/queue.go | | opus | pending | | its tests pass |
-| b | L | internal/parallel/, internal/cli/parallel.go, internal/cli/parallel_pull.go, internal/cli/parallel_test.go, internal/cli/parallel_slots_unix_test.go | plans/rfc-host-slots.md, internal/parallel/schedule.go, internal/parallel/host_loop.go, internal/lock/slots.go | | opus | pending | | its tests pass |
+| b | L | internal/parallel/, internal/cli/parallel.go, internal/cli/parallel_pull.go, internal/cli/parallel_test.go, internal/cli/parallel_slots_unix_test.go | plans/rfc-host-slots.md, internal/parallel/schedule.go, internal/parallel/host_loop.go, internal/lock/slots.go | | opus | running | deliver/host-slots-3b | its tests pass |
 | c | M | tests/integration/ | plans/rfc-host-slots.md, tests/integration/README.md, tests/integration/parallel_yield_test.go | | opus | pending | | its tests pass |
 
 #### Lane a brief
@@ -308,6 +308,9 @@ Depends on: phase 3
 - 1b accepted: a run is also set aside behind an earlier ticket whose directory overlaps its own, or a run in /a could starve behind /a/b and /a/c. `demand` judges the line as it will be once the run has yielded. `Wait.Describe` is a phrase that follows "Waiting up to 5m for".
 - Lane 2d started before phase 1 was done: it needs only the on-disk layout. Its base is the commit named in its prompt, not phase 2's scaffold.
 - 2d accepted: in the monitor's JSON a run with the whole host reports `slots: 1` and `runs[0].slots: [0]`. `rr ps` (2b) must report the same. The worktree warning mentions slots only for hosts that have more than one.
+- Lane 1a's review: five findings, all fixed (d3ec265). Phase 1's gate passed.
+- Phase 1's review: four findings. A setup that can't be recorded should take the host out, and the missing test for that rule: in lane 3b, which owns host_loop.go. `$PWD` behind a symlink for bare local commands: fixed. Monitor hides retired runs and runs without info.json: rejected, because a retired run is a stale one, and rr has always left those out of `ps` and the monitor since the next run takes them over.
+- Lane 3b started before 2a landed, against the doc comments in lock.go. It gets a message when 2a has landed.
 - The prototype shell in `plans/host-slots-prototype/` is for lane 1a and goes away before the PR, as does this plan.
 
 ## Follow-ups
