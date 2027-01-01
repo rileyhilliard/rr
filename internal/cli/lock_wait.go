@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
@@ -116,33 +117,62 @@ func hostsWaitingEvent(notices []lockWaitNotice, holders []lockHolderDetail, tim
 	WritePhaseEvent(PhaseEvent{Type: "phase", Phase: "connect", Status: "waiting", Details: details})
 }
 
+// heldByOneRun reports whether the host is simply taken: one run has all of it,
+// and this run waits for it to end.
+func heldByOneRun(wait lock.Wait) bool {
+	return wait.Reason == lock.WaitHeld && wait.Slots <= 1
+}
+
 // slotsMatter reports whether there's more to the wait than one run that has the
 // host and another that wants all of it, which is how it is without slots.
 func slotsMatter(wait lock.Wait) bool {
-	return wait.Reason != lock.WaitHeld || wait.Slots > 1 || wait.Wants > 1
+	return !heldByOneRun(wait) || wait.Wants > 1
 }
 
-// waitHolders are the runs that have hostName. Someone has it even when the lock
-// doesn't say who: then there's one entry with only the host in it.
-func waitHolders(hostName string, wait lock.Wait) []lockHolderDetail {
-	holdings := holdingsOf(wait)
-	hasWholeHost := slotsMatter(wait) && wait.Slots == 1
-	holders := make([]lockHolderDetail, 0, len(holdings))
-	for _, holding := range holdings {
-		slots := holding.Slots
-		if len(slots) == 0 && hasWholeHost && holding.Info != nil {
-			slots = []int{0} // as rr ps has it
+// waitMessage says what a wait for several hosts is waiting on. Where slots have
+// a part in it, it's what a wait for one host says, for each of them.
+func waitMessage(notices []lockWaitNotice, timeout time.Duration) string {
+	if !eachHeldByOneRun(notices) {
+		return waitText(notices, timeout)
+	}
+	for _, n := range notices {
+		for _, h := range waitHolders(n.host, n.wait) {
+			if h.SameMachine {
+				desc := describeHolders([]lockHolderDetail{h})
+				return fmt.Sprintf("All hosts locked by your own runs: %s; waiting up to %s", desc, timeout)
+			}
 		}
-		holders = append(holders, newHolderDetail(hostName, holding.Info, slots))
 	}
-	return holders
+	return fmt.Sprintf("All hosts locked; waiting up to %s", timeout)
 }
 
-// holdingsOf are the runs that have the host, with an empty one for a host that
-// someone has without saying who.
-func holdingsOf(wait lock.Wait) []lock.Holding {
-	if len(wait.Holders) == 0 && wait.Slots > 0 {
-		return []lock.Holding{{}}
+// eachHeldByOneRun is heldByOneRun for every host of a wait. A run that would
+// share the hosts then says no more than one that wouldn't, because they're as
+// taken for it.
+func eachHeldByOneRun(notices []lockWaitNotice) bool {
+	return !slices.ContainsFunc(notices, func(n lockWaitNotice) bool { return !heldByOneRun(n.wait) })
+}
+
+// buildAllHostsLockedError builds an error message for when all hosts are locked.
+func buildAllHostsLockedError(notices []lockWaitNotice, timeout time.Duration) error {
+	return rrerrors.New(rrerrors.ErrLock,
+		fmt.Sprintf("All hosts are locked - timed out after %s", timeout),
+		describeLockedHosts(notices)+". Run it again later, or raise lock.wait_timeout to wait longer. 'rr ps' shows who holds each host.")
+}
+
+// describeLockedHosts says who has each host, and where slots have a part in it,
+// why the run couldn't join them.
+func describeLockedHosts(notices []lockWaitNotice) string {
+	if !eachHeldByOneRun(notices) {
+		return "The run waited for " + awaitedText(notices)
 	}
-	return wait.Holders
+	held := make([]string, 0, len(notices))
+	for _, n := range notices {
+		holder := "unknown"
+		if info := n.wait.Holder(); info != nil {
+			holder = info.Describe()
+		}
+		held = append(held, fmt.Sprintf("%s (held by %s)", n.host, holder))
+	}
+	return fmt.Sprintf("Locked hosts: %v", held)
 }

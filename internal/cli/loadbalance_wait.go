@@ -18,6 +18,11 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
+const (
+	defaultHostWait   = 5 * time.Minute
+	hostRetryInterval = 2 * time.Second
+)
+
 // hostWait is a run's wait for whichever of several busy hosts it gets first.
 type hostWait struct {
 	ctx      *WorkflowContext
