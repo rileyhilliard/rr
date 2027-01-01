@@ -311,6 +311,7 @@ Depends on: phase 3
 - Lane 1a's review: five findings, all fixed (d3ec265). Phase 1's gate passed.
 - Phase 1's review: four findings. A setup that can't be recorded should take the host out, and the missing test for that rule: in lane 3b, which owns host_loop.go. `$PWD` behind a symlink for bare local commands: fixed. Monitor hides retired runs and runs without info.json: rejected, because a retired run is a stale one, and rr has always left those out of `ps` and the monitor since the next run takes them over.
 - Lane 3b started before 2a landed, against the doc comments in lock.go. It gets a message when 2a has landed.
+- Lane 4b is written by the orchestrator (`test_slots` in scripts/e2e-test.sh), not run yet: it needs 2a, 2b and 3b.
 - The prototype shell in `plans/host-slots-prototype/` is for lane 1a and goes away before the PR, as does this plan.
 
 ## Follow-ups
