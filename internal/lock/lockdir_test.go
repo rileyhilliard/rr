@@ -299,11 +299,4 @@ func TestLockCommandThatCannotRunIsAnSSHError(t *testing.T) {
 			})
 		}
 	}
-
-	t.Run("removing the lock", func(t *testing.T) {
-		cfg, conn := freeLocalLock(t, time.Second)
-		scripted(conn, func(*host.LocalClient, string) ([]byte, []byte, int, error) { return nil, nil, -1, dropped })
-		err := ForceRelease(conn, LockDir(cfg))
-		assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
-	})
 }

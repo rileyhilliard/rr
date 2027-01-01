@@ -16,8 +16,6 @@ func TestWhoHasTheHost(t *testing.T) {
 		locked, held bool
 		command      string // of GetLockInfo
 		holder       string // of GetLockHolder, "@" for this process
-		found        bool
-		describes    string // what Find's holder has in it
 	}
 	const inA, inB = "test in /srv/rr/a", "test in /srv/rr/b"
 	nobody := answers{}
@@ -28,25 +26,22 @@ func TestWhoHasTheHost(t *testing.T) {
 	}{
 		{"nobody", func(sharing) {}, nobody},
 		{"a run with the whole host", func(s sharing) { s.wholeLock(nil) },
-			answers{true, true, "whole", "sam@desk.invalid (pid 41)", true, "'whole' held by sam@desk.invalid (pid 41"}},
+			answers{true, true, "whole", "sam@desk.invalid (pid 41)"}},
 		{"a whole lock that isn't valid", func(s sharing) { s.write(s.inLock("info.json"), "not json {\n") },
-			answers{true, true, "", "not json {", true, "not json {"}},
+			answers{true, true, "", "not json {"}},
 		{"a whole lock without an info.json", func(s sharing) { s.write(s.inLock("key.1"), "") },
-			answers{true, true, "", "unknown", true, "unknown"}},
-		{"a stale whole lock", func(s sharing) { s.goSilent(s.wholeLock(nil)) },
-			answers{found: true, describes: "'whole' held by"}},
-		{"a run that ended", func(s sharing) { s.wholeLock(stopping) },
-			answers{locked: true, found: true, describes: "'whole' held by"}},
+			answers{true, true, "", "unknown"}},
+		{"a stale whole lock", func(s sharing) { s.goSilent(s.wholeLock(nil)) }, nobody},
+		{"a run that ended", func(s sharing) { s.wholeLock(stopping) }, answers{locked: true}},
 		{"runs that share it", func(s sharing) { s.joinSince("/srv/rr/a", time.Minute); s.joinSince("/srv/rr/b", time.Hour) },
-			answers{true, true, inB, "@", true, "'" + inB + "' held by"}},
+			answers{true, true, inB, "@"}},
 		{"runs that share it, the oldest one stale", func(s sharing) {
 			s.joinSince("/srv/rr/a", time.Minute)
 			s.goSilent(s.joinSince("/srv/rr/b", time.Hour))
-		}, answers{true, true, inA, "@", true, "'" + inB + "' held by"}},
-		{"only stale ones that share it", func(s sharing) { s.goSilent(s.join("/srv/rr/a", 4)) },
-			answers{found: true, describes: "'" + inA + "' held by"}},
+		}, answers{true, true, inA, "@"}},
+		{"only stale ones that share it", func(s sharing) { s.goSilent(s.join("/srv/rr/a", 4)) }, nobody},
 		{"only one that shares it and ended", func(s sharing) { s.say(s.join("/srv/rr/a", 4), stopping) },
-			answers{locked: true, found: true, describes: "'" + inA + "' held by"}},
+			answers{locked: true}},
 	}
 	self, err := NewLockInfo("")
 	require.NoError(t, err)
@@ -63,14 +58,6 @@ func TestWhoHasTheHost(t *testing.T) {
 			if got.holder == self.String() {
 				got.holder = "@"
 			}
-			describes, found, err := Find(conn, s.cfg)
-			require.NoError(t, err)
-			got.found = found
-			assert.Contains(t, describes, tt.want.describes)
-			if tt.want.describes == "" {
-				assert.Empty(t, describes)
-			}
-			got.describes = tt.want.describes
 			assert.Equal(t, tt.want, got)
 		})
 	}

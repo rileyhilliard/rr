@@ -87,17 +87,18 @@ func TestFindAvailableHost_LeavesTheOtherQueues(t *testing.T) {
 	other, err := lock.TryAcquire(host.NewLocalHostConnection("one", hosts["one"]), lockCfg, "other run")
 	require.NoError(t, err)
 	queue := filepath.Join(lockCfg.Dir, "rr.queue")
-	var waiting []lock.QueuedRun
-	var listErr error
+	var usage *lock.Usage
+	var usageErr error
 	onPhaseEvent(t, "connect", "waiting", func() {
-		waiting, listErr = lock.ListQueue(host.NewLocalHostConnection("one", hosts["one"]), lockCfg)
+		usage, usageErr = lock.ReadUsage(host.NewLocalHostConnection("one", hosts["one"]), lockCfg)
 		_ = other.Release()
 	})
 
 	result, err := findAvailableHost(ctx, WorkflowOptions{Command: "rr test"})
 	require.NoError(t, err)
 	require.NotNil(t, result.lock)
-	require.NoError(t, listErr)
+	require.NoError(t, usageErr)
+	waiting := usage.Waiting
 	require.Len(t, waiting, 2, "it queued for both hosts")
 	assert.Equal(t, []string{"rr test", "rr test"}, []string{waiting[0].Command, waiting[1].Command})
 	assert.ElementsMatch(t, []string{hosts["one"].Dir, hosts["two"].Dir}, []string{waiting[0].Dir, waiting[1].Dir})
