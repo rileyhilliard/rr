@@ -38,6 +38,9 @@ jobs:
         with:
           version: v${{ steps.golangci-version.outputs.version }}
 
+      - name: Check that it compiles for Windows
+        run: make check-windows
+
       # The shell tests run under each shell installed, and rr treats zsh specially.
       - name: Install zsh
         run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh

@@ -22,6 +22,43 @@ var removalGuardTTL = time.Minute
 // that stops commands first can take several seconds.
 const removalWaitSeconds = 10
 
+// removalGuardFunctions are how a command becomes the only one that may remove a
+// directory. They need $held, $failed and $guard_ttl (see onLock).
+//
+// claim_removal creates the guard file in directory $1, sets guard to it, and
+// waits for another removal for up to $2 seconds. It fails when that one still
+// goes on, and exits with $held when the directory is gone, or with $failed when
+// the host can't create the guard.
+//
+// A guard that was left behind stays where it is, and the next run creates one
+// with the next number. Deleting it would be a race: of two runs that found it,
+// the slower one could delete the guard the other just created. Where stat
+// doesn't work, no guard counts as left behind, and one that is needs rr unlock.
+//
+// Every rr that shares the host goes by these files, whatever its version.
+var removalGuardFunctions = `mtime() { ` + mtimeOf("$1") + `; }
+left_over() {
+	at=$(mtime "$1")
+	[ "$at" -gt 0 ] && [ $(($(date +%s) - at)) -gt "$guard_ttl" ]
+}
+claim_removal() {
+	tries=0
+	while :; do
+		number=1
+		while left_over "$1/removing.$number"; do number=$((number + 1)); done
+		guard="$1/removing.$number"
+		( set -C; true > "$guard" ) 2>/dev/null && return
+		[ -d "$1" ] || exit "$held"
+		tries=$((tries + 1))
+		if [ "$tries" -gt "$2" ]; then
+			[ ! -e "$guard" ] || return 1
+			echo "cannot create $guard" >&2
+			exit "$failed"
+		fi
+		sleep 1
+	done
+}`
+
 // jobsMode is what a removal does about the commands that the lock's run has on
 // record on the host (see sshutil.JobDir).
 type jobsMode int
@@ -59,14 +96,9 @@ case $? in (%d) rm -f "$guard"; exit %d;; (%d) echo stopped;; esac`, command, ss
 //
 // The check and the removal are one command on the host, but two of those can
 // overlap, and the slower one could then delete a lock taken in between. So
-// only the run that creates the guard file inside this lock dir may remove it.
-// The rename takes the dir away in one step, guard and all, so nobody can
-// create a guard in a dir that's half gone.
-//
-// A guard that was left behind stays where it is, and the next run creates one
-// with the next number. Deleting it would be a race: of two runs that found it,
-// the slower one could delete the guard the other just created. Where stat
-// doesn't work, no guard counts as left behind, and one that is needs rr unlock.
+// only the run that creates the guard file inside this lock dir may remove it
+// (see removalGuardFunctions). The rename takes the dir away in one step, guard
+// and all, so nobody can create a guard in a dir that's half gone.
 //
 // It returns an ErrSSH error when the command can't run, and an ErrLockFailed
 // error when the host can't remove the lock or another run is at it. The lock
@@ -75,31 +107,17 @@ case $? in (%d) rm -f "$guard"; exit %d;; (%d) echo stopped;; esac`, command, ss
 func (a *asker) removeLockHeldBy(lockDir string, holder []byte, staleAfter time.Duration, jobs jobsMode) (removed, stopped bool, err error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix) // never fails (see crypto/rand)
-	cmd := fmt.Sprintf(`d=%[1]q; holder=%[2]s; f="$d/info.json"; gone="$d.removed-%[3]s"
+	cmd := fmt.Sprintf(`d=%[1]q; holder=%[2]s; f="$d/info.json"; gone="$d.removed-%[3]s"; held=%[6]d; failed=%[7]d; guard_ttl=%[5]d
+%[8]s
 [ -d "$d" ] || exit %[6]d
 [ -w "$d" ] || { echo "$d is not writable" >&2; exit %[7]d; }
 now=$(date +%%s)
-mtime() { %[8]s; }
-left_behind() { m=$(mtime "$1"); [ "$m" -gt 0 ] && [ $((now - m)) -gt %[5]d ]; }
-tries=0
-while :; do
-  n=1
-  while left_behind "$d/removing.$n"; do n=$((n + 1)); done
-  guard="$d/removing.$n"
-  ( set -C; true > "$guard" ) 2>/dev/null && break
-  [ -d "$d" ] || exit %[6]d
-  tries=$((tries + 1))
-  if [ "$tries" -gt %[10]d ]; then
-    if [ -e "$guard" ]; then echo "another run is removing it (if none is, use rr unlock)" >&2; else echo "cannot create $guard" >&2; fi
-    exit %[7]d
-  fi
-  sleep 1
-done
+claim_removal "$d" %[10]d || { echo "another run is removing it (if none is, use rr unlock)" >&2; exit %[7]d; }
 if [ ! -f "$f" ] || [ "$(cat "$f")" != "$holder" ] || [ $((now - $(mtime "$f"))) -le %[4]d ]; then rm -f "$guard"; exit %[6]d; fi%[9]s
 mv "$d" "$gone" || { rm -f "$guard"; exit %[7]d; }
 rm -rf "$gone" || true`,
 		lockDir, util.ShellQuote(strings.TrimRight(string(holder), "\n")), hex.EncodeToString(suffix),
-		staleSeconds(staleAfter), int(removalGuardTTL.Seconds()), exitLockHeld, exitLockFailed, mtimeOf("$1"),
+		staleSeconds(staleAfter), int(removalGuardTTL.Seconds()), exitLockHeld, exitLockFailed, removalGuardFunctions,
 		jobs.step(exitLockHeld), removalWaitSeconds)
 	answer, err := a.askWithin(answerLimit+removalExtra, cmd)
 	debugf("removing the lock at %s: exitCode=%d, stderr=%q, err=%v", lockDir, answer.ExitCode, string(answer.Stderr), err)

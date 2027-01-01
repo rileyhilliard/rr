@@ -41,7 +41,7 @@ func (b *bid) request() request {
 	return request{
 		slots: b.slots, dir: b.dir, dirHash: dirHash(b.info.Dir),
 		resuming: b.ticket.resuming(),
-		ticket:   b.ticket.place(), noPlace: b.ticket != nil && b.ticket.place() == "",
+		ticket:   b.ticket.place(), noPlace: b.ticket.refused(),
 		idleOnly: b.idleOnly,
 	}
 }
@@ -95,6 +95,9 @@ func (a *asker) tryHost(cfg config.LockConfig, b *bid) (got *grant, wait Wait, e
 		if state, err = a.lookForLock(cfg, b); err != nil {
 			return nil, Wait{}, err
 		}
+	}
+	if a.noAnswer == nil {
+		a.askAgainForPlace(cfg, b.ticket, b.dir)
 	}
 	if a.noAnswer != nil {
 		return nil, Wait{}, a.noAnswer

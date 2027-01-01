@@ -652,6 +652,7 @@ func TestSharedError_SaysWhatWasInTheWay(t *testing.T) {
 		_, err := s.asker(repoDir).leaveShared(s.cfg, own.dir, own.holder)
 		require.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
 		assert.Contains(t, err.Error(), guard)
+		assert.Contains(t, err.Error(), "Try again in a minute")
 		assert.NotContains(t, err.Error(), "rr.mutex")
 	})
 	t.Run("runs that can't be listed", func(t *testing.T) {

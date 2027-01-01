@@ -189,6 +189,102 @@ func TestShareLine_OlderVersionSeesALivingRun(t *testing.T) {
 	assert.Equal(t, "older", holderCommand(connIn(repoDir), cfg))
 }
 
+// The connection fails while a run joins the line. It asks for its place again with
+// each try, and passes nobody until it has one.
+func TestShareLine_AsksAgainForAPlace(t *testing.T) {
+	tests := []struct {
+		name     string
+		fails    func(cmd string) bool
+		failures int
+		tries    int // how many it takes to get a place
+	}{
+		{"fails while it looks at the host", readsState, 1, 1},
+		{"fails while it writes its ticket", joinsLine, 1, 1},
+		{"fails again the next time", joinsLine, 2, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, _ := freeLocalLock(t, time.Second)
+			one, two := hold(t, cfg, slotsIn(repoDir, 2)), hold(t, cfg, slotsIn(otherDir, 2))
+			first := lineUp(t, cfg, nil, slotsIn(thirdDir, 2))
+			conn, client := scriptedConn(fourthDir)
+			conn.Host.Slots = slotsIn(fourthDir, 2).Host.Slots
+			failures := 0
+			client.before = func(cmd string) {
+				client.lost = failures < tt.failures && tt.fails(cmd)
+				if client.lost {
+					failures++
+				}
+			}
+			ticket := JoinQueue(t.Context(), conn, cfg, "make test")
+			ahead, _ := parseTicketName(first.name)
+			ticket.after = ahead.epoch // tickets of one second are in any order
+
+			require.NoError(t, two.Release())
+			for range tt.tries {
+				require.Empty(t, ticket.name)
+				assert.Equal(t, WaitInLine, refused(t, cfg, conn, WithTicket(ticket)).Reason)
+			}
+
+			state, err := background(connIn(repoDir)).readHostState(cfg, "/", nil, true)
+			require.NoError(t, err)
+			require.Len(t, state.tickets, 2)
+			assert.Equal(t, ticket.name, state.tickets[1].name)
+			waits := state.tickets[1].run
+			assert.Equal(t, QueuedRun{Command: "make test", Slots: 2, RealDir: fourthDir},
+				QueuedRun{Command: waits.Command, Slots: waits.Slots, RealDir: waits.RealDir})
+
+			takeTurn(t, cfg, slotsIn(thirdDir, 2), first)
+			require.NoError(t, one.Release())
+			assert.Equal(t, WaitInLine, refused(t, cfg, slotsIn("/srv/rr/fifth", 2)).Reason, "it's behind the one that asked again")
+			takeTurn(t, cfg, conn, ticket)
+			assert.Empty(t, queued(t, cfg))
+		})
+	}
+}
+
+// A ticket without content would pass for an older rr's, which needs the whole
+// host, so the runs there would all make way for it. Here the host ends the
+// command at its first write to a file, which leaves what others can see then.
+func TestShareLine_TicketIsNeverThereHalfWritten(t *testing.T) {
+	inEachShell(t, func(t *testing.T, shell string) {
+		s := newSharing(t, shell)
+		l := hold(t, s.cfg, slotsIn(repoDir, 2))
+		conn := startingWith("ulimit -f 0\n", s.asker(otherDir)).conn
+		conn.Host.Slots = slotsIn(otherDir, 2).Host.Slots
+
+		assert.Empty(t, JoinQueue(t.Context(), conn, s.cfg, "make test").name)
+
+		assert.Empty(t, queued(t, s.cfg))
+		demand, err := l.Demand(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, DemandNone, demand)
+	})
+}
+
+// A run that needs the whole host still has all of it after it let others in, also
+// where its config would let it share.
+func TestShareLine_ExclusiveRunComesBackExclusive(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cfg, _ := freeLocalLock(t, time.Second)
+	l := hold(t, cfg, slotsIn(repoDir, 2), WithExclusive(true))
+	sharer := slotsIn(otherDir, 2)
+	ticket := lineUp(t, cfg, nil, sharer)
+
+	yielded, err := l.Yield(t.Context(), cfg, WithWaitFunc(func(Wait) {
+		turn := takeTurn(t, cfg, sharer, ticket)
+		assert.True(t, turn.Shared())
+		assert.NoError(t, turn.Release())
+	}))
+
+	require.NoError(t, err)
+	require.True(t, yielded)
+	assert.False(t, l.Shared())
+	slot, slots := l.Slot()
+	assert.Equal(t, []int{0, 1}, []int{slot, slots})
+	assert.Equal(t, WaitHeld, refused(t, cfg, sharer).Reason)
+}
+
 // What a run that shares the host gives up between its tasks depends on who
 // waits for it.
 func TestShareLine_Yield(t *testing.T) {

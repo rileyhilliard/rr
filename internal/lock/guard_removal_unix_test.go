@@ -50,7 +50,7 @@ func (c cleaning) guarded(name, script string) *exec.Cmd {
 	c.t.Helper()
 	info, err := ParseLockInfo(c.self.holder)
 	require.NoError(c.t, err)
-	held := &Lock{Dir: c.self.dir, Info: info}
+	held := &Lock{Dir: c.self.dir, Info: info, cfg: c.cfg, capacity: 4}
 	return exec.CommandContext(c.t.Context(), c.shell, "-c", held.GuardRemoval(`"$1/$2"`, script, dirInUse), "rr", c.root, name)
 }
 

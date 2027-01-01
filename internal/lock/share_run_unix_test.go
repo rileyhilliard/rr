@@ -507,10 +507,11 @@ func TestShare_ManyRunsAtOnce(t *testing.T) {
 		inDir[dir] = new(atomic.Int32)
 	}
 	// enter notes that l has the host, until the function it returns is called.
-	enter := func(l *Lock, dir string) (leave func()) {
+	enter := func(l *Lock, dir string, exclusive bool) (leave func()) {
+		assert.Equal(t, !exclusive, l.Shared(), "it has the host the way it asked for it")
 		assert.Equal(t, int32(1), inDir[dir].Add(1), "directory %s", dir)
 		count := &running
-		if !l.Shared() {
+		if exclusive {
 			count = &whole
 			assert.Zero(t, running.Load(), "runs share the host")
 		} else {
@@ -544,7 +545,7 @@ func TestShare_ManyRunsAtOnce(t *testing.T) {
 			return err
 		}
 		for task := range tasks {
-			leave := enter(l, dir)
+			leave := enter(l, dir, exclusive)
 			slot, _ := l.Slot()
 			extra, ok, err := l.AddSlot(t.Context())
 			if err != nil {

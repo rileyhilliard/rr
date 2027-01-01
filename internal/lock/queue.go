@@ -19,7 +19,6 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // ticketTTL is how long a ticket keeps its place without being refreshed. A
@@ -40,17 +39,22 @@ const ticketTTL = 20 * time.Second
 type Ticket struct {
 	conn    *host.Connection
 	dir     string
-	name    string // "" when the host didn't accept the ticket
+	name    string // "" without a place in line: see unasked and refused
 	run     QueuedRun
 	content string // run as JSON. Every refresh makes the host's file say this again
+	after   int64  // the epoch of a ticket it has to sort behind, or 0
+	unasked bool   // the host hasn't said yet whether it accepts the ticket
 }
 
 // JoinQueue puts this run at the back of the line for conn's lock, with
 // command as what it says it's waiting to run. The caller passes the ticket
 // to TryAcquire with WithTicket on each attempt, and calls Leave when it
-// stops waiting. If the ticket can't be written, the returned ticket holds no
-// place and its run competes for the lock without waiting its turn. That goes
-// for a host that doesn't answer before ctx ends, too.
+// stops waiting.
+//
+// If the host can't write the ticket, the returned one holds no place and its run
+// competes for the lock without waiting its turn. If the host couldn't be asked,
+// or a sharing run's directory couldn't be resolved, the run is last in line, and
+// TryAcquire asks for a place again.
 //
 // WithExclusive and WithSlowFunc work as in Acquire, and the caller passes the
 // same WithExclusive to TryAcquire. WithContext is ignored: ctx decides when to
@@ -62,7 +66,7 @@ func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig
 	if _, err := a.look(cfg, b); err != nil {
 		debugf("couldn't look at %s before joining its queue: %v", conn.Name, err)
 		if b.shares() { // the ticket has to name the directory, and TryAcquire will say what's wrong
-			return &Ticket{conn: conn, dir: queueDir(cfg)}
+			return &Ticket{conn: conn, dir: queueDir(cfg), run: b.queuedRun(false), unasked: true}
 		}
 	}
 	return a.joinQueue(cfg, b.queuedRun(false), 0)
@@ -71,15 +75,22 @@ func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig
 // joinQueue writes a ticket for run. after is the epoch of a ticket this one
 // must sort behind even if both are from the same second, or 0.
 func (a *asker) joinQueue(cfg config.LockConfig, run QueuedRun, after int64) *Ticket {
-	conn := a.conn
-	t := &Ticket{conn: conn, dir: queueDir(cfg), run: run}
+	t := &Ticket{conn: a.conn, dir: queueDir(cfg), run: run, after: after, unasked: true}
+	a.askForPlace(cfg, t)
+	return t
+}
+
+// askForPlace writes t at the back of the line. t stays unasked when the host
+// doesn't say whether it did that.
+func (a *asker) askForPlace(cfg config.LockConfig, t *Ticket) {
 	if a.ctx.Err() != nil {
-		return t
+		return
 	}
-	content, err := json.Marshal(run)
+	content, err := json.Marshal(t.run)
 	if err != nil {
-		debugf("couldn't describe this run for the queue on %s, waiting without a place in it: %v", conn.Name, err)
-		return t
+		debugf("couldn't describe this run for the queue on %s, waiting without a place in it: %v", a.conn.Name, err)
+		t.unasked = false
+		return
 	}
 	t.content = string(content)
 
@@ -87,19 +98,35 @@ func (a *asker) joinQueue(cfg config.LockConfig, run QueuedRun, after int64) *Ti
 	// sort by one clock. Two that arrive in the same second go in any order.
 	// An after that's further ahead than ticketTTL is from before the clock
 	// was set back; following it would put every new run ahead of this one.
-	cmd := "content=" + util.ShellQuote(t.content) + "\n" + fmt.Sprintf(`q=%q; e=$(date +%%s); a=%d
+	cmd := ticketWriting(cfg, t.content) + fmt.Sprintf(`q=%q; e=$(date +%%s); a=%d
 if [ "$a" -ge "$e" ] && [ "$a" -le $((e + %d)) ]; then e=$((a + 1)); fi
 n="$e-%s"
-mkdir -p "$q" && { printf '%%s\n' "$content" > "$q/$n" || { rm -f "$q/$n"; false; }; } && printf '%%s\n' "$n"`,
-		t.dir, after, int(ticketTTL.Seconds()), ticketNameTail(run))
+write_ticket "$n" && printf '%%s\n' "$n"`,
+		t.dir, t.after, int(ticketTTL.Seconds()), ticketNameTail(t.run))
 	answer, err := a.ask(cmd)
-	if err != nil || answer.ExitCode != 0 {
-		debugf("couldn't join the queue on %s, waiting without a place in it: exitCode=%d, stderr=%q, err=%v",
-			conn.Name, answer.ExitCode, string(answer.Stderr), err)
-		return t
+	if err != nil {
+		debugf("couldn't ask %s for a place in its queue: %v", a.conn.Name, err)
+		return
+	}
+	t.unasked = false
+	if answer.ExitCode != 0 {
+		debugf("couldn't join the queue on %s, waiting without a place in it: exitCode=%d, stderr=%q",
+			a.conn.Name, answer.ExitCode, string(answer.Stderr))
+		return
 	}
 	t.name = strings.TrimSpace(string(answer.Stdout))
-	return t
+}
+
+// askAgainForPlace is askForPlace for a ticket that's still unasked, and nothing
+// for others. dir is what its run claims of its directory, "" when unknown.
+func (a *asker) askAgainForPlace(cfg config.LockConfig, t *Ticket, dir string) {
+	if t == nil || !t.unasked {
+		return
+	}
+	if dir != "" {
+		t.run.RealDir = dir
+	}
+	a.askForPlace(cfg, t)
 }
 
 // CountOn says whether the run counts on this ticket's host, or only takes it if
@@ -171,6 +198,12 @@ func (t *Ticket) place() string {
 		return ""
 	}
 	return t.name
+}
+
+// refused reports whether the run waits without a place because the host didn't
+// accept its ticket.
+func (t *Ticket) refused() bool {
+	return t != nil && t.name == "" && !t.unasked
 }
 
 // resuming reports whether the ticket takes a host back after a Yield.

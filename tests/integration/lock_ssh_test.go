@@ -112,8 +112,8 @@ func TestLockIsLocked(t *testing.T) {
 	assert.False(t, lock.IsLocked(conn, cfg))
 }
 
-// TestLockGetLockHolder tests getting lock holder information.
-func TestLockGetLockHolder(t *testing.T) {
+// TestLockGetLockInfo tests getting lock holder information.
+func TestLockGetLockInfo(t *testing.T) {
 	conn := GetSSHConnection(t)
 
 	cfg := config.LockConfig{
@@ -123,19 +123,17 @@ func TestLockGetLockHolder(t *testing.T) {
 	}
 
 	// No holder when not locked
-	holder := lock.GetLockHolder(conn, cfg)
-	assert.Empty(t, holder)
+	assert.Nil(t, lock.GetLockInfo(conn, cfg))
 
 	// Acquire lock
-	lck, err := lock.TryAcquire(conn, cfg, "")
+	lck, err := lock.TryAcquire(conn, cfg, "make test")
 	require.NoError(t, err)
 	defer lck.Release()
 
-	// Should have holder info
-	holder = lock.GetLockHolder(conn, cfg)
-	assert.NotEmpty(t, holder)
-	// Holder string should contain user info
-	assert.Contains(t, holder, "@")
+	holder := lock.GetLockInfo(conn, cfg)
+	require.NotNil(t, holder)
+	assert.Equal(t, "make test", holder.Command)
+	assert.Equal(t, lck.Info.String(), holder.String())
 }
 
 // TestLockForceRelease tests forcibly removing a lock.

@@ -4,8 +4,6 @@ package lock
 // host is held by the runs in it. Nothing here changes the host.
 
 import (
-	"strings"
-
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
 )
@@ -44,16 +42,6 @@ func GetLockInfo(conn *host.Connection, cfg config.LockConfig) *LockInfo {
 	return longest(state.holdings())
 }
 
-// GetLockHolder says who has had the host longest. It's empty when nobody has
-// it, and "unknown" when the lock doesn't say.
-func GetLockHolder(conn *host.Connection, cfg config.LockConfig) string {
-	state := holdersNow(conn, cfg)
-	if state == nil || state.kind == lockFree {
-		return ""
-	}
-	return state.nameLongest((*LockInfo).String)
-}
-
 // holdersNow is readHolders for callers that take a host they can't ask for a
 // free one: it returns nil then.
 func holdersNow(conn *host.Connection, cfg config.LockConfig) *hostState {
@@ -66,16 +54,4 @@ func holdersNow(conn *host.Connection, cfg config.LockConfig) *hostState {
 		return nil
 	}
 	return state
-}
-
-// nameLongest puts the run that has had the host longest into words. An
-// info.json that isn't valid is given as it is.
-func (s *hostState) nameLongest(name func(*LockInfo) string) string {
-	if info := longest(s.holdings()); info != nil {
-		return name(info)
-	}
-	if text := strings.TrimSpace(string(s.holder)); text != "" && !isGroupInfo(s.holder) {
-		return text
-	}
-	return "unknown"
 }
