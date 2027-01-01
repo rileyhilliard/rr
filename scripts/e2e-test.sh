@@ -1176,11 +1176,12 @@ EOF
 test_slots_body() {
     local marker="$LH_ROOT/marker" out="$LH_ROOT/out" err="$LH_ROOT/err"
 
-    # 1. Two directories share the host, and a third run waits for a slot
+    # 1. Two directories share the host, and a third run waits for a slot. It looks
+    # every 2s, so b goes on for long enough after a.
     : > "$marker"
-    slots_start "$LH_ROOT/a" a 6
+    slots_start "$LH_ROOT/a" a 4
     lh_wait_for "$marker" "start a" || log_fail "slots: the first run never started"
-    slots_start "$LH_ROOT/b" b 6
+    slots_start "$LH_ROOT/b" b 10
     lh_wait_for "$marker" "start b" || log_fail "slots: the second run never started"
     slots_start "$LH_ROOT/c" c 0
     lh_wait_for "$LH_ROOT/c.err" '"reason":"full"' || log_fail "slots: the third run never said why it waits"
