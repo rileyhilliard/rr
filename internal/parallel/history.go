@@ -89,7 +89,9 @@ func (h *History) HostEstimates(taskName string) map[string]HostEstimate {
 
 // Record averages the durations of the tasks that passed into the history and
 // saves it. Failed tasks are left out: they can stop early or hang. So are ones
-// whose host another run took over: they may have shared it.
+// whose host another run took over: they may have shared it. One that ran beside
+// others took longer than it would alone, and is recorded as it is: the next run
+// will put it beside others again.
 func (h *History) Record(results []TaskResult) {
 	if h.path == "" {
 		return

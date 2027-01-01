@@ -64,7 +64,7 @@ func streamWorkers(t *testing.T) []streamWorker {
 				orchestrator: o, hostName: "dev", host: h, conn: host.NewLocalHostConnection("dev", h),
 				synced: true, // there's nothing to sync
 			}
-			w.runTask(ctx, o.schedule.take("dev", holdWhole))
+			w.runTasks(ctx)
 			return o.results[0]
 		}},
 	}

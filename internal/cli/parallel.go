@@ -311,6 +311,7 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
 	cfg.OnYield = lockYieldedEvent
 	cfg.OnHostSlow = func(hostName string) { hostSlowEvent("lock", hostName) }
+	cfg.OnPullsOverlap = pullsOverlapEvent
 }
 
 // Workers finish in any order. Each writes its own slot, indexed by
@@ -423,7 +424,16 @@ func subtaskDoneEvent(result parallel.TaskResult, logPath string, report *taskRe
 			event.Details["log_file"] = logPath
 		}
 	}
+	addSubtaskSlot(event.Details, &result)
 	WritePhaseEvent(event)
+}
+
+// addSubtaskSlot adds the slot a subtask had to details, on a host that has
+// several.
+func addSubtaskSlot(details map[string]interface{}, result *parallel.TaskResult) {
+	if slot, ok := result.SlotToReport(); ok {
+		details["slot"], details["slots"] = slot.Index, slot.Count
+	}
 }
 
 // interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
@@ -607,6 +617,7 @@ func (reports taskReports) extractTaskFailures(result *parallel.Result, logDir s
 		entry := failureDetails(tr, report, 0)
 		entry["host"] = tr.Host
 		entry["exit_code"] = tr.ExitCode
+		addSubtaskSlot(entry, tr)
 		if tr.Error != nil {
 			entry["error"] = ErrorToJSON(tr.Error)
 		}
@@ -797,6 +808,17 @@ func requeuedEvent(taskName, hostName string, reason parallel.RequeueReason, cau
 		Status:  "warn",
 		Host:    hostName,
 		Details: details,
+	})
+}
+
+// pullsOverlapEvent says that subtasks wait for each other on a host with room
+// for both, because they pull the same files.
+func pullsOverlapEvent(taskName, msg string) {
+	WritePhaseEvent(PhaseEvent{
+		Type:    "phase",
+		Phase:   "pull",
+		Status:  "warn",
+		Details: map[string]interface{}{"task": taskName, "message": msg},
 	})
 }
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
-	"io"
 	"os"
 	"time"
 
@@ -19,15 +18,18 @@ import (
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// This file is what a worker does to its machine: connect, lock, sync, set up
-// and run commands. When it does which is in host_loop.go.
+// This file is what a worker does to its machine: connect, lock, sync and set up.
+// When it does which is in host_loop.go and shift.go, and how a task's command
+// runs is in lane.go.
 
-// hostWorker executes tasks on a specific host. Only its own goroutine uses
-// it, so its state needs no lock.
+// hostWorker is one host's session: its connection, its lock and what's done
+// there. Only its own goroutine changes it, and not the connection or the lock
+// while a lane is at work, so lanes can read those without a lock.
 type hostWorker struct {
 	orchestrator *Orchestrator
 	durations    PhaseDurations
-	sampler      load.Sampler
+	sampler      load.Sampler // all lanes share it, so the host is asked once at a time
+	stops        stopTurns
 	hostName     string
 	host         config.Host
 	conn         *host.Connection
@@ -98,20 +100,12 @@ func connectWithin(timeout time.Duration) func(context.Context, string, config.H
 	}
 }
 
-// lockConfig is the project's lock config, or the defaults without a project.
-func (w *hostWorker) lockConfig() config.LockConfig {
-	if project := w.orchestrator.project(); project != nil {
-		return project.Lock
-	}
-	return config.DefaultConfig().Lock
-}
-
 // acquireLock takes the host's lock, so other rr processes can't use the host
 // while its tasks run. If another run holds it, it waits until ctx ends or
 // lock.timeout is over. The timeout doesn't count while other hosts of this
 // run are at work. onWait is called once if it has to wait.
 func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
-	lockCfg := w.lockConfig()
+	lockCfg := w.orchestrator.lockConfig()
 	if !lockCfg.Enabled || w.conn.IsLocal {
 		return nil
 	}
@@ -155,11 +149,12 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 // yieldLock lets runs of other directories that wait for the host have it,
 // then takes it back, waiting until ctx ends. onWait is called once if any of
 // them gets it. If the project's directory was synced meanwhile, the next task
-// syncs and sets up again.
-func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
-	lockCfg := w.lockConfig()
+// syncs and sets up again. yielded is false when it kept the lock as it was. Else
+// it has one slot afterwards, which can be another one.
+func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) (yielded bool, err error) {
+	lockCfg := w.orchestrator.lockConfig()
 	start := time.Now()
-	yielded, err := w.hostLock.Yield(ctx, lockCfg,
+	yielded, err = w.hostLock.Yield(ctx, lockCfg,
 		lock.WithWaitFunc(func(wait lock.Wait) {
 			w.reportYield(wait)
 			onWait()
@@ -172,19 +167,19 @@ func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
 		w.durations.Queue += time.Since(start)
 	}
 	if err != nil {
-		return err
+		return yielded, err
 	}
 	if !yielded || w.conn.InPlace() {
-		return nil
+		return yielded, nil
 	}
 	marker, err := rrsync.MarkerStamp(w.conn)
 	if stderrors.Is(err, sshutil.ErrNoAnswer) {
-		return err
+		return yielded, err
 	}
 	if err != nil || marker == "" || marker != w.marker {
 		w.forgetSync()
 	}
-	return nil
+	return yielded, nil
 }
 
 // forgetSync makes the next task sync and set up again.
@@ -192,21 +187,21 @@ func (w *hostWorker) forgetSync() {
 	w.synced, w.marker, w.setups = false, "", setupResults{}
 }
 
-// claimHost makes sure the host is still ours to use and names task in its
-// lock, where 'rr monitor' and waiting runs see it. It fails when the
-// connection died or another run took the lock over (ErrLock).
-func (w *hostWorker) claimHost(task string) error {
+// claimHost makes sure the host is still ours to use and puts names, the tasks
+// that run there, in its lock, where 'rr monitor' and waiting runs see them. It
+// fails when the connection died or another run took the lock over (ErrLock).
+func (w *hostWorker) claimHost(names string) error {
 	if err := w.checkConnection(); err != nil {
 		return err
 	}
 	if w.hostLock == nil {
 		return nil
 	}
-	err := w.hostLock.UpdateCommand(task)
+	err := w.hostLock.UpdateCommand(names)
 	if errors.IsCode(err, errors.ErrLock) || errors.IsCode(err, errors.ErrSSH) {
 		return err
 	}
-	return nil // failing to write the name leaves the lock ours
+	return nil // failing to write the names leaves the lock ours
 }
 
 // release gives up the host's lock. Another run may use the directory from
@@ -360,12 +355,12 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 }
 
 // ensureSetup runs the setup commands task needs, each once for as long as the
-// host stays locked.
-func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
+// host stays locked. They see slot, the one the task gets.
+func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo, slot rrexec.Slot) error {
 	return w.setups.ensure(w.orchestrator.config.Setup, task, func(command string, env map[string]string) error {
 		var stdout, stderr bytes.Buffer
 		start := time.Now()
-		exitCode, err := w.execCommand(ctx, command, env, w.remoteDir(), &stdout, &stderr)
+		exitCode, err := w.execCommand(ctx, w.fullCommand(command, env, w.remoteDir(), slot), &stdout, &stderr)
 		w.durations.Setup += time.Since(start)
 		return setupError(exitCode, err, stdout.String()+stderr.String())
 	})
@@ -379,90 +374,14 @@ func (w *hostWorker) remoteDir() string {
 	return config.ExpandRemote(w.host.Dir)
 }
 
-// newResult returns the result of a task this host has in hand, to be filled
-// in. The alias that connected is kept so a later pull goes through it too.
-func (w *hostWorker) newResult(task TaskInfo) TaskResult {
-	return TaskResult{
-		TaskName:  task.Name,
-		TaskIndex: task.Index,
-		Command:   task.Command,
-		Host:      w.hostName,
-		Alias:     w.conn.Alias,
-		Slot:      w.slot(),
-		StartTime: time.Now(),
-	}
-}
-
-// runCommand runs a task's command on the host, which is synced and set up.
-func (w *hostWorker) runCommand(ctx context.Context, task TaskInfo) TaskResult {
-	w.orchestrator.outputMgr.TaskExecuting(task.Name, task.Index)
-
-	execCtx, cancel := w.orchestrator.config.withTimeout(ctx, task)
-	defer cancel()
-
-	workDir := task.WorkDir
-	if workDir == "" {
-		workDir = w.remoteDir()
-	}
-
-	log, closeLog := w.orchestrator.config.openLog(task)
-	defer closeLog()
-	both := &taskOutput{log: log}
-	stdout := newStreamWriter(w.orchestrator.outputMgr, task, false, both)
-	stderr := newStreamWriter(w.orchestrator.outputMgr, task, true, both)
-	cmd := w.orchestrator.config.Subdir.Enter(workDir, task.Command)
-	stopLoad := w.sampler.Start(execCtx, w.conn)
-	result := w.newResult(task)
-	exitCode, err := w.execCommand(execCtx, cmd, task.Env, workDir, stdout, stderr)
-	result.EndTime = time.Now()
-	result.Load = stopLoad()
-	result.Duration = result.EndTime.Sub(result.StartTime)
-	if stderrors.Is(err, context.DeadlineExceeded) {
-		exitCode, err = config.TimeoutExitCode, w.orchestrator.config.timeoutError(task, err)
-	} else {
-		err = stopError(ctx, task, err)
-	}
-	result.Ran = true
-	result.ExitCode = exitCode
-	result.Error = err
-	stdout.finish()
-	stderr.finish()
-	result.Output = both.lines
-	return result
-}
-
-// execCommand executes a command on the host with output capture.
-func (w *hostWorker) execCommand(
-	ctx context.Context,
-	cmd string,
-	env map[string]string,
-	workDir string,
-	stdout, stderr io.Writer,
-) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return 1, err
-	}
-	if w.conn.Client == nil {
-		return 1, fmt.Errorf("no SSH connection available for host %s", w.hostName)
-	}
-	return w.conn.Client.ExecStreamContext(ctx, w.fullCommand(cmd, env, workDir), stdout, stderr)
-}
-
 // fullCommand builds the remote command for this host: taskEnv merged with
 // host and project defaults env, and host plus project setup commands, the
 // same merge single tasks use, with the slot's variables set for all of it.
-func (w *hostWorker) fullCommand(cmd string, taskEnv map[string]string, workDir string) string {
+func (w *hostWorker) fullCommand(cmd string, taskEnv map[string]string, workDir string, slot rrexec.Slot) string {
 	project := w.orchestrator.project()
 	env := config.MergedTaskEnv(project, &w.host, taskEnv)
 	setup := config.GetMergedSetupCommands(project, &w.host)
-	slot := w.slot()
 	return slot.Export(rrexec.BuildCommand(cmd, slot.Env(env), workDir, setup))
-}
-
-// slot is the slot this run has on the host, 0 of 1 without a lock.
-func (w *hostWorker) slot() rrexec.Slot {
-	index, count := w.hostLock.Slot()
-	return rrexec.Slot{Index: index, Count: count}
 }
 
 // resolveWorkDir returns the project root from the resolved config if available,

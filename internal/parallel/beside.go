@@ -4,7 +4,8 @@ import "slices"
 
 // Whether a host may start a task now, above all one beside those it already
 // runs: that takes a free lane, no other host that needs the task more, and
-// pull paths that don't get in each other's way. Callers hold the schedule's mu.
+// pull paths that don't get in each other's way. Callers hold the schedule's mu,
+// except where a function takes it itself.
 
 // nextToStart returns the index in pending of the task host may start now while
 // its lock is held as h, or -1 for none. It notes when only pull paths are in
@@ -18,10 +19,29 @@ func (s *schedule) nextToStart(host string, h hold) int {
 		return s.canRun(task, host) && s.holdNeeded(task, host) == h && !leftToOthers(task)
 	}
 	next := s.nextAmong(host, func(task *scheduledTask) bool { return fits(task) && !s.pullsCollide(task, host) })
-	if next < 0 && h == holdShared && slices.ContainsFunc(s.pending, fits) {
-		s.pullsInTheWay = true
+	if next < 0 && h == holdShared && s.pullsInTheWay == "" {
+		if kept := slices.IndexFunc(s.pending, fits); kept >= 0 {
+			s.pullsInTheWay = s.pending[kept].Name
+		}
 	}
 	return next
+}
+
+// leavesTaskToUnusedHost reports whether host has a lane free and leaves a task
+// to a host that has no worker. Nobody would start it there.
+func (s *schedule) leavesTaskToUnusedHost(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.atLimit() || !s.hasFreeLane(host, holdShared) {
+		return false
+	}
+	leftToOthers := s.leftToIdleHosts(host)
+	return slices.ContainsFunc(s.pending, func(task *scheduledTask) bool {
+		return s.canRun(task, host) && leftToOthers(task) && slices.ContainsFunc(s.hosts, func(other string) bool {
+			return !s.working[other] && s.canRun(task, other)
+		})
+	})
 }
 
 // atLimit reports whether as many tasks run as may run at once, over all hosts.

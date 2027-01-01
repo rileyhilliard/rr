@@ -213,6 +213,22 @@ func TestScheduleSlots_MixedTasksOnTwoHosts(t *testing.T) {
 	assert.Equal(t, mustWait, s.outlookFor("a", holdWhole), "a task can still come back")
 }
 
+// A task that's left to an idle host needs a worker there.
+func TestScheduleSlots_LeavesTaskToUnusedHost(t *testing.T) {
+	s := newSchedule(numberedTasks(2), []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
+	s.working["a"] = true
+	mustTakeShared(t, s, "a")
+	require.Equal(t, mustWait, s.outlookFor("a", holdShared))
+	assert.True(t, s.leavesTaskToUnusedHost("a"))
+
+	s.working["b"] = true
+	assert.False(t, s.leavesTaskToUnusedHost("a"), "b's worker will take it")
+
+	limited := newSchedule(numberedTasks(2), []string{"a", "b"}, 1, map[string]int{"a": 4, "b": 4})
+	mustTakeShared(t, limited, "a")
+	assert.False(t, limited.leavesTaskToUnusedHost("a"), "nobody may start it yet")
+}
+
 // Pulls of the same files.
 
 func TestScheduleSlots_TasksThatPullTheSameFilesStayApart(t *testing.T) {
@@ -223,11 +239,11 @@ func TestScheduleSlots_TasksThatPullTheSameFilesStayApart(t *testing.T) {
 	require.Equal(t, "shard-1", first.Name)
 	assert.Equal(t, "e2e", mustTakeShared(t, s, "a").Name, "it goes before the one that has to wait")
 	assert.Equal(t, "lint", mustTakeShared(t, s, "a").Name)
-	assert.False(t, s.keptApart(), "every free lane had something to run so far")
+	assert.Empty(t, s.keptApart(), "every free lane had something to run so far")
 
 	assert.Nil(t, s.take("a", holdShared))
 	assert.Equal(t, mustWait, s.outlookFor("a", holdShared))
-	assert.True(t, s.keptApart())
+	assert.Equal(t, "shard-2", s.keptApart())
 
 	s.finish(first)
 	assert.Nil(t, s.take("a", holdShared), "its report is still on the host")
@@ -244,7 +260,7 @@ func TestScheduleSlots_SamePullOnAnotherHostIsFine(t *testing.T) {
 	tasks := []TaskInfo{pulling("shard-1", "report.xml"), pulling("shard-2", "report.xml")}
 	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
 	assert.Equal(t, map[string][]string{"a": {"shard-1"}, "b": {"shard-2"}}, takeAll(s, "a", "b"))
-	assert.False(t, s.keptApart())
+	assert.Empty(t, s.keptApart())
 }
 
 // A task that didn't run has nothing to pull.
@@ -265,7 +281,7 @@ func TestScheduleSlots_OneSlotHostIsNeverKeptApart(t *testing.T) {
 	assert.Nil(t, s.take("a", holdWhole), "its report is still on the host")
 	s.pulled(first)
 	assert.Equal(t, "shard-2", mustTake(t, s, "a").Name)
-	assert.False(t, s.keptApart())
+	assert.Empty(t, s.keptApart())
 }
 
 // How busy a host with lanes looks to the others.

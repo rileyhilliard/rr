@@ -40,6 +40,13 @@ func (j journal) words(t *testing.T) []string {
 // has the host, and lets go of it. The test ends only after it's done.
 func (f *lockFleet) queueUp(name, dir string, use func()) {
 	f.t.Helper()
+	f.queueUpWith(name, dir, func(*lock.Lock) { use() })
+}
+
+// queueUpWith is queueUp for a run that locks the host with opts, and looks at
+// its lock.
+func (f *lockFleet) queueUpWith(name, dir string, use func(*lock.Lock), opts ...lock.AcquireOption) {
+	f.t.Helper()
 	h := f.hosts[name]
 	h.Dir = dir
 	conn, err := f.connect(f.t.Context(), name, h)
@@ -49,11 +56,11 @@ func (f *lockFleet) queueUp(name, dir string, use func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		held, err := lock.Acquire(conn, cfg, "short run", lock.WithContext(f.t.Context()))
+		held, err := lock.Acquire(conn, cfg, "short run", append(opts, lock.WithContext(f.t.Context()))...)
 		if err != nil {
 			return // the test is over
 		}
-		use()
+		use(held)
 		assert.NoError(f.t, held.Release())
 	}()
 	f.t.Cleanup(func() { <-done })
@@ -318,7 +325,9 @@ func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
 			yielded := make(chan struct{})
 			f.queueUp("a", t.TempDir(), heldUntil(t, yielded))
 			f.until("the other run is in line", func() bool { return f.queueLength("a") > 0 })
-			require.NoError(t, w.yieldLock(t.Context(), func() { close(yielded) }))
+			letGo, err := w.yieldLock(t.Context(), func() { close(yielded) })
+			require.NoError(t, err)
+			assert.True(t, letGo)
 
 			assert.Equal(t, tt.keeps, w.synced)
 			assert.Equal(t, tt.keeps, len(w.setups.byCommand) > 0)

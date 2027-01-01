@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
@@ -302,4 +304,39 @@ func TestOrchestrator_ConnectionDroppedWhileLockingHandsItsWorkOver(t *testing.T
 	assert.Equal(t, []string{"b"}, result.HostsUsed)
 	require.Len(t, causes, 1)
 	assert.True(t, rrerrors.IsCode(causes[0], rrerrors.ErrSSH), "got %v", causes[0])
+}
+
+// unrecordingClient is a host that can't put matching commands on record, so
+// they don't start.
+type unrecordingClient struct {
+	sshutil.SSHClient
+	refuses string
+}
+
+func (c *unrecordingClient) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (int, error) {
+	if strings.Contains(cmd, c.refuses) {
+		return -1, rrerrors.New(rrerrors.ErrLockFailed, "The command didn't start", "Check the disk.")
+	}
+	return c.SSHClient.ExecStreamContext(ctx, cmd, stdout, stderr)
+}
+
+// A setup or command that the host can't record never ran, so it says nothing
+// about the subtask. The host leaves, and the others run everything.
+func TestOrchestrator_HostThatCannotRecordLeaves(t *testing.T) {
+	// The names stay out of the markers: the hosts' directories have them.
+	for name, refuses := range map[string]string{"setup": "FIRST=1", "command": "SECOND=1"} {
+		t.Run(name, func(t *testing.T) {
+			f := newLockFleet(t, time.Hour, "a", "b")
+			f.wrap["a"] = func(client sshutil.SSHClient) sshutil.SSHClient {
+				return &unrecordingClient{SSHClient: client, refuses: refuses}
+			}
+			f.dialing["b"] = func() { f.until("a leaves", f.requeued("a")) }
+			result := f.run(t.Context(), Config{Setup: "FIRST=1"}, []string{"a", "b"},
+				TaskInfo{Name: "one", Command: "SECOND=1"}, TaskInfo{Name: "two", Command: "SECOND=1"})
+
+			assert.Equal(t, []string{"one@b", "two@b"}, ranOn(result))
+			assert.Equal(t, map[string]RequeueReason{"a": LockFailed}, f.reasons)
+			assert.True(t, rrerrors.IsCode(f.causes["a"], rrerrors.ErrLockFailed), "got %v", f.causes["a"])
+		})
+	}
 }

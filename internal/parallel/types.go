@@ -51,7 +51,7 @@ const (
 type Config struct {
 	LocalReason string        // Why rr chose this machine, even when a configured local host supplies the lock.
 	StartTime   time.Time     // Invocation start, or zero to start at Run.
-	MaxParallel int           // Max concurrent tasks (0 = unlimited)
+	MaxParallel int           // Max concurrent tasks over all hosts (0 = one per slot)
 	FailFast    bool          // Stop on first failure
 	Timeout     time.Duration // Per-task timeout (0 = no timeout)
 	OutputMode  OutputMode    // How to display output
@@ -80,10 +80,10 @@ type Config struct {
 	// ends when the user stops the run.
 	CheckTask func(ctx context.Context, conn *host.Connection, task TaskInfo) error
 
-	// AfterTask, if set, is called on the worker after each task that ran on
-	// a host, while the worker still holds that host's lock. The CLI pulls
-	// the task's files here, before another run can overwrite them. Workers
-	// call it concurrently, and the others go on running tasks meanwhile. It
+	// AfterTask, if set, is called after each task that ran on a host, while
+	// the task still has its slot there. The CLI pulls the task's files here,
+	// before another run or subtask can overwrite them. It's called
+	// concurrently, also for one host, which goes on with other tasks. It
 	// isn't called once the user stopped the run, which also ends ctx.
 	// Fail-fast doesn't end it: a failed task's files are worth having.
 	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
@@ -127,6 +127,11 @@ type Config struct {
 	// holder is the run that has it now, nil when that isn't known yet.
 	// Workers call it concurrently.
 	OnYield func(hostName string, wait lock.Wait)
+
+	// OnPullsOverlap, if set, is called once per run when a subtask has to wait
+	// on a host with a free slot, because one that runs there pulls the same
+	// files. msg says so and what to do about it.
+	OnPullsOverlap func(taskName, msg string)
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -174,6 +179,7 @@ type TaskResult struct {
 	Host      string
 	Alias     string      // SSH alias the host was reached through (empty if never connected)
 	Slot      rrexec.Slot // The slot it had on its host, zero when it never got a host
+	HostSlots int         // How many slots its host has by config, 0 when it never got a host
 	Ran       bool        // The command started: false when setup failed or no host took the task
 	LockLost  bool        // Another run got the host while the command ran, or someone removed the lock
 	ExitCode  int
@@ -187,6 +193,12 @@ type TaskResult struct {
 // ID returns a unique identifier for this task result.
 func (r *TaskResult) ID() string {
 	return taskID(r.TaskName, r.TaskIndex)
+}
+
+// SlotToReport is the slot to tell people about. ok is false for a task that
+// never got a host, and on a host with one slot, where it says nothing.
+func (r *TaskResult) SlotToReport() (slot rrexec.Slot, ok bool) {
+	return r.Slot, r.HostSlots > 1
 }
 
 // NoHost is TaskResult.Host for a task that never got a host to run on.
