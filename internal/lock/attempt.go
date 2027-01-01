@@ -124,7 +124,7 @@ func (a *asker) look(cfg config.LockConfig, b *bid) (*hostState, error) {
 	state, err := a.readHostState(cfg, b.info.Dir, b.ticket, false)
 	if errors.IsCode(err, errors.ErrLockFailed) && !b.shares() {
 		debugf("reading %s without this run's directory: %v", a.conn.Name, err)
-		if state, err = a.readHostState(cfg, "/", b.ticket, false); err == nil {
+		if state, err = a.readHostState(cfg, anyDir, b.ticket, false); err == nil {
 			state.dir = ""
 		}
 	}
@@ -260,23 +260,23 @@ func (a *asker) pause(d time.Duration) error {
 	}
 }
 
-// holderInfoGrace is how long a waiter gives a new holder to write its info
-// file. The holder writes it right after its mkdir, so a run that lost the
-// race by a moment would otherwise report the holder as unknown.
+// holderInfoGrace is how long a waiter looks for the name of the run that has or
+// gets the host. A new holder writes its info file right after its mkdir, and a
+// run that this one lets go first takes the host on its next poll.
 const holderInfoGrace = 500 * time.Millisecond
 
-// holderInfoPoll is how often it looks for that file meanwhile.
+// holderInfoPoll is how often it looks meanwhile.
 const holderInfoPoll = 50 * time.Millisecond
 
-// nameHolder is wait with the holder's name in it, if that was missing and comes
-// up within holderInfoGrace.
+// nameHolder is wait as it is once somebody is known to have the host, if that's
+// within holderInfoGrace.
 func (a *asker) nameHolder(cfg config.LockConfig, b *bid, wait Wait) Wait {
 	deadline := time.Now().Add(holderInfoGrace)
-	for wait.Reason == WaitHeld && len(wait.Holders) == 0 && time.Now().Before(deadline) {
+	for len(wait.Holders) == 0 && time.Now().Before(deadline) {
 		if a.pause(holderInfoPoll) != nil {
 			break
 		}
-		state, err := a.readHostState(cfg, "/", nil, true)
+		state, err := a.readHostState(cfg, anyDir, nil, true)
 		if err != nil {
 			debugf("couldn't read who has %s: %v", a.conn.Name, err)
 			if a.noAnswer != nil {
@@ -284,8 +284,8 @@ func (a *asker) nameHolder(cfg config.LockConfig, b *bid, wait Wait) Wait {
 			}
 			continue
 		}
-		if state.kind != lockFree {
-			wait = state.waitFor(b.request(), WaitHeld)
+		if ok, now := b.judge(state); !ok {
+			wait = now
 		}
 	}
 	return wait

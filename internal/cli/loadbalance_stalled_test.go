@@ -335,8 +335,10 @@ func testStalledHostDuringWait(t *testing.T) {
 	cfg.Dir = dir
 	block := blockCommand(t)
 	hung := hostAttempt{hostName: "hung", conn: &host.Connection{Name: "hung"}}
+	joined := false
 	hung.conn.Client = hookedClient{MockClient: sshtesting.NewMockClient("hung"), onExec: func(cmd string) {
-		if strings.HasPrefix(cmd, "content=") {
+		if !joined {
+			joined = strings.HasPrefix(cmd, "content=") // writes the ticket, after a look at the host
 			return
 		}
 		tickets, err := os.ReadDir(filepath.Join(cfg.Dir, "rr.queue"))
