@@ -37,6 +37,7 @@ type slotHost struct {
 	conn *host.Connection // the test's own view of the host, apart from every rr
 	base string           // the test's directory on the host
 	repo string           // the main checkout on this machine
+	runs []*slotRun       // every rr started in the test
 }
 
 // newSlotHost sets the host up, and a repository whose .rr.yaml has projectYAML
@@ -152,9 +153,20 @@ func (h *slotHost) eventually(done func() bool, what string) {
 	h.Helper()
 	for deadline := time.Now().Add(slotPatience); !done(); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			require.FailNow(h, what, "on the host:\n%s", h.exec("cat %s/journal; ls -lR %s/locks", h.base, h.base))
+			h.failWith(what)
 		}
 	}
+}
+
+// failWith ends the test with how the host looks and what every rr has said.
+func (h *slotHost) failWith(what string) {
+	h.Helper()
+	var state strings.Builder
+	state.WriteString(h.exec("cat %[1]s/journal; ls -lR %[1]s/locks 2>&1 || :", h.base))
+	for _, run := range h.runs {
+		fmt.Fprintf(&state, "\nrr %v, exited: %t\n%s", run.args, run.hasExited(), run.stderr.String())
+	}
+	require.FailNow(h, what, "on the host:\n%s", state.String())
 }
 
 // letWaitersTry returns once every run in line has looked at the host at least
@@ -281,6 +293,11 @@ type slotRun struct {
 	exited         chan struct{} // closed once it's gone
 }
 
+// loginTurns limits how many rr processes log in at once. sshd turns new
+// connections away at random while more than ten haven't logged in yet
+// (MaxStartups), and these tests would get there together.
+var loginTurns = make(chan struct{}, 4)
+
 // start runs rr in dir, without waiting for it.
 func (m *slotMachine) start(dir string, args ...string) *slotRun {
 	h := m.host
@@ -288,12 +305,23 @@ func (m *slotMachine) start(dir string, args ...string) *slotRun {
 	r := &slotRun{host: h, args: args, cmd: exec.Command(m.bin, args...), exited: make(chan struct{})}
 	r.cmd.Dir, r.cmd.Env = dir, m.env
 	r.cmd.Stdout, r.cmd.Stderr = &r.stdout, &r.stderr
-	require.NoError(h, r.cmd.Start())
+	loginTurns <- struct{}{}
+	if err := r.cmd.Start(); err != nil {
+		<-loginTurns
+		require.NoError(h, err)
+	}
 	go func() {
 		defer close(r.exited)
 		_ = r.cmd.Wait() // ProcessState has the exit code
 	}()
+	go func() {
+		for !r.hasLoggedIn() && !r.hasExited() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		<-loginTurns
+	}()
 	h.Cleanup(r.kill)
+	h.runs = append(h.runs, r)
 	return r
 }
 
@@ -315,16 +343,9 @@ func (r *slotRun) wait() int {
 	select {
 	case <-r.exited:
 	case <-time.After(slotPatience):
-		r.failStillGoing()
+		r.host.failWith(fmt.Sprintf("rr %v is still going", r.args))
 	}
 	return r.cmd.ProcessState.ExitCode()
-}
-
-// failStillGoing ends the test with what rr has said and how the host looks.
-func (r *slotRun) failStillGoing() {
-	r.host.Helper()
-	require.FailNow(r.host, "rr is still going", "rr %v\n%s\non the host:\n%s", r.args, r.stderr.String(),
-		r.host.exec("cat %[1]s/journal; ls -lR %[1]s/locks", r.host.base))
 }
 
 // requireSuccess waits for rr to end well.
@@ -364,12 +385,17 @@ func (r *slotRun) waitUntilWaiting() string {
 	reason, waits := "", false
 	h.eventually(func() bool {
 		for _, event := range r.events() {
-			if event.Phase == "lock" && event.Status == "waiting" {
+			switch event.Phase + " " + event.Status {
+			case "lock waiting":
 				reason, waits = event.Details.Reason, true
+			case "lock complete":
+				if !waits {
+					h.failWith(fmt.Sprintf("rr %v got the host right away", r.args))
+				}
 			}
 		}
 		if !waits && r.hasExited() {
-			require.FailNow(h, "rr ended without waiting", "rr %v\n%s", r.args, r.stderr.String())
+			h.failWith(fmt.Sprintf("rr %v ended without waiting", r.args))
 		}
 		return waits
 	}, fmt.Sprintf("rr %v never said it waits", r.args))
@@ -384,6 +410,18 @@ func (r *slotRun) waitUntilWaiting() string {
 func (r *slotRun) lostItsLock() bool {
 	for _, event := range r.events() {
 		if event.Details.LockLost {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLoggedIn reports whether rr is through with its logins for now: its own, and
+// the one of rsync. A run that waits for the host syncs later.
+func (r *slotRun) hasLoggedIn() bool {
+	for _, event := range r.events() {
+		switch event.Phase + " " + event.Status {
+		case "lock waiting", "sync complete", "exec started":
 			return true
 		}
 	}

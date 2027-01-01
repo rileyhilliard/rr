@@ -71,7 +71,8 @@ func TestSlots_PsAndUnlockOfOneSlot(t *testing.T) {
 
 	unlock := laptop.start(onlooker, "unlock", "--slot", fmt.Sprint(slot))
 	unlock.requireSuccess()
-	assert.NotZero(t, released.wait())
+	h.finish("released") // unlocking doesn't stop it
+	released.wait()
 	assert.True(t, released.lostItsLock(), "%s\n%s", released.stdout.String(), released.stderr.String())
 	left := laptop.ps(onlooker)
 	require.Len(t, left.Holders, 1)
@@ -110,7 +111,7 @@ func TestSlots_SyncLeavesADirectoryInUse(t *testing.T) {
 // connection has room for.
 func TestSlots_ShardsStayWithinTheSessionLimit(t *testing.T) {
 	const lanes = 5
-	h := newSlotHost(t, "tasks:\n  suite: {run: JOB shard/{shard}, shards: 12}\n")
+	h := newSlotHost(t, "tasks:\n  suite:\n    run: JOB shard/{shard}\n    shards: 12\n")
 	suite := h.machine(8).start(h.repo, "suite")
 	running := func() int {
 		n := 0

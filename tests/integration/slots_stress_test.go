@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // stressClient is somebody who starts one run after the other from a worktree of
@@ -47,18 +46,42 @@ func TestSlots_Stress(t *testing.T) {
 		all[i] = &stressClient{machine: machines[i%len(machines)], dir: h.worktree(fmt.Sprintf("w%d", i))}
 	}
 
+	// Kinds of runs are dealt from a shuffled deck, so that every test run has
+	// some of each.
+	const share, alone, crash = "share", "alone", "crash"
+	var deck []string
+	deal := func() string {
+		if len(deck) == 0 {
+			deck = []string{share, share, share, share, alone, crash, crash}
+			random.Shuffle(len(deck), func(i, j int) { deck[i], deck[j] = deck[j], deck[i] })
+		}
+		kind := deck[0]
+		deck = deck[1:]
+		return kind
+	}
+
 	started, killed, exclusive := 0, 0, 0
 	startNext := func(c *stressClient, last bool) {
 		started++
 		c.job, c.since = fmt.Sprintf("job-%d", started), time.Now()
-		c.kill, c.killed = !last && random.IntN(5) == 0, false
+		c.kill, c.killed = false, false
+		seconds := 0.2 + random.Float64()
 		var flags []string
-		if random.IntN(5) == 0 {
-			flags = []string{"--exclusive"}
-			exclusive++
+		switch {
+		case started <= clients: // everybody's first run shares, for long enough to fill the host
+			seconds = 3
+		case last:
+		default:
+			switch deal() {
+			case alone:
+				flags = []string{"--exclusive"}
+				exclusive++
+			case crash:
+				c.kill = true
+			}
 		}
-		seconds := fmt.Sprintf("%.1f", 0.2+random.Float64())
-		c.run = c.machine.start(c.dir, slices.Concat([]string{"run"}, flags, []string{h.job(c.job) + " " + seconds})...)
+		command := fmt.Sprintf("%s %.1f", h.job(c.job), seconds)
+		c.run = c.machine.start(c.dir, slices.Concat([]string{"run"}, flags, []string{command})...)
 	}
 	for end := time.Now().Add(length); ; time.Sleep(50 * time.Millisecond) {
 		over := time.Now().After(end)
@@ -80,7 +103,7 @@ func TestSlots_Stress(t *testing.T) {
 				c.killed = true
 				killed++
 			case time.Since(c.since) > slotPatience:
-				c.run.failStillGoing()
+				h.failWith(c.job + " is still going")
 			}
 			if c.run != nil {
 				busy++
@@ -93,6 +116,8 @@ func TestSlots_Stress(t *testing.T) {
 
 	jobs := h.requireSlotsKept()
 	assert.Len(t, jobs, started, "every run got its turn")
+	assert.Positive(t, exclusive)
+	assert.Positive(t, killed)
 	unfinished := 0
 	for _, job := range jobs {
 		if job.ended == 0 {
@@ -100,7 +125,8 @@ func TestSlots_Stress(t *testing.T) {
 		}
 	}
 	assert.LessOrEqual(t, unfinished, killed, "only killed runs don't get to the end of their command")
-	t.Logf("%d runs, %d of them exclusive, %d killed, at most %d at once", started, exclusive, killed, mostAtOnce(h.jobs()))
-	require.Equal(t, slots, mostAtOnce(h.jobs()), "the slots were never all in use")
+	most := mostAtOnce(h.jobs())
+	t.Logf("%d runs, %d of them exclusive, %d killed, at most %d at once", started, exclusive, killed, most)
+	assert.Equal(t, slots, most, "the slots were never all in use")
 	h.requireHostFree()
 }
