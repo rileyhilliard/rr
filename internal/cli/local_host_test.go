@@ -256,13 +256,13 @@ func TestUnlockHost_LocalHost(t *testing.T) {
 	hostCfg := config.Host{Local: true}
 	lockCfg := config.LockConfig{Enabled: true, Timeout: time.Second, Stale: time.Minute, Dir: filepath.Join(t.TempDir(), "locks")}
 
-	assert.Equal(t, "not_locked", unlockHost("dev", hostCfg, lockCfg, false).Status)
+	assert.Equal(t, "not_locked", unlockRuns("dev", hostCfg, lockCfg, nil, false).Status)
 
 	held, err := lock.TryAcquire(host.NewLocalHostConnection("dev", hostCfg), lockCfg, "rr test")
 	require.NoError(t, err)
 	defer held.StopHeartbeat()
 
-	outcome := unlockHost("dev", hostCfg, lockCfg, false)
+	outcome := unlockRuns("dev", hostCfg, lockCfg, nil, false)
 	assert.Equal(t, "released", outcome.Status, outcome.Error)
 	assert.Contains(t, outcome.Holder, "rr test")
 	lockDir := filepath.Join(lockCfg.Dir, "rr.lock")
@@ -273,7 +273,7 @@ func TestUnlockHost_LocalHost(t *testing.T) {
 	require.NoError(t, err)
 	old := time.Now().Add(-time.Hour)
 	require.NoError(t, os.Chtimes(filepath.Join(lockDir, "info.json"), old, old))
-	outcome = unlockHost("dev", hostCfg, lockCfg, false)
+	outcome = unlockRuns("dev", hostCfg, lockCfg, nil, false)
 	assert.Equal(t, "released", outcome.Status, outcome.Error)
 	assert.Contains(t, outcome.Holder, "rr lint")
 	assert.NoDirExists(t, lockDir)

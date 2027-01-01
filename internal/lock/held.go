@@ -68,20 +68,6 @@ func holdersNow(conn *host.Connection, cfg config.LockConfig) *hostState {
 	return state
 }
 
-// Find looks for a lock on conn's host, stale or not, and describes the run that
-// has had it longest. It returns an ErrSSH error when it can't look, and an
-// ErrLockFailed error when the lock can't be read.
-func Find(conn *host.Connection, cfg config.LockConfig) (holder string, found bool, err error) {
-	if err := host.ValidateConnectionForLock(conn); err != nil {
-		return "", false, err
-	}
-	state, err := background(conn).readHostState(cfg, anyDir, nil, true)
-	if err != nil || state.kind == lockFree {
-		return "", false, err
-	}
-	return state.nameLongest((*LockInfo).Describe), true, nil
-}
-
 // nameLongest puts the run that has had the host longest into words. An
 // info.json that isn't valid is given as it is.
 func (s *hostState) nameLongest(name func(*LockInfo) string) string {
@@ -92,13 +78,4 @@ func (s *hostState) nameLongest(name func(*LockInfo) string) string {
 		return text
 	}
 	return "unknown"
-}
-
-// Holder says whose the lock or the run in lockDir is, and "unknown" when that
-// can't be read.
-func Holder(conn *host.Connection, lockDir string) string {
-	if !host.HasClient(conn) {
-		return "unknown (no connection)"
-	}
-	return background(conn).readLockHolder(lockDir + "/info.json")
 }

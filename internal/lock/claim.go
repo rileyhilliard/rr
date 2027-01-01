@@ -1,5 +1,7 @@
 package lock
 
+// Takes the whole host for one run.
+
 import (
 	"fmt"
 	"path/filepath"
@@ -48,10 +50,7 @@ func (a *asker) takeFreeLock(cfg config.LockConfig, info *LockInfo, resuming boo
 			"This is unexpected - please report this bug!")
 	}
 
-	jobs := sshutil.JobDir{
-		Path: lockDir, Key: sshutil.NewJobKey(),
-		Refused: notHolderError(a.conn.Name), Unrecorded: unrecordedError(a.conn.Name, lockDir),
-	}
+	jobs := jobDir(a.conn.Name, lockDir, sshutil.NewJobKey())
 	recorder, records := a.conn.Client.(sshutil.JobRecorder)
 	guard := ""
 	if records {
@@ -69,6 +68,15 @@ func (a *asker) takeFreeLock(cfg config.LockConfig, info *LockInfo, resuming boo
 		recorder.RecordJobs(jobs)
 	}
 	return true, nil
+}
+
+// jobDir is where a run's commands on hostName are on record: in path, its
+// lock's Dir, for as long as key is there.
+func jobDir(hostName, path, key string) sshutil.JobDir {
+	return sshutil.JobDir{
+		Path: path, Key: key,
+		Refused: notHolderError(hostName), Unrecorded: unrecordedError(hostName, path),
+	}
 }
 
 // claimLock creates the lock directory, writes its holder and runs guard in

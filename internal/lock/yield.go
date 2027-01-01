@@ -4,7 +4,6 @@ package lock
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -13,13 +12,17 @@ import (
 )
 
 // resumeWaitLimit is how long a run that yielded waits to get the host back,
-// and one that let it go for want of work (see WithReturn). It isn't lock.timeout: the runs it let in may be long, and a run shouldn't
-// fail for having let them in. A var so tests can shorten it.
+// and one that let it go for want of work (see WithReturn). It isn't lock.timeout:
+// the runs it let in may be long, and a run shouldn't fail for having let them
+// in. A var so tests can shorten it.
 var resumeWaitLimit = time.Hour
 
 // Yield releases the host to runs waiting from other directories, then takes
 // it back once they've had their turn. Runs of l's own directory are held
 // back meanwhile, so they don't change its files.
+//
+// On a shared host it gives up all its slots if the runs in line need any of
+// them (see Demand), and comes back with one.
 //
 // l stays the same lock throughout: afterwards its heartbeat runs if it ran
 // before, and callbacks holding l keep working. Its jobs (SetJobPGID) are
@@ -43,10 +46,7 @@ func (l *Lock) Yield(ctx context.Context, cfg config.LockConfig, opts ...Acquire
 	if l == nil || !host.HasClient(l.conn) || l.Info == nil {
 		return false, nil // no lock to give up, as when locking is off
 	}
-	options := &acquireOptions{}
-	for _, opt := range opts {
-		opt(options)
-	}
+	options := newAcquireOptions(opts)
 	a := &asker{conn: l.conn, ctx: ctx, slow: options.slowFunc}
 	defer func() {
 		if err == nil {
@@ -56,11 +56,8 @@ func (l *Lock) Yield(ctx context.Context, cfg config.LockConfig, opts ...Acquire
 			err = resumeInterruptedError(l.conn.Name, ctx.Err())
 		}
 	}()
-	info, state := l.infoForResume(a)
-	if a.noAnswer != nil {
-		return false, a.noAnswer
-	}
-	if state == lockReleased {
+	info := l.infoForResume()
+	if info == nil {
 		return false, errors.New(errors.ErrLockFailed,
 			"Can't yield the lock on "+l.conn.Name+": this run already released it",
 			"This is unexpected - please report this bug!")
@@ -69,111 +66,88 @@ func (l *Lock) Yield(ctx context.Context, cfg config.LockConfig, opts ...Acquire
 	// The ticket is written before the lock is released and removed after
 	// it's ours again, so there's no moment when a run of this directory
 	// could take the host without seeing that we're coming back.
-	ticket, err := a.joinToResume(cfg, info, state == lockStolen)
-	if err != nil || ticket == nil {
+	b := l.bidAgain(info)
+	b.warn = options.warnFunc
+	b.ticket, err = l.joinToResume(a, cfg, b)
+	if err != nil || b.ticket == nil {
 		return false, err
 	}
-	defer ticket.leave(a)
+	defer b.ticket.leave(a)
 
 	hadHeartbeat := l.heartbeatRunning()
 	if err := l.release(a); err != nil {
 		return false, err
 	}
-	if err := a.waitForLock(cfg, info, options, resumeWaitLimit, ticket); err != nil {
+	got, err := a.waitForHost(cfg, b, options, resumeWaitLimit)
+	if err != nil {
 		return true, err
 	}
-	l.resumeWith(info)
+	l.resumeWith(info, got)
 	if hadHeartbeat {
 		l.StartHeartbeat()
 	}
 	return true, nil
 }
 
-// resumeInterruptedError is InterruptedError for a run that was already under
-// way: it's waiting to go on, not to start.
-func resumeInterruptedError(hostName string, cause error) error {
-	return errors.WrapWithCode(stopReason{cause}, errors.ErrInterrupted,
-		fmt.Sprintf("Stopped while waiting to get %s back", hostName),
-		"Tasks that finished before this keep their results.")
-}
-
-// joinToResume takes a place in line behind the runs that could use the host
-// if this one, described by info, let go of it. It returns nil when there are
-// none, or when the ticket can't be written.
+// joinToResume takes a place in line, for b, behind the runs that need the host
+// or some of its slots from l. It returns nil when there are none, or when the
+// ticket can't be written.
 //
-// With stolen set there's no lock to keep, so even a ticket that couldn't
-// be written comes back, without a place as with JoinQueue.
-func (a *asker) joinToResume(cfg config.LockConfig, info *LockInfo, stolen bool) (*Ticket, error) {
-	live, err := a.liveTickets(cfg, nil)
-	if err != nil && !stolen {
+// A run that has lost the host has nothing to keep. It waits in line in any
+// case, and a ticket that couldn't be written comes back without a place, as
+// with JoinQueue.
+func (l *Lock) joinToResume(a *asker, cfg config.LockConfig, b *bid) (*Ticket, error) {
+	state, err := a.look(cfg, b)
+	if err != nil {
 		debugf("couldn't read the queue on %s, keeping the lock: %v", a.conn.Name, err)
 		return nil, a.noAnswer
 	}
-
-	// Ask who could go with our ticket already at the back of the line.
-	ownDir := dirHash(info.Dir)
-	live = append(live, ticketPlace{resuming: true, dirHash: ownDir})
-	someoneWaits := false
-	var lastEpoch int64
-	for _, place := range contenders(live) {
-		if place.dirHash != ownDir {
-			someoneWaits = true
-			lastEpoch = max(lastEpoch, place.epoch)
-		}
-	}
+	self, _, held := l.findIn(state, b.info)
 	// With nobody to yield to, there's no wait to interrupt. A parallel
 	// run can check between tasks even after the user stopped it.
-	if !someoneWaits && !stolen {
+	if held && state.demand(self) == DemandNone {
 		return nil, nil
 	}
 	if err := a.ctx.Err(); err != nil {
 		return nil, resumeInterruptedError(a.conn.Name, err)
 	}
 
-	ticket := a.joinQueue(cfg, newQueuedRun(info.Command, info.Dir, true), lastEpoch)
-	if ticket.name == "" && !stolen {
+	var lastEpoch int64
+	for i := range state.tickets {
+		lastEpoch = max(lastEpoch, state.tickets[i].epoch)
+	}
+	ticket := a.joinQueue(cfg, b.queuedRun(true), lastEpoch)
+	if ticket.name == "" && held {
 		return nil, a.noAnswer
 	}
 	return ticket, nil
 }
 
-// lockState is what became of a lock since it was taken.
-type lockState int
-
-const (
-	lockHeld     lockState = iota // still this run's, as far as can be told
-	lockReleased                  // Release gave it up
-	lockStolen                    // another run took it, or it was unlocked
-)
-
-// infoForResume returns the info to take the lock back with, and whether
-// it's this run's now. The info is l's own, without its jobs, which are over by
-// then. It's nil when l is already released.
-func (l *Lock) infoForResume(a *asker) (*LockInfo, lockState) {
+// infoForResume returns the info to take the lock back with: l's own, without
+// its jobs, which are over by then. It's nil when l is already released.
+func (l *Lock) infoForResume() *LockInfo {
 	l.infoMu.Lock()
 	defer l.infoMu.Unlock()
 	if l.released {
-		return nil, lockReleased
-	}
-	state := lockHeld
-	if _, held, err := l.stillOurs(a); err != nil {
-		debugf("yielding on %s: %v", l.conn.Name, err)
-	} else if !held {
-		state = lockStolen
+		return nil
 	}
 	next := *l.Info
 	next.Dir = runDir(l.conn)
 	next.Jobs, next.JobPGID = nil, 0
 	next.JobStarted = time.Time{}
-	return &next, state
+	return &next
 }
 
-// resumeWith makes l the held lock again, with info as written to the host.
-func (l *Lock) resumeWith(info *LockInfo) {
+// resumeWith makes l the held lock again, with info and got as written to the
+// host.
+func (l *Lock) resumeWith(info *LockInfo, got *grant) {
 	l.infoMu.Lock()
 	defer l.infoMu.Unlock()
 	l.Info = info
 	l.released, l.lost = false, false
+	l.placeMu.Lock()
+	defer l.placeMu.Unlock()
+	l.Dir, l.slots, l.capacity = got.dir, got.slots, got.capacity
 }
 
 // heartbeatRunning reports whether StartHeartbeat was called and not stopped.

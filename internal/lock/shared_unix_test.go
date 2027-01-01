@@ -312,14 +312,12 @@ func TestJoinShared_OlderVersionsWait(t *testing.T) {
 
 	makeStale(t, s.cfg)
 	s.join(repoDir, 2)
-	_, err = TryAcquire(connIn(thirdDir), s.cfg, "older rr")
-	require.ErrorIs(t, err, ErrLocked)
+	require.False(t, olderTries(t, s.cfg))
 	assert.Len(t, s.occupied(), 2)
 
 	makeStale(t, s.cfg)
-	_, err = TryAcquire(connIn(thirdDir), s.cfg, "older rr")
-	require.NoError(t, err)
-	assert.Equal(t, "older rr", holderCommand(connIn(thirdDir), s.cfg))
+	require.True(t, olderTries(t, s.cfg))
+	assert.Equal(t, "older", holderCommand(connIn(thirdDir), s.cfg))
 }
 
 // What happened to the lock while a run that wants to share it was on its way.
