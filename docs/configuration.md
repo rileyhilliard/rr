@@ -826,7 +826,7 @@ Runs use the same directory when:
 - two clones of a repo, or two machines, sync to the same `dir`
 - the host's `dir` has no `${PROJECT}`, so every project lands in one place
 
-To let them overlap, give each its own directory: leave `worktree_isolation` on and use `${PROJECT}` in `dir`. On a [local host](#local-host) every checkout is its own directory already.
+To let them overlap, give each its own directory: leave `worktree_isolation` on and use `${PROJECT}` in `dir`. On a [local host](#local-host) every checkout is its own directory already, also when one is inside the other, like a worktree in `.claude/worktrees`.
 
 Runs go in the order they arrived, except that a run that waits for its directory can be passed by runs from other directories. With several hosts, rr prefers one that nobody uses over a free slot on a busy one. The message for a waiting run says which of these it waits for, and who has the host.
 
