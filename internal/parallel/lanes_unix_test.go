@@ -4,6 +4,7 @@ package parallel
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
@@ -265,6 +267,43 @@ func TestLanes_SharingRunGetsASlot(t *testing.T) {
 	assert.Empty(t, f.yields, "the run kept its other slot")
 }
 
+// lostAnswerClient carries out the commands that give back a slot, but its answer
+// to them gets lost.
+type lostAnswerClient struct{ sshutil.SSHClient }
+
+func (c lostAnswerClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	stdout, stderr, exitCode, err = c.SSHClient.Exec(cmd)
+	if strings.Contains(cmd, `rm -f "$slot"`) {
+		return nil, nil, -1, stderrors.New("the session ended early")
+	}
+	return stdout, stderr, exitCode, err
+}
+
+// A slot that may be another run's by now gets no more subtasks.
+func TestLanes_SlotThatMayBeGoneIsLeftAlone(t *testing.T) {
+	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
+	f.wrap["a"] = func(inner sshutil.SSHClient) sshutil.SSHClient { return lostAnswerClient{inner} }
+	tasks := numberedTasks(6)
+	for i := range tasks {
+		tasks[i].Command = log.during(tasks[i].Name, "sleep 0.2")
+	}
+	for i := range 2 {
+		tasks[i].Command = log.during(tasks[i].Name, f.untilQueued("a"))
+	}
+	f.startsWhenFull(log, 2, func() {
+		f.queueUpWith("a", t.TempDir(), func(held *lock.Lock) {
+			slot, slots := held.Slot()
+			log.note("start", "other", slot, slots)
+			f.until("the run goes on beside it", log.hasWritten("end:4"))
+			log.note("end", "other", slot, slots)
+		})
+	})
+	result := f.run(t.Context(), Config{}, []string{"a"}, tasks...)
+
+	require.Equal(t, 6, result.Passed)
+	assert.NotEmpty(t, log.check().beside["other"])
+}
+
 // The slot of a subtask that ended isn't kept when nothing is left to run in it.
 func TestLanes_IdleSlotGoesToAnotherRun(t *testing.T) {
 	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
@@ -314,6 +353,30 @@ func TestLanes_PullsOfTheSameFilesStayApart(t *testing.T) {
 	require.Len(t, warnings, 1, "said once per run")
 	assert.Contains(t, warnings[0], "two: ")
 	assert.Contains(t, warnings[0], "{shard}")
+}
+
+// A slot stays taken for other runs until the files of its subtask are here.
+func TestLanes_SlotIsKeptForThePull(t *testing.T) {
+	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
+	otherHost := f.hosts["a"]
+	otherHost.Dir = t.TempDir()
+	other, err := f.connect(t.Context(), "a", otherHost)
+	require.NoError(t, err)
+	result := f.run(t.Context(), Config{
+		AfterTask: func(_ context.Context, task TaskInfo, _ TaskResult) {
+			if task.Name != "report" {
+				return
+			}
+			held, err := lock.TryAcquire(other, f.lockCfg, "other run")
+			if !assert.ErrorIs(t, err, lock.ErrLocked) {
+				assert.NoError(t, held.Release())
+			}
+			appendTo(t, log.file, "tried")
+		},
+	}, []string{"a"},
+		TaskInfo{Name: "report", Pull: []config.PullItem{{Src: "report.txt"}}, Command: log.during("report", log.started(2))},
+		TaskInfo{Name: "long", Command: log.wrote("start:report") + "; " + log.during("long", log.wrote("tried"))})
+	assert.Equal(t, 2, result.Passed)
 }
 
 func TestLanes_PullsOfDifferentFilesRunTogether(t *testing.T) {

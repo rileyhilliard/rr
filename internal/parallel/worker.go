@@ -161,7 +161,6 @@ func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) (yielded bool
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
 		lock.WithSlowFunc(w.reportHostSlow),
-		lock.WithExclusive(w.hold == holdWhole),
 	)
 	if yielded {
 		w.durations.Queue += time.Since(start)

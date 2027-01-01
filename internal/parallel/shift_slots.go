@@ -62,13 +62,18 @@ func (s *shift) dropIdleSlots(ctx context.Context) {
 	}
 }
 
+// dropSlot gives back a free slot. When the host refuses, the run keeps it. When
+// it doesn't answer, the slot may be another run's already, so no lane uses it
+// again.
 func (s *shift) dropSlot(ctx context.Context, slot int) {
-	if err := s.host.hostLock.DropSlot(ctx, slot); err != nil {
-		s.fixedSlots = true // the slot stays this run's until it gives up the lock
-		s.trouble(ctx, "give back a slot", err)
-		return
+	err := s.host.hostLock.DropSlot(ctx, slot)
+	if !errors.IsCode(err, errors.ErrLockFailed) {
+		s.free = slices.DeleteFunc(s.free, func(f int) bool { return f == slot })
 	}
-	s.free = slices.DeleteFunc(s.free, func(f int) bool { return f == slot })
+	if err != nil {
+		s.fixedSlots = true
+		s.trouble(ctx, "give back a slot", err)
+	}
 }
 
 // trouble deals with a failed request about the lock that no subtask depends on.
