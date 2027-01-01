@@ -22,7 +22,7 @@ var resumeWaitLimit = time.Hour
 // back meanwhile, so they don't change its files.
 //
 // l stays the same lock throughout: afterwards its heartbeat runs if it ran
-// before, and callbacks holding l keep working. Its job (SetJobPGID) is
+// before, and callbacks holding l keep working. Its jobs (SetJobPGID) are
 // cleared. yielded is false, and l was never let go, when nobody else could
 // use the host or the ticket to come back couldn't be written.
 //
@@ -147,7 +147,7 @@ const (
 )
 
 // infoForResume returns the info to take the lock back with, and whether
-// it's this run's now. The info is l's own, without the job, which is over by
+// it's this run's now. The info is l's own, without its jobs, which are over by
 // then. It's nil when l is already released.
 func (l *Lock) infoForResume(a *asker) (*LockInfo, lockState) {
 	l.infoMu.Lock()
@@ -163,7 +163,7 @@ func (l *Lock) infoForResume(a *asker) (*LockInfo, lockState) {
 	}
 	next := *l.Info
 	next.Dir = runDir(l.conn)
-	next.JobPGID = 0
+	next.Jobs, next.JobPGID = nil, 0
 	next.JobStarted = time.Time{}
 	return &next, state
 }

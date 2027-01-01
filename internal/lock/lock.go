@@ -5,6 +5,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -819,9 +820,11 @@ func (l *Lock) UpdateCommand(command string) error {
 	return l.writeInfo(background(l.conn))
 }
 
-// SetJobPGID records the process group of the job running under this lock,
-// and the current time as the job's start, so the lock stays held while that
-// job runs even if this rr process is killed (see LockInfo.IsDeadLocalHolder).
+// SetJobPGID records the process group of a job running under this lock, and
+// the current time as the job's start, so the lock stays held while that job
+// runs even if this rr process is killed (see LockInfo.IsDeadLocalHolder).
+// Jobs recorded earlier stay on record for as long as they run: the commands of
+// a depends group run side by side.
 // A local host calls it once the job has started. JobStarted must not be
 // earlier than the job's real start: jobGroupAlive takes a leader that
 // started more than jobStartTolerance after JobStarted for a reused pid.
@@ -836,8 +839,11 @@ func (l *Lock) SetJobPGID(pgid int) error {
 		return nil // the dir may belong to another run now
 	}
 
-	l.Info.JobPGID = pgid
-	l.Info.JobStarted = time.Now()
+	job := LocalJob{PGID: pgid, Started: time.Now()}
+	jobs := slices.DeleteFunc(slices.Clone(l.Info.Jobs), func(j LocalJob) bool { return !processGroupAlive(j.PGID) })
+	jobs = append(jobs, job)
+	l.Info.Jobs = jobs
+	l.Info.JobPGID, l.Info.JobStarted = job.PGID, job.Started
 	return l.writeInfo(background(l.conn))
 }
 
@@ -925,7 +931,7 @@ func LockDir(cfg config.LockConfig) string {
 // We err on the side of "not stale" when we can't read the file - better to
 // wait for a lock that might be legitimate than to break into an active one.
 //
-// A holder on this machine whose recorded job (JobPGID) is still running is
+// A holder on this machine whose recorded job is still running is
 // never stale, whatever the mtime: its rr may be dead, but its job isn't.
 func (a *asker) isLockStale(infoFile string, staleThreshold time.Duration) bool {
 	if staleThreshold <= 0 {
@@ -975,7 +981,7 @@ func (a *asker) holderHasLiveLocalJob(infoFile string) bool {
 	if err != nil || !info.HasLiveLocalJob() {
 		return false
 	}
-	debugf("isLockStale: holder's job group %d is still running on this machine, not stale", info.JobPGID)
+	debugf("isLockStale: a job of the holder is still running on this machine, not stale")
 	return true
 }
 
