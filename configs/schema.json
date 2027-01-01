@@ -212,6 +212,7 @@
         "parallel": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Tasks to run at the same time, spread over the hosts." },
         "setup": { "type": "string", "description": "Command to run before the task's own, once per host." },
         "fail_fast": { "type": "boolean", "default": false, "description": "Stop the other tasks when one fails." },
+        "exclusive": { "type": "boolean", "default": false, "description": "Whether the task needs its host to itself. Only matters on hosts with slots above 1." },
         "max_parallel": { "type": "integer", "default": 0, "description": "How many subtasks or shards may run at once. 0 means no limit." },
         "timeout": {
           "description": "Time limit for the task's command, such as 10m.",

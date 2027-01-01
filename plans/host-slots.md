@@ -286,3 +286,5 @@ Depends on: phase 3
 - The prototype shell in `plans/host-slots-prototype/` is for lane 1a and goes away before the PR, as does this plan.
 
 ## Follow-ups
+
+- After lane 2a: run `TestSlot_EveryCommandOfARunSeesIt` also as the second run on a host with slots, so a `depends` chain is proven to see slot 1 of 2 (internal/deps gets its slot from internal/cli/task.go). Test that `--exclusive` and `WithExclusive(true)` in prune and host remove reach the lock, and `exclusive` under `--repeat`.

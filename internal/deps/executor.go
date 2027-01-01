@@ -36,6 +36,10 @@ type ExecutorOptions struct {
 	// SetupCommands are prepended to each command.
 	SetupCommands []string
 
+	// Slot is the host's slot the run has. All its tasks see the same one, since
+	// they run under one lock.
+	Slot exec.Slot
+
 	// WorkDir is the remote working directory.
 	WorkDir string
 
@@ -346,6 +350,7 @@ func (e *Executor) executeTask(ctx context.Context, taskName string) *TaskExecut
 	// Execute the task
 	execOpts := &exec.TaskExecOptions{
 		SetupCommands: e.opts.SetupCommands,
+		Slot:          e.opts.Slot,
 	}
 
 	// The task's own timeout, inside whatever the target task allows in total.

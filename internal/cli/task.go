@@ -413,6 +413,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 		Stdout:        streamHandler.Stdout(),
 		Stderr:        streamHandler.Stderr(),
 		SetupCommands: setupCommands,
+		Slot:          wf.slot(),
 		WorkDir:       remoteDir,
 		// The stage display is human output; structured stdout carries only
 		// the tasks' own output.
