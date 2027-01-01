@@ -3,7 +3,7 @@ package load
 import (
 	"context"
 	"runtime"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/host"
@@ -22,10 +22,13 @@ func SetIntervalForTesting(d time.Duration) func() {
 	return func() { interval = old }
 }
 
-// Sampler belongs to one connection. A session open can still be waiting
-// for the host after Await returns, even when the next subtask starts.
+// Sampler belongs to one connection. Several commands can be sampled at the same
+// time: each gets the load of the whole host while it ran. There's never more than
+// one request to the host. One can still be waiting for its session after the
+// command that made it ended, even when the next subtask starts.
 type Sampler struct {
-	busy atomic.Bool
+	mu      sync.Mutex
+	current *reading // the request under way, nil for none
 }
 
 // Start samples one command. Call the returned function once when it ends.
@@ -70,33 +73,37 @@ func (s *Sampler) collect(ctx context.Context, client sshutil.SSHClient, every t
 			done <- s.finish(client, samples, gaps, start, time.Now())
 			return
 		case at := <-ticker.C:
-			if waiting || !s.busy.CompareAndSwap(false, true) {
+			if waiting {
+				gaps++
+				continue
+			}
+			r := s.join(ctx, client, every)
+			if r == nil {
 				gaps++
 				continue
 			}
 			waiting = true
-			go s.ask(ctx, client, at, every, answers)
+			go s.await(ctx, r, at, every, answers)
 		case p := <-answers:
 			take(p)
 		}
 	}
 }
 
-// ask always answers while the command runs, with an empty sample when the
-// reading failed or was late. Only the request itself knows when the session
-// is free again.
-func (s *Sampler) ask(ctx context.Context, client sshutil.SSHClient, at time.Time, limit time.Duration, answers chan<- sample) {
+// await always answers while the command runs, with an empty sample when the
+// reading failed or was late.
+func (s *Sampler) await(ctx context.Context, r *reading, at time.Time, limit time.Duration, answers chan<- sample) {
+	defer s.leave(r)
 	limited, cancel := context.WithDeadline(ctx, at.Add(limit))
 	defer cancel()
-	p, err := host.Await(limited, limit, func() (sample, error) {
-		defer s.busy.Store(false)
-		return read(limited, client)
-	})
-	if ctx.Err() != nil {
-		return // cut off by the command's end
-	}
-	if err != nil || limited.Err() != nil {
-		p = sample{}
+	var p sample
+	select {
+	case <-r.done:
+		p = r.sample
+	case <-limited.Done():
+		if ctx.Err() != nil {
+			return // cut off by the command's end
+		}
 	}
 	p.at = at
 	select {
@@ -109,7 +116,7 @@ func (s *Sampler) ask(ctx context.Context, client sshutil.SSHClient, at time.Tim
 // reading with no earlier counters couldn't give a CPU percentage.
 func (s *Sampler) finish(client sshutil.SSHClient, samples []sample, gaps int, start, end time.Time) *Summary {
 	_, local := client.(*host.LocalClient)
-	if !local || runtime.GOOS != "linux" || len(samples) == 0 || s.busy.Load() {
+	if !local || runtime.GOOS != "linux" || len(samples) == 0 || s.isReading() {
 		return summarize(samples, gaps, start, end)
 	}
 	p, err := linuxFiles()

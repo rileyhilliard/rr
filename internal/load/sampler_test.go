@@ -94,3 +94,49 @@ func TestLoadShortAndLocalRuns(t *testing.T) {
 		}
 	})
 }
+
+// slowClient answers a request after a second, as top does.
+type slowClient struct {
+	*host.LocalClient
+	opens, running, mostRunning int
+}
+
+func (c *slowClient) NewSession() (sshutil.Session, error) {
+	c.opens++
+	c.running++
+	c.mostRunning = max(c.mostRunning, c.running)
+	return slowSession{c}, nil
+}
+
+type slowSession struct{ client *slowClient }
+
+func (slowSession) Close() error { return nil }
+
+func (s slowSession) Output(command string) ([]byte, error) {
+	<-time.After(time.Second)
+	s.client.running--
+	return fixtureSession(1).Output(command)
+}
+
+// Subtasks that run on a host together all get a load, for one request at a time.
+func TestLoadOfCommandsThatRunTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &slowClient{LocalClient: host.NewLocalClient()}
+		conn := &host.Connection{Client: c}
+		var sampler Sampler
+		first := sampler.Start(t.Context(), conn)
+		second := sampler.Start(t.Context(), conn)
+		<-time.After(500 * time.Millisecond)
+		third := sampler.Start(t.Context(), conn)
+
+		<-time.After(15 * time.Second) // in the middle of the third reading
+		assert.Equal(t, &Summary{Cores: 2, CPUAvg: 50, CPUPeak: 50, MemPeak: 50, Samples: 2}, first())
+		<-time.After(2 * time.Second)
+
+		whole := &Summary{Cores: 2, CPUAvg: 50, CPUPeak: 50, MemPeak: 50, Samples: 3}
+		assert.Equal(t, whole, second(), "the first command's end cut off a reading that others wait for")
+		assert.Equal(t, whole, third())
+		assert.Equal(t, 3, c.opens)
+		assert.Equal(t, 1, c.mostRunning)
+	})
+}
