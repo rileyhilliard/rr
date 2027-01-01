@@ -27,11 +27,11 @@ func queuedAt(n int, kind, dir string, run QueuedRun) ticketState {
 	return ticketState{ticketPlace: place, run: run}
 }
 
-func sharing(n int, dir string, slots int) ticketState {
+func sharer(n int, dir string, slots int) ticketState {
 	return queuedAt(n, "w", dir, QueuedRun{RealDir: dir, Slots: slots})
 }
 
-func exclusive(n int, dir string) ticketState { return sharing(n, dir, 0) }
+func exclusive(n int, dir string) ticketState { return sharer(n, dir, 0) }
 
 // olderRR is a ticket of rr 0.32, which says nothing about slots.
 func olderRR(n int, dir string) ticketState { return queuedAt(n, "w", dir, QueuedRun{}) }
@@ -143,37 +143,37 @@ func TestAdmit(t *testing.T) {
 		{"directory in use, needs it whole", sharedHost([]string{x}), newcomer(x, 0), WaitSameDir},
 		{"directory in use, host full", sharedHost([]string{x, "/2", "/3", "/4"}), newcomer(x, 4), WaitSameDir},
 		{"directory in use, and it comes back", sharedHost([]string{x}), with(newcomer(x, 4), resuming), WaitSameDir},
-		{"another run comes back to the directory", freeHost(comingBack(sharing(1, x, 4))), newcomer(x, 4), WaitSameDir},
-		{"another run comes back to a directory around it", freeHost(comingBack(sharing(1, "/rr", 4))), newcomer(x, 4), WaitSameDir},
+		{"another run comes back to the directory", freeHost(comingBack(sharer(1, x, 4))), newcomer(x, 4), WaitSameDir},
+		{"another run comes back to a directory around it", freeHost(comingBack(sharer(1, "/rr", 4))), newcomer(x, 4), WaitSameDir},
 		{"an older rr comes back to the directory", freeHost(comingBack(olderRR(1, x))), newcomer(x, 4), WaitSameDir},
-		{"both come back, this one is later", freeHost(comingBack(sharing(1, x, 4))), with(newcomer(x, 4), resuming), WaitInLine},
-		{"another run comes back to another directory", freeHost(comingBack(sharing(1, y, 4))), newcomer(x, 4), mayGo},
+		{"both come back, this one is later", freeHost(comingBack(sharer(1, x, 4))), with(newcomer(x, 4), resuming), WaitInLine},
+		{"another run comes back to another directory", freeHost(comingBack(sharer(1, y, 4))), newcomer(x, 4), mayGo},
 		{"directory unknown, same hash comes back", freeHost(comingBack(olderRR(1, x))), request{slots: 1, dirHash: dirHash(x)}, WaitSameDir},
 
-		{"free, one ahead shares too", freeHost(sharing(1, y, 4)), newcomer(x, 4), mayGo},
-		{"free, one ahead shares at another value", freeHost(sharing(1, y, 3)), newcomer(x, 4), WaitInLine},
+		{"free, one ahead shares too", freeHost(sharer(1, y, 4)), newcomer(x, 4), mayGo},
+		{"free, one ahead shares at another value", freeHost(sharer(1, y, 3)), newcomer(x, 4), WaitInLine},
 		{"free, one ahead needs it whole", freeHost(exclusive(1, y)), newcomer(x, 4), WaitInLine},
 		{"free, an older rr is ahead", freeHost(olderRR(1, y)), newcomer(x, 4), WaitInLine},
-		{"free, as many ahead as there are slots", freeHost(sharing(1, "/1", 2), sharing(2, "/2", 2)), newcomer(x, 2), WaitInLine},
-		{"free, needs it whole, someone is ahead", freeHost(sharing(1, y, 4)), newcomer(x, 0), WaitInLine},
-		{"free, one ahead waits for the same directory", freeHost(sharing(1, x, 4)), newcomer(x, 4), WaitInLine},
-		{"free, only later ones wait", freeHost(exclusive(6, y)), requestOf(sharing(5, x, 4)), mayGo},
-		{"free, needs it whole, only later ones wait", freeHost(sharing(6, y, 4)), requestOf(exclusive(5, x)), mayGo},
+		{"free, as many ahead as there are slots", freeHost(sharer(1, "/1", 2), sharer(2, "/2", 2)), newcomer(x, 2), WaitInLine},
+		{"free, needs it whole, someone is ahead", freeHost(sharer(1, y, 4)), newcomer(x, 0), WaitInLine},
+		{"free, one ahead waits for the same directory", freeHost(sharer(1, x, 4)), newcomer(x, 4), WaitInLine},
+		{"free, only later ones wait", freeHost(exclusive(6, y)), requestOf(sharer(5, x, 4)), mayGo},
+		{"free, needs it whole, only later ones wait", freeHost(sharer(6, y, 4)), requestOf(exclusive(5, x)), mayGo},
 		{"free, one ahead counts on another host", freeHost(elsewhere(exclusive(1, y))), newcomer(x, 4), WaitInLine},
 
-		{"shared, one ahead and two slots", sharedHost(full[:2], sharing(1, y, 4)), newcomer(x, 4), mayGo},
-		{"shared, one ahead and one slot", sharedHost(full[:3], sharing(1, y, 4)), newcomer(x, 4), WaitInLine},
-		{"shared, one ahead and no slot", sharedHost(full, sharing(1, y, 4)), newcomer(x, 4), WaitFull},
+		{"shared, one ahead and two slots", sharedHost(full[:2], sharer(1, y, 4)), newcomer(x, 4), mayGo},
+		{"shared, one ahead and one slot", sharedHost(full[:3], sharer(1, y, 4)), newcomer(x, 4), WaitInLine},
+		{"shared, one ahead and no slot", sharedHost(full, sharer(1, y, 4)), newcomer(x, 4), WaitFull},
 		{"shared, one ahead needs it whole", sharedHost(full[:1], exclusive(1, y)), newcomer(x, 4), WaitInLine},
 		{"shared, an older rr is ahead", sharedHost(full[:1], olderRR(1, y)), newcomer(x, 4), WaitInLine},
-		{"shared, one ahead shares at another value", sharedHost(full[:1], sharing(1, y, 3)), newcomer(x, 4), WaitInLine},
+		{"shared, one ahead shares at another value", sharedHost(full[:1], sharer(1, y, 3)), newcomer(x, 4), WaitInLine},
 		{"shared, one ahead counts on another host", sharedHost(full[:1], elsewhere(exclusive(1, y))), newcomer(x, 4), mayGo},
 		{"shared, one ahead in the same directory counts on another host", sharedHost(full[:1], elsewhere(exclusive(1, x))), newcomer(x, 4), mayGo},
 
-		{"no place, skips the line", freeHost(exclusive(1, y), sharing(2, x, 4)), with(newcomer(x, 4), noPlace), mayGo},
-		{"no place, needs it whole, skips the line", freeHost(sharing(1, y, 4)), with(newcomer(x, 0), noPlace), mayGo},
+		{"no place, skips the line", freeHost(exclusive(1, y), sharer(2, x, 4)), with(newcomer(x, 4), noPlace), mayGo},
+		{"no place, needs it whole, skips the line", freeHost(sharer(1, y, 4)), with(newcomer(x, 0), noPlace), mayGo},
 		{"no place, host full", sharedHost(full), with(newcomer(x, 4), noPlace), WaitFull},
-		{"no place, another run comes back to the directory", freeHost(comingBack(sharing(1, x, 4))), with(newcomer(x, 4), noPlace), WaitSameDir},
+		{"no place, another run comes back to the directory", freeHost(comingBack(sharer(1, x, 4))), with(newcomer(x, 4), noPlace), WaitSameDir},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -224,63 +224,63 @@ func TestAdmit_WholeQueues(t *testing.T) {
 	}{
 		{
 			"an exclusive run behind three sharing ones isn't passed",
-			freeHost(sharing(1, "/1", 4), sharing(2, "/2", 4), sharing(3, "/3", 4), exclusive(4, x), sharing(5, y, 4)),
+			freeHost(sharer(1, "/1", 4), sharer(2, "/2", 4), sharer(3, "/3", 4), exclusive(4, x), sharer(5, y, 4)),
 			[]int{1, 2, 3},
 		},
 		{
 			"a run whose directory is in use is passed",
-			sharedHost([]string{x}, exclusive(1, x), sharing(2, y, 4), sharing(3, z, 4)),
+			sharedHost([]string{x}, exclusive(1, x), sharer(2, y, 4), sharer(3, z, 4)),
 			[]int{2, 3},
 		},
 		{
 			"a run whose directory is coming back is passed",
-			freeHost(exclusive(1, x), sharing(2, y, 4), comingBack(sharing(3, x, 4))),
+			freeHost(exclusive(1, x), sharer(2, y, 4), comingBack(sharer(3, x, 4))),
 			[]int{2, 3},
 		},
 		{
 			// The older rr waits for 1, which waits for the run in x.
 			"an older rr that's stuck is passed",
-			sharedHost([]string{x}, sharing(1, x, 4), olderRR(2, y), sharing(3, z, 4)),
+			sharedHost([]string{x}, sharer(1, x, 4), olderRR(2, y), sharer(3, z, 4)),
 			[]int{3},
 		},
 		{
 			"an older rr isn't passed once the run ahead of it can go",
-			sharedHost([]string{z}, sharing(1, x, 4), olderRR(2, y), sharing(3, "/3", 4)),
+			sharedHost([]string{z}, sharer(1, x, 4), olderRR(2, y), sharer(3, "/3", 4)),
 			[]int{1},
 		},
 		{
 			// The older rr sees that 1 is held back, and passes it.
 			"an older rr that can tell isn't stuck",
-			freeHost(sharing(1, x, 4), olderRR(2, y), comingBack(sharing(3, x, 4))),
+			freeHost(sharer(1, x, 4), olderRR(2, y), comingBack(sharer(3, x, 4))),
 			[]int{2},
 		},
 		{
 			"one from before tickets had a directory can't tell",
-			freeHost(sharing(1, x, 4), oldestRR(2), comingBack(sharing(3, x, 4))),
+			freeHost(sharer(1, x, 4), oldestRR(2), comingBack(sharer(3, x, 4))),
 			[]int{3},
 		},
 		{
 			// 2 can't tell that 1 is held back, because its directory isn't the
 			// same but around the one that's coming back.
 			"old, exclusive and resuming runs of overlapping directories",
-			freeHost(exclusive(1, "/rr"), olderRR(2, "/rr"), comingBack(sharing(3, x, 4)), sharing(4, x+"/sub", 4)),
+			freeHost(exclusive(1, "/rr"), olderRR(2, "/rr"), comingBack(sharer(3, x, 4)), sharer(4, x+"/sub", 4)),
 			[]int{3},
 		},
 		{
 			// 3 waits for 2, and can't tell that 2 waits for 1.
 			"an older rr comes back behind runs that wait for each other",
-			freeHost(exclusive(1, "/rr"), sharing(2, x, 4), comingBack(olderRR(3, "/rr"))),
+			freeHost(exclusive(1, "/rr"), sharer(2, x, 4), comingBack(olderRR(3, "/rr"))),
 			[]int{2},
 		},
 		{
 			// 1 is held back by 3, and it counts on another host anyway.
 			"a run inside the directory of one that counts on another host passes it",
-			freeHost(elsewhere(exclusive(1, "/rr")), exclusive(2, y), comingBack(sharing(3, x, 4))),
+			freeHost(elsewhere(exclusive(1, "/rr")), exclusive(2, y), comingBack(sharer(3, x, 4))),
 			[]int{2},
 		},
 		{
 			"later runs inside a directory don't pass the one that waits for it",
-			sharedHost([]string{x}, sharing(1, "/rr", 4), sharing(2, y, 4), sharing(3, "/3", 4)),
+			sharedHost([]string{x}, sharer(1, "/rr", 4), sharer(2, y, 4), sharer(3, "/3", 4)),
 			[]int{3},
 		},
 	}
@@ -350,13 +350,13 @@ func TestUsage_FreeSlots(t *testing.T) {
 		{"free", freeHost(), 4, 4},
 		{"free, one slot", freeHost(), 1, 1},
 		{"free, one slot, someone waits", freeHost(exclusive(1, y)), 1, 0},
-		{"free, two wait for a slot", freeHost(sharing(1, "/1", 4), sharing(2, "/2", 4)), 4, 2},
+		{"free, two wait for a slot", freeHost(sharer(1, "/1", 4), sharer(2, "/2", 4)), 4, 2},
 		{"free, an exclusive run waits", freeHost(exclusive(1, y)), 4, 0},
 		{"one run has it", wholeHost(), 4, 0},
 		{"shared", sharedHost([]string{"/1"}), 4, 3},
-		{"shared, one waits for a slot", sharedHost([]string{"/1"}, sharing(1, y, 4)), 4, 2},
-		{"shared, one waits for a directory in use", sharedHost([]string{"/1"}, sharing(1, "/1", 4)), 4, 3},
-		{"shared, every slot is promised", sharedHost([]string{"/1", "/2", "/3"}, sharing(1, y, 4)), 4, 0},
+		{"shared, one waits for a slot", sharedHost([]string{"/1"}, sharer(1, y, 4)), 4, 2},
+		{"shared, one waits for a directory in use", sharedHost([]string{"/1"}, sharer(1, "/1", 4)), 4, 3},
+		{"shared, every slot is promised", sharedHost([]string{"/1", "/2", "/3"}, sharer(1, y, 4)), 4, 0},
 		{"shared at another value", sharedHost([]string{"/1"}), 3, 0},
 		{"shared, its directory is in use", sharedHost([]string{x}), 4, 0},
 	}
@@ -464,9 +464,9 @@ func (sim *lineSim) arrive() *simRun {
 	var ticket ticketState
 	switch kind := sim.rng.Intn(10); {
 	case kind < 5:
-		ticket = sharing(sim.arrivals, dir, 4)
+		ticket = sharer(sim.arrivals, dir, 4)
 	case kind < 6:
-		ticket = sharing(sim.arrivals, dir, 2)
+		ticket = sharer(sim.arrivals, dir, 2)
 	case kind < 7:
 		ticket = exclusive(sim.arrivals, dir)
 	case kind < 8:
