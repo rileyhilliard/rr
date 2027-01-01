@@ -533,8 +533,7 @@ func TestQueue_WorksInEveryShell(t *testing.T) {
 
 			waiter := JoinQueue(t.Context(), other, cfg, `printf '%s\n' "it's"`)
 			sameDir := JoinQueue(t.Context(), repo, cfg, "same directory")
-			runs, err := ListQueue(repo, cfg)
-			require.NoError(t, err)
+			runs := waitingFor(t, repo, cfg)
 			require.Len(t, runs, 2)
 			assert.ElementsMatch(t, []string{`printf '%s\n' "it's"`, "same directory"}, []string{runs[0].Command, runs[1].Command})
 

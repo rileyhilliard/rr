@@ -389,6 +389,19 @@ func TestShare_EmptyLockIsRemoved(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(LockDir(cfg), "shared"))
 }
 
+// An older rr was cut short while it deleted a shared lock, and left only the
+// info.json that stands for all its runs. That goes stale like a run does.
+func TestShare_RestOfASharedLockGoesStale(t *testing.T) {
+	cfg, _ := freeLocalLock(t, time.Second)
+	hold(t, cfg, slotsIn(otherDir, 2))
+	for _, name := range []string{"runs", "shared"} {
+		require.NoError(t, os.RemoveAll(filepath.Join(LockDir(cfg), name)))
+	}
+	assert.Equal(t, WaitHeld, refused(t, cfg, slotsIn(repoDir, 2)).Reason)
+	makeStale(t, cfg)
+	assert.True(t, hold(t, cfg, slotsIn(repoDir, 2)).Shared())
+}
+
 // Without knowing the directory, a sharing run could get into another one's. A
 // run that has the host to itself can't.
 func TestShare_HostCannotResolveTheDirectory(t *testing.T) {

@@ -225,11 +225,6 @@ func hostsForUnlockAll(globalCfg *config.GlobalConfig) []string {
 	return names
 }
 
-// unlockHost releases every run on a single host.
-func unlockHost(hostName string, hostCfg config.Host, lockCfg config.LockConfig, showSpinner bool) hostUnlockOutcome {
-	return unlockRuns(hostName, hostCfg, lockCfg, nil, showSpinner)
-}
-
 // unlockRuns connects to a single host and releases every run there, or only the
 // one with slot if that's set.
 func unlockRuns(hostName string, hostCfg config.Host, lockCfg config.LockConfig, slot *int, showSpinner bool) hostUnlockOutcome {

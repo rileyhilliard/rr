@@ -227,3 +227,27 @@ func TestGuardRemoval_LeavesTheScriptOfAWholeHostAlone(t *testing.T) {
 	assert.Equal(t, moveAway, held.GuardRemoval(`"$1/$2"`, moveAway, dirInUse))
 	assert.Equal(t, moveAway, (*Lock)(nil).GuardRemoval(`"$1/$2"`, moveAway, dirInUse))
 }
+
+// GuardRemoval compares the host's info.json with what the run knows about
+// itself. They have to agree after everything a run changes in it, or cleaning up
+// would silently stop on shared hosts.
+func TestGuardRemoval_KnowsARunThatChangedItsInfo(t *testing.T) {
+	cfg, _ := freeLocalLock(t, time.Second)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for _, name := range []string{"self", "other", "gone"} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, name), 0o755))
+	}
+	held := hold(t, cfg, slotsIn(filepath.Join(root, "self"), 2))
+	hold(t, cfg, slotsIn(filepath.Join(root, "other"), 2))
+	require.NoError(t, held.UpdateCommand(`echo 'a\tb' "$HOME" <x>`))
+	require.NoError(t, held.SetJobPGID(4242))
+
+	for name, want := range map[string]int{"gone": 0, "other": dirInUse} {
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", held.GuardRemoval(`"$1/$2"`, moveAway, dirInUse), "rr", root, name)
+		output, _ := cmd.CombinedOutput()
+		assert.Equal(t, want, cmd.ProcessState.ExitCode(), "%s: %s", name, output)
+	}
+	assert.NoDirExists(t, filepath.Join(root, "gone"))
+	assert.DirExists(t, filepath.Join(root, "other"))
+}

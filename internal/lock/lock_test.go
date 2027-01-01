@@ -195,37 +195,6 @@ func TestLock_ReleaseEmptyConn(t *testing.T) {
 	}
 }
 
-// TestStaleDetection tests the stale lock detection logic conceptually.
-// The actual isLockStale function requires an SSH connection, so we test
-// the LockInfo.Age() function which it relies on.
-func TestStaleDetection(t *testing.T) {
-	// A lock started 15 minutes ago
-	oldInfo := &LockInfo{
-		User:     "someone",
-		Hostname: "somewhere",
-		Started:  time.Now().Add(-15 * time.Minute),
-		PID:      1234,
-	}
-
-	// With a 10-minute stale threshold, this should be stale
-	staleThreshold := 10 * time.Minute
-	if oldInfo.Age() <= staleThreshold {
-		t.Errorf("Expected age %v to exceed stale threshold %v", oldInfo.Age(), staleThreshold)
-	}
-
-	// A lock started 5 minutes ago should not be stale
-	recentInfo := &LockInfo{
-		User:     "someone",
-		Hostname: "somewhere",
-		Started:  time.Now().Add(-5 * time.Minute),
-		PID:      1234,
-	}
-
-	if recentInfo.Age() > staleThreshold {
-		t.Errorf("Expected age %v to not exceed stale threshold %v", recentInfo.Age(), staleThreshold)
-	}
-}
-
 // TestAcquireNoConnection tests that Acquire returns an error when there's no connection.
 func TestAcquireNoConnection(t *testing.T) {
 	cfg := config.LockConfig{
@@ -238,22 +207,6 @@ func TestAcquireNoConnection(t *testing.T) {
 	_, err := Acquire(nil, cfg, "")
 	if err == nil {
 		t.Error("Expected error when Acquire called with nil connection")
-	}
-}
-
-// TestForceReleaseNoConnection tests that ForceRelease returns an error when there's no connection.
-func TestForceReleaseNoConnection(t *testing.T) {
-	err := ForceRelease(nil, "/tmp/test.lock")
-	if err == nil {
-		t.Error("Expected error when ForceRelease called with nil connection")
-	}
-}
-
-// TestHolderNoConnection tests that Holder returns a sensible string when there's no connection.
-func TestHolderNoConnection(t *testing.T) {
-	result := Holder(nil, "/tmp/test.lock")
-	if result != "unknown (no connection)" {
-		t.Errorf("Holder() with nil connection = %q, want %q", result, "unknown (no connection)")
 	}
 }
 
@@ -511,111 +464,6 @@ func TestRelease_Success(t *testing.T) {
 
 	// Verify lock is gone
 	assert.False(t, mock.GetFS().Exists("/tmp/rr.lock"))
-}
-
-func TestForceRelease_Success(t *testing.T) {
-	conn, mock := newMockConnection("testhost")
-
-	// Create a lock manually
-	mock.GetFS().Mkdir("/tmp/rr.lock")
-	mock.GetFS().WriteFile("/tmp/rr.lock/info.json", []byte(`{"user":"someone"}`))
-
-	// Force release
-	err := ForceRelease(conn, "/tmp/rr.lock")
-	require.NoError(t, err)
-
-	// Verify lock is gone
-	assert.False(t, mock.GetFS().Exists("/tmp/rr.lock"))
-}
-
-func TestHolder_ReturnsInfo(t *testing.T) {
-	conn, mock := newMockConnection("testhost")
-
-	// Create a lock with info
-	mock.GetFS().Mkdir("/tmp/rr.lock")
-	info := &LockInfo{
-		User:     "alice",
-		Hostname: "wonderland",
-		Started:  time.Now(),
-		PID:      42,
-	}
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().WriteFile("/tmp/rr.lock/info.json", infoJSON)
-
-	// Get holder
-	holder := Holder(conn, "/tmp/rr.lock")
-	assert.Contains(t, holder, "alice")
-	assert.Contains(t, holder, "wonderland")
-}
-
-func TestHolder_UnknownWhenNoFile(t *testing.T) {
-	conn, _ := newMockConnection("testhost")
-
-	holder := Holder(conn, "/tmp/nonexistent.lock")
-	assert.Equal(t, "unknown", holder)
-}
-
-func TestIsLockStale_True(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// Create old lock info
-	info := &LockInfo{
-		User:     "old",
-		Hostname: "oldhost",
-		Started:  time.Now().Add(-1 * time.Hour),
-		PID:      1234,
-	}
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().WriteFile("/tmp/info.json", infoJSON)
-
-	// Check staleness with 10-minute threshold
-	stale := isLockStale(mock, "/tmp/info.json", 10*time.Minute)
-	assert.True(t, stale)
-}
-
-func TestIsLockStale_False(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// Create recent lock info
-	info := &LockInfo{
-		User:     "recent",
-		Hostname: "host",
-		Started:  time.Now().Add(-1 * time.Minute),
-		PID:      1234,
-	}
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().WriteFile("/tmp/info.json", infoJSON)
-
-	// Check staleness with 10-minute threshold
-	stale := isLockStale(mock, "/tmp/info.json", 10*time.Minute)
-	assert.False(t, stale)
-}
-
-func TestIsLockStale_ZeroThreshold(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// With zero threshold, should always return false
-	stale := isLockStale(mock, "/tmp/info.json", 0)
-	assert.False(t, stale)
-}
-
-func TestIsLockStale_FileNotFound(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// When file doesn't exist, should return false (not stale)
-	stale := isLockStale(mock, "/tmp/nonexistent.json", 10*time.Minute)
-	assert.False(t, stale)
-}
-
-func TestReadLockHolder_InvalidJSON(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// Write invalid JSON
-	mock.GetFS().WriteFile("/tmp/info.json", []byte("not json {"))
-
-	// Should fall back to raw content
-	holder := readLockHolder(mock, "/tmp/info.json")
-	assert.Contains(t, holder, "not json")
 }
 
 func TestAcquire_CustomDir(t *testing.T) {
@@ -909,30 +757,6 @@ func TestTryAcquire_DoesNotBlock(t *testing.T) {
 // IsLocked tests
 // ============================================================================
 
-func TestIsLocked_True(t *testing.T) {
-	conn, mock := newMockConnection("testhost")
-
-	// Create a lock
-	mock.GetFS().Mkdir("/tmp/rr.lock")
-	info := &LockInfo{
-		User:     "holder",
-		Hostname: "holderhost",
-		Started:  time.Now(),
-		PID:      1234,
-	}
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().WriteFile("/tmp/rr.lock/info.json", infoJSON)
-
-	cfg := config.LockConfig{
-		Enabled: true,
-		Stale:   10 * time.Minute,
-		Dir:     "/tmp",
-	}
-
-	locked := IsLocked(conn, cfg)
-	assert.True(t, locked)
-}
-
 func TestIsLocked_False_NoLock(t *testing.T) {
 	conn, _ := newMockConnection("testhost")
 
@@ -986,31 +810,6 @@ func TestIsLocked_NoConnection(t *testing.T) {
 // ============================================================================
 // GetLockHolder tests
 // ============================================================================
-
-func TestGetLockHolder_ReturnsHolder(t *testing.T) {
-	conn, mock := newMockConnection("testhost")
-
-	// Create a lock
-	mock.GetFS().Mkdir("/tmp/rr.lock")
-	info := &LockInfo{
-		User:     "alice",
-		Hostname: "wonderland",
-		Started:  time.Now(),
-		PID:      42,
-	}
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().WriteFile("/tmp/rr.lock/info.json", infoJSON)
-
-	cfg := config.LockConfig{
-		Enabled: true,
-		Stale:   10 * time.Minute,
-		Dir:     "/tmp",
-	}
-
-	holder := GetLockHolder(conn, cfg)
-	assert.Contains(t, holder, "alice")
-	assert.Contains(t, holder, "wonderland")
-}
 
 func TestGetLockHolder_EmptyWhenNoLock(t *testing.T) {
 	conn, _ := newMockConnection("testhost")
@@ -1127,57 +926,6 @@ func TestLock_Release_StopsHeartbeat(t *testing.T) {
 	err = l.Release()
 	require.NoError(t, err)
 	assert.False(t, mock.GetFS().Exists("/tmp/rr.lock"))
-}
-
-func TestIsLockStale_MtimeBased(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// Set up stat to return a recent mtime (not stale)
-	recentMtime := time.Now().Unix()
-	mock.SetCommandResponse(`.*stat.*`, sshtesting.CommandResponse{
-		Stdout:   []byte(fmt.Sprintf("%d %d\n", recentMtime, time.Now().Unix())),
-		ExitCode: 0,
-	})
-
-	stale := isLockStale(mock, "/tmp/info.json", 3*time.Minute)
-	assert.False(t, stale)
-}
-
-func TestIsLockStale_MtimeBased_Stale(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// Set up stat to return an old mtime (stale)
-	oldMtime := time.Now().Add(-10 * time.Minute).Unix()
-	mock.SetCommandResponse(`.*stat.*`, sshtesting.CommandResponse{
-		Stdout:   []byte(fmt.Sprintf("%d %d\n", oldMtime, time.Now().Unix())),
-		ExitCode: 0,
-	})
-
-	stale := isLockStale(mock, "/tmp/info.json", 3*time.Minute)
-	assert.True(t, stale)
-}
-
-func TestIsLockStale_FallbackToStarted(t *testing.T) {
-	mock := sshtesting.NewMockClient("testhost")
-
-	// Stat returns 0 (can't determine mtime), fallback to Started
-	mock.SetCommandResponse(`.*stat.*`, sshtesting.CommandResponse{
-		Stdout:   []byte(fmt.Sprintf("0 %d\n", time.Now().Unix())),
-		ExitCode: 0,
-	})
-
-	// Create old lock info
-	info := &LockInfo{
-		User:     "old",
-		Hostname: "oldhost",
-		Started:  time.Now().Add(-1 * time.Hour),
-		PID:      1234,
-	}
-	infoJSON, _ := info.Marshal()
-	mock.GetFS().WriteFile("/tmp/info.json", infoJSON)
-
-	stale := isLockStale(mock, "/tmp/info.json", 10*time.Minute)
-	assert.True(t, stale)
 }
 
 func TestAcquire_AliveLocalHolderNotStolen(t *testing.T) {

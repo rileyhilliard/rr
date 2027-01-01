@@ -354,9 +354,9 @@ func testStalledHostDuringWait(t *testing.T) {
 	require.NoError(t, err)
 	ctx.Conn, ctx.Lock = result.conn, result.lock
 	assert.Equal(t, "free", result.conn.Name)
-	queue, err := lock.ListQueue(result.conn, cfg)
+	usage, err := lock.ReadUsage(result.conn, cfg)
 	require.NoError(t, err)
-	assert.Empty(t, queue)
+	assert.Empty(t, usage.Waiting)
 	events := parseEvents(t, stderr)
 	checkSkippedHost(t, events, "hung", "SSH_TIMEOUT")
 	waiting := eventsWith(events, "connect", "waiting")

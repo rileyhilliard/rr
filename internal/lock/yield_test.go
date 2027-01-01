@@ -180,9 +180,7 @@ func TestYield_ListedAsResuming(t *testing.T) {
 
 	var runs []QueuedRun
 	_, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(Wait) {
-		var listErr error
-		runs, listErr = ListQueue(other, cfg)
-		assert.NoError(t, listErr)
+		runs = waitingFor(t, other, cfg)
 		useHost(t, other, cfg, waiter)
 	}))
 	require.NoError(t, err)

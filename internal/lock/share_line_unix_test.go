@@ -60,8 +60,11 @@ func olderTries(t *testing.T, cfg config.LockConfig) bool {
 	t.Helper()
 	a := background(connIn(thirdDir))
 	file := filepath.Join(LockDir(cfg), "info.json")
-	if holder, err := os.ReadFile(file); err == nil && a.isLockStale(file, cfg.Stale) {
-		_, _, err := a.removeLockHeldBy(LockDir(cfg), holder, cfg.Stale, stopJobs)
+	info, err := os.Stat(file)
+	if err == nil && time.Since(info.ModTime()) > cfg.Stale {
+		holder, err := os.ReadFile(file)
+		require.NoError(t, err)
+		_, _, err = a.removeLockHeldBy(LockDir(cfg), holder, cfg.Stale, stopJobs)
 		require.NoError(t, err)
 	}
 	taken, err := a.takeFreeLock(cfg, &LockInfo{Command: "older"}, false)

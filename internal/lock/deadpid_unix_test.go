@@ -236,8 +236,7 @@ func TestQueue_KilledWaiterLosesItsPlace(t *testing.T) {
 			name := fmt.Sprintf("1000000000-%d-0a1b2c3d%s-w%s", tt.pid, tt.machine, dirHash(otherDir))
 			writeTicket(t, cfg, name, "")
 
-			waiting, err := ListQueue(conn, cfg)
-			require.NoError(t, err)
+			waiting := waitingFor(t, conn, cfg)
 			next, err := TryAcquire(conn, cfg, "next")
 			if tt.gone {
 				assert.Empty(t, waiting)

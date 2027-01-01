@@ -538,16 +538,6 @@ func (l *Lock) writeInfo(a *asker) error {
 	return nil
 }
 
-// ForceRelease forcibly removes a lock directory, regardless of who holds it.
-// Use with caution - this should only be used for stuck or abandoned locks.
-func ForceRelease(conn *host.Connection, lockDir string) error {
-	if err := host.ValidateConnectionForLock(conn); err != nil {
-		return err
-	}
-
-	return background(conn).forceRemove(lockDir)
-}
-
 // LockDir returns the lock directory path for a given config.
 // This is useful for unlock commands and monitoring.
 func LockDir(cfg config.LockConfig) string {
@@ -556,76 +546,6 @@ func LockDir(cfg config.LockConfig) string {
 		baseDir = "/tmp"
 	}
 	return filepath.Join(baseDir, "rr.lock")
-}
-
-// isLockStale checks if the lock's info file is older than the stale threshold.
-//
-// Stale detection prevents orphaned locks from permanently blocking the remote.
-// If a process crashes or loses network before releasing, the lock would persist
-// forever without this mechanism.
-//
-// Primary check: file mtime via stat. With heartbeat enabled, the holder
-// touches info.json every 30s, so mtime reflects when the holder was last
-// alive. The host works out both times, since this machine's clock can differ
-// from its by more than the threshold. Falls back to the Started timestamp in
-// info.json for backwards compatibility with locks created before heartbeat
-// support.
-//
-// We err on the side of "not stale" when we can't read the file - better to
-// wait for a lock that might be legitimate than to break into an active one.
-//
-// A holder on this machine whose recorded job is still running is
-// never stale, whatever the mtime: its rr may be dead, but its job isn't.
-func (a *asker) isLockStale(infoFile string, staleThreshold time.Duration) bool {
-	if staleThreshold <= 0 {
-		return false
-	}
-
-	// Try mtime-based check first (works with heartbeat)
-	statCmd := fmt.Sprintf("f=%q; m=$(%s); echo \"$m $(date +%%s)\"", infoFile, mtimeOf("$f"))
-	answer, err := a.ask(statCmd)
-	debugf("isLockStale: stat cmd exitCode=%d, err=%v, stdout=%q", answer.ExitCode, err, string(answer.Stdout))
-
-	if err == nil && answer.ExitCode == 0 {
-		var mtime, now int64
-		if _, scanErr := fmt.Sscan(string(answer.Stdout), &mtime, &now); scanErr == nil && mtime > 0 {
-			age := time.Duration(now-mtime) * time.Second
-			isStale := age > staleThreshold
-			debugf("isLockStale: mtime-based age=%s, threshold=%s, isStale=%v", age, staleThreshold, isStale)
-			return isStale && !a.holderHasLiveLocalJob(infoFile)
-		}
-	}
-
-	// Fallback: parse info.json and check Started timestamp
-	catCmd := fmt.Sprintf("cat %q", infoFile)
-	answer, err = a.ask(catCmd)
-	debugf("isLockStale: fallback cat cmd=%q, exitCode=%d, err=%v", catCmd, answer.ExitCode, err)
-	if err != nil || answer.ExitCode != 0 {
-		debugf("isLockStale: cannot read info file, assuming not stale")
-		return false
-	}
-
-	info, err := ParseLockInfo(answer.Stdout)
-	if err != nil {
-		debugf("isLockStale: failed to parse lock info: %v", err)
-		return false
-	}
-
-	isStale := info.Age() > staleThreshold && !info.HasLiveLocalJob()
-	debugf("isLockStale: fallback age=%s, threshold=%s, isStale=%v", info.Age(), staleThreshold, isStale)
-	return isStale
-}
-
-// holderHasLiveLocalJob reports whether the lock's holder recorded a job on
-// this machine that is still running (see LockInfo.HasLiveLocalJob). It's
-// only asked once a lock looks stale, so a fresh lock costs no extra read.
-func (a *asker) holderHasLiveLocalJob(infoFile string) bool {
-	info, err := a.readLockInfo(infoFile)
-	if err != nil || !info.HasLiveLocalJob() {
-		return false
-	}
-	debugf("isLockStale: a job of the holder is still running on this machine, not stale")
-	return true
 }
 
 // createBaseDir makes lock.dir, which holds the lock directory, if it isn't
@@ -639,46 +559,6 @@ func (a *asker) createBaseDir(baseDir string) error {
 		return lockFailedError(a.conn.Name, "create the lock directory", baseDir, answer.ExitCode, answer.Stderr)
 	}
 	return nil
-}
-
-// readRawLockInfo reads the lock info file as it is.
-func (a *asker) readRawLockInfo(infoFile string) ([]byte, error) {
-	answer, err := a.ask(fmt.Sprintf("cat %q 2>/dev/null", infoFile))
-	if err != nil {
-		return nil, err
-	}
-	if answer.ExitCode != 0 {
-		return nil, errors.New(errors.ErrLockFailed, "lock info file not readable", "")
-	}
-	return answer.Stdout, nil
-}
-
-// readLockInfo reads and parses the lock info file.
-func (a *asker) readLockInfo(infoFile string) (*LockInfo, error) {
-	content, err := a.readRawLockInfo(infoFile)
-	if err != nil {
-		return nil, err
-	}
-	return ParseLockInfo(content)
-}
-
-// describeLockHolder returns a rich holder description (command, age,
-// same-machine) when the info file parses, falling back to the basic
-// user@host string otherwise.
-func (a *asker) describeLockHolder(infoFile string) string {
-	if info, err := a.readLockInfo(infoFile); err == nil {
-		return info.Describe()
-	}
-	return a.readLockHolder(infoFile)
-}
-
-// readLockHolder reads the lock info file and returns a description of the holder.
-func (a *asker) readLockHolder(infoFile string) string {
-	content, err := a.readRawLockInfo(infoFile)
-	if err != nil {
-		return "unknown"
-	}
-	return holderName(content)
 }
 
 // holderName describes the holder that an info file with this content names,
