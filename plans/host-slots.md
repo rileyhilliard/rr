@@ -285,6 +285,7 @@ Depends on: phase 3
 - Two existing bugs from the RFC are fixed in the first two commits.
 - 1b accepted: a run is also set aside behind an earlier ticket whose directory overlaps its own, or a run in /a could starve behind /a/b and /a/c. `demand` judges the line as it will be once the run has yielded. `Wait.Describe` is a phrase that follows "Waiting up to 5m for".
 - Lane 2d started before phase 1 was done: it needs only the on-disk layout. Its base is the commit named in its prompt, not phase 2's scaffold.
+- 2d accepted: in the monitor's JSON a run with the whole host reports `slots: 1` and `runs[0].slots: [0]`. `rr ps` (2b) must report the same. The worktree warning mentions slots only for hosts that have more than one.
 - The prototype shell in `plans/host-slots-prototype/` is for lane 1a and goes away before the PR, as does this plan.
 
 ## Follow-ups
