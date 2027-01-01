@@ -41,7 +41,14 @@ func TestHostSlots(t *testing.T) {
 		{name: "several", slots: "4", want: 4},
 		{name: "zero", slots: "0", wantErr: "host 'runner' has slots: 0"},
 		{name: "negative", slots: "-2", wantErr: "host 'runner' has slots: -2"},
-		{name: "not a number", slots: "many", wantErr: "Slots"},
+		{name: "quoted", slots: `"2"`, want: 2},
+		{name: "no value", slots: "null", want: 1},
+		{name: "not a number", slots: "many", wantErr: `'hosts[runner]' slots is "many", but it needs to be a whole number, 1 or more`},
+		{name: "empty", slots: `""`, wantErr: `'hosts[runner]' slots is ""`},
+		{name: "a fraction", slots: "2.5", wantErr: "'hosts[runner]' slots is 2.5"},
+		{name: "a fraction under one", slots: "0.5", wantErr: "'hosts[runner]' slots is 0.5"},
+		{name: "a boolean", slots: "true", wantErr: "'hosts[runner]' slots is true"},
+		{name: "no limit", slots: ".inf", wantErr: "'hosts[runner]' slots is +Inf"},
 	}
 	for kind, settings := range kinds {
 		for _, tt := range tests {
