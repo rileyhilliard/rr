@@ -87,24 +87,36 @@ func TestSlots_PsAndUnlockOfOneSlot(t *testing.T) {
 	h.requireHostFree()
 }
 
-// A sync removes the directory of a worktree that's gone, but not while a run
+// Every sync removes the directory of a worktree that's gone, but not while a run
 // still works in it.
 func TestSlots_SyncLeavesADirectoryInUse(t *testing.T) {
-	h := newSlotHost(t, "")
-	laptop := h.machine(2)
-	inUse := laptop.startJob(h.worktree("a"), "a")
-	h.waitStarted("a")
-	h.git("worktree", "remove", "--force", "a")
-	remoteDirs := func() string { return h.exec("ls %s/src", h.base) }
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"rr sync", []string{"sync"}},
+		{"the sync of a run", []string{"run", "true"}},
+		{"the sync of a parallel run", []string{"both"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newSlotHost(t, "tasks:\n  one: {run: 'true'}\n  two: {run: 'true'}\n  both: {parallel: [one, two]}\n")
+			laptop := h.machine(2)
+			inUse := laptop.startJob(h.worktree("a"), "a")
+			h.waitStarted("a")
+			h.git("worktree", "remove", "--force", "a")
+			remoteDirs := func() string { return h.exec("ls %s/src", h.base) }
 
-	laptop.start(h.repo, "sync").requireSuccess()
-	assert.Equal(t, "app\napp@a\n", remoteDirs())
+			laptop.start(h.repo, tt.args...).requireSuccess()
+			assert.Equal(t, "app\napp@a\n", remoteDirs())
 
-	h.finish("a")
-	inUse.requireSuccess()
-	laptop.start(h.repo, "sync").requireSuccess()
-	assert.Equal(t, "app\n", remoteDirs(), "nobody needs it any more")
-	h.requireHostFree()
+			h.finish("a")
+			inUse.requireSuccess()
+			laptop.start(h.repo, tt.args...).requireSuccess()
+			assert.Equal(t, "app\n", remoteDirs(), "nobody needs it any more")
+			h.requireHostFree()
+		})
+	}
 }
 
 // A sharded run uses the free slots, up to the number of commands that one SSH
