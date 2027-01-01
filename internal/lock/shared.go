@@ -182,12 +182,17 @@ func (a *asker) changeShared(action, cmd string) (said string, ok bool, err erro
 // sharedError is the error for a change to the shared lock that the host
 // couldn't make.
 func sharedError(hostName, action string, answer host.Answer) error {
-	if answer.ExitCode == exitMutexBusy {
+	reason := strings.TrimSpace(string(answer.Stderr))
+	if answer.ExitCode == exitMutexBusy && reason == "" {
 		return errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't %s on %s: another run has been changing the lock there for too long", action, hostName),
 			"Try again in a minute. If that doesn't help, look on the host for a stopped process whose pid is in one of the rr.mutex files in lock.dir.")
 	}
-	reason := strings.TrimSpace(string(answer.Stderr))
+	if answer.ExitCode == exitMutexBusy {
+		return errors.New(errors.ErrLockFailed,
+			fmt.Sprintf("Couldn't %s on %s: %s", action, hostName, reason),
+			"Try again in a minute. What a killed run left behind doesn't count any more by then.")
+	}
 	if reason == "" {
 		reason = fmt.Sprintf("the command exited %d", answer.ExitCode)
 	}
