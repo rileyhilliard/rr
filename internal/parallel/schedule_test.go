@@ -30,7 +30,7 @@ func namedTasks(names ...string) []TaskInfo {
 // mustTake takes host's next task and fails the test when there's none.
 func mustTake(t *testing.T, s *schedule, host string) *scheduledTask {
 	t.Helper()
-	task := s.take(host)
+	task := s.take(host, holdWhole)
 	require.NotNil(t, task, "%s has something to run", host)
 	return task
 }
@@ -39,7 +39,7 @@ func mustTake(t *testing.T, s *schedule, host string) *scheduledTask {
 // the order it got them.
 func runAll(s *schedule, host string) []string {
 	var names []string
-	for task := s.take(host); task != nil; task = s.take(host) {
+	for task := s.take(host, holdWhole); task != nil; task = s.take(host, holdWhole) {
 		names = append(names, task.Name)
 		s.finish(task)
 	}
@@ -125,17 +125,17 @@ func TestSchedule_StartOrder(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newSchedule(tt.tasks, []string{"a", "b"}, 0)
+			s := newSchedule(tt.tasks, []string{"a", "b"}, 0, nil)
 			assert.Equal(t, tt.want, runAll(s, "a"))
 		})
 	}
 }
 
 func TestSchedule_MaxRunningCountsTasksOnAllHosts(t *testing.T) {
-	s := newSchedule(namedTasks("one", "two", "three"), []string{"a", "b", "c"}, 2)
+	s := newSchedule(namedTasks("one", "two", "three"), []string{"a", "b", "c"}, 2, nil)
 	one := mustTake(t, s, "a")
 	mustTake(t, s, "b")
-	assert.Nil(t, s.take("c"), "two tasks already run")
+	assert.Nil(t, s.take("c", holdWhole), "two tasks already run")
 
 	s.finish(one)
 	assert.Equal(t, "three", mustTake(t, s, "c").Name, "a finished task frees its slot for any host")
@@ -145,11 +145,11 @@ func TestSchedule_PutBackGoesToTheFrontOfItsGroup(t *testing.T) {
 	tasks := append(namedTasks("one", "two", "three"),
 		TaskInfo{Name: "pinned-1", AllowedHosts: []string{"a", "b"}},
 		TaskInfo{Name: "pinned-2", AllowedHosts: []string{"a", "b"}})
-	s := newSchedule(tasks, []string{"a", "b"}, 0)
-	mustTake(t, s, "a")          // pinned-1
-	mustTake(t, s, "a")          // pinned-2
-	mustTake(t, s, "a")          // one
-	taken := mustTake(t, s, "a") // two
+	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4})
+	mustTakeShared(t, s, "a")          // pinned-1
+	mustTakeShared(t, s, "a")          // pinned-2
+	mustTakeShared(t, s, "a")          // one
+	taken := mustTakeShared(t, s, "a") // two
 	require.Equal(t, "two", taken.Name)
 
 	s.putBack(taken)
@@ -158,24 +158,24 @@ func TestSchedule_PutBackGoesToTheFrontOfItsGroup(t *testing.T) {
 
 func TestSchedule_PutBackUnpinnedStaysBehindPinned(t *testing.T) {
 	tasks := []TaskInfo{{Name: "anywhere"}, {Name: "for-b", AllowedHosts: []string{"b"}}}
-	s := newSchedule(tasks, []string{"a", "b"}, 0)
+	s := newSchedule(tasks, []string{"a", "b"}, 0, nil)
 	s.putBack(mustTake(t, s, "a"))
 	assert.Equal(t, []string{"for-b", "anywhere"}, runAll(s, "b"))
 }
 
 func TestSchedule_PutBackTwiceQueuesOnce(t *testing.T) {
-	s := newSchedule(namedTasks("one"), []string{"a"}, 0)
+	s := newSchedule(namedTasks("one"), []string{"a"}, 0, nil)
 	task := mustTake(t, s, "a")
 	s.putBack(task)
 	s.putBack(task)
 	assert.Equal(t, []string{"one"}, runAll(s, "a"))
 
 	s.putBack(task)
-	assert.Nil(t, s.take("a"), "a finished task can't come back")
+	assert.Nil(t, s.take("a", holdWhole), "a finished task can't come back")
 }
 
 func TestSchedule_ExcludeKeepsOnlyThatTaskOffThatHost(t *testing.T) {
-	s := newSchedule(namedTasks("needs-tool", "plain"), []string{"a", "b"}, 1)
+	s := newSchedule(namedTasks("needs-tool", "plain"), []string{"a", "b"}, 1, nil)
 	s.exclude(mustTake(t, s, "a"), "a", errNoTool)
 
 	assert.Empty(t, strandedCauses(s), "b can still run it")
@@ -184,12 +184,12 @@ func TestSchedule_ExcludeKeepsOnlyThatTaskOffThatHost(t *testing.T) {
 }
 
 func TestSchedule_DownHostGetsNothing(t *testing.T) {
-	s := newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0)
+	s := newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0, nil)
 	inHand := mustTake(t, s, "a")
 	s.markDown("a", errUnreachable)
 	s.putBack(inHand)
 
-	assert.Nil(t, s.take("a"))
+	assert.Nil(t, s.take("a", holdWhole))
 	assert.Empty(t, strandedCauses(s))
 	assert.Equal(t, []string{"one", "two"}, runAll(s, "b"))
 }
@@ -246,7 +246,7 @@ func TestSchedule_StrandedTasksCarryTheLatestCauseAmongTheirHosts(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newSchedule(tt.tasks, []string{"a", "b"}, 0)
+			s := newSchedule(tt.tasks, []string{"a", "b"}, 0, nil)
 			tt.fail(t, s)
 			assert.Equal(t, tt.want, strandedCauses(s))
 			assert.Empty(t, strandedCauses(s), "each is reported once")
@@ -255,7 +255,7 @@ func TestSchedule_StrandedTasksCarryTheLatestCauseAmongTheirHosts(t *testing.T) 
 }
 
 func TestSchedule_RunningTaskIsStrandedOnlyOnceItComesBack(t *testing.T) {
-	s := newSchedule(namedTasks("one"), []string{"a"}, 0)
+	s := newSchedule(namedTasks("one"), []string{"a"}, 0, nil)
 	task := mustTake(t, s, "a")
 	s.markDown("a", errUnreachable)
 	assert.Empty(t, strandedCauses(s), "it may still finish")
@@ -265,13 +265,14 @@ func TestSchedule_RunningTaskIsStrandedOnlyOnceItComesBack(t *testing.T) {
 }
 
 func TestSchedule_ChangesWakesWaiters(t *testing.T) {
-	newPair := func() *schedule { return newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0) }
+	newPair := func() *schedule { return newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 0, nil) }
 	changes := map[string]func(s *schedule, inHand *scheduledTask){
-		"take":     func(s *schedule, _ *scheduledTask) { s.take("a") },
+		"take":     func(s *schedule, _ *scheduledTask) { s.take("b", holdWhole) },
 		"finish":   func(s *schedule, inHand *scheduledTask) { s.finish(inHand) },
 		"putBack":  func(s *schedule, inHand *scheduledTask) { s.putBack(inHand) },
 		"exclude":  func(s *schedule, inHand *scheduledTask) { s.exclude(inHand, "a", errNoTool) },
 		"markDown": func(s *schedule, _ *scheduledTask) { s.markDown("a", errBusy) },
+		"heldUp":   func(s *schedule, _ *scheduledTask) { s.setHeldUp("b", true) },
 	}
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {
@@ -299,9 +300,9 @@ func TestSchedule_ChangesWakesWaiters(t *testing.T) {
 	})
 
 	t.Run("take with nothing to give", func(t *testing.T) {
-		s := newSchedule(nil, []string{"a"}, 0)
+		s := newSchedule(nil, []string{"a"}, 0, nil)
 		before := s.changes()
-		assert.Nil(t, s.take("a"))
+		assert.Nil(t, s.take("a", holdWhole))
 		assert.False(t, isClosed(before), "workers that find nothing don't wake each other")
 	})
 }
@@ -361,7 +362,7 @@ func TestSchedule_ConcurrentHostsSettleEachTaskOnce(t *testing.T) {
 			tasks[i].AllowedHosts = []string{"picky", "drops-late"}
 		}
 	}
-	s := newSchedule(tasks, hosts, maxRunning)
+	s := newSchedule(tasks, hosts, maxRunning, nil)
 	seen := &outcomes{perTask: make(map[string]int), running: make(map[string]bool)}
 
 	settleStranded := func() {
@@ -376,7 +377,7 @@ func TestSchedule_ConcurrentHostsSettleEachTaskOnce(t *testing.T) {
 			if seen.countSettled() == taskCount {
 				return
 			}
-			task := s.take(host)
+			task := s.take(host, holdWhole)
 			if task == nil {
 				<-changed
 				continue
@@ -441,26 +442,26 @@ func TestSchedule_FirstWorkers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, newSchedule(tt.tasks, []string{"a", "b", "c"}, tt.maxRunning).firstWorkers())
+			assert.Equal(t, tt.want, newSchedule(tt.tasks, []string{"a", "b", "c"}, tt.maxRunning, nil).firstWorkers())
 		})
 	}
 }
 
 func TestSchedule_SpareWorkers(t *testing.T) {
 	t.Run("one unused host at a time", func(t *testing.T) {
-		s := newSchedule(namedTasks("1", "2"), []string{"a", "b", "c"}, 1)
+		s := newSchedule(namedTasks("1", "2"), []string{"a", "b", "c"}, 1, nil)
 		require.Equal(t, []string{"a"}, s.firstWorkers())
 		assert.Equal(t, []string{"b"}, s.spareWorkers())
 		assert.Equal(t, []string{"c"}, s.spareWorkers())
 		assert.Empty(t, s.spareWorkers())
 	})
 	t.Run("none when nothing is pending for it", func(t *testing.T) {
-		s := newSchedule([]TaskInfo{{Name: "pinned", AllowedHosts: []string{"a"}}}, []string{"a", "b"}, 1)
+		s := newSchedule([]TaskInfo{{Name: "pinned", AllowedHosts: []string{"a"}}}, []string{"a", "b"}, 1, nil)
 		s.firstWorkers()
 		assert.Empty(t, s.spareWorkers())
 	})
 	t.Run("a task that lost its last worker comes first", func(t *testing.T) {
-		s := newSchedule([]TaskInfo{{Name: "any"}, {Name: "pinned", AllowedHosts: []string{"a", "c"}}}, []string{"a", "b", "c"}, 1)
+		s := newSchedule([]TaskInfo{{Name: "any"}, {Name: "pinned", AllowedHosts: []string{"a", "c"}}}, []string{"a", "b", "c"}, 1, nil)
 		s.firstWorkers()
 		s.markDown("a", errUnreachable)
 		assert.Equal(t, []string{"b", "c"}, s.spareWorkers())
@@ -468,26 +469,26 @@ func TestSchedule_SpareWorkers(t *testing.T) {
 }
 
 func TestSchedule_OutlookFor(t *testing.T) {
-	s := newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 1)
-	assert.Equal(t, workNow, s.outlookFor("a"))
+	s := newSchedule(namedTasks("one", "two"), []string{"a", "b"}, 1, nil)
+	assert.Equal(t, workNow, s.outlookFor("a", holdWhole))
 
 	one := mustTake(t, s, "a")
-	assert.Equal(t, mustWait, s.outlookFor("b"), "max_parallel is used up")
+	assert.Equal(t, mustWait, s.outlookFor("b", holdWhole), "max_parallel is used up")
 	next, ok := s.nextPending("b")
 	assert.True(t, ok, "it's still pending for b")
 	assert.Equal(t, "two", next.Name)
 	s.finish(one)
 
 	two := mustTake(t, s, "a")
-	assert.Equal(t, mustWait, s.outlookFor("b"), "a running task can come back")
+	assert.Equal(t, mustWait, s.outlookFor("b", holdWhole), "a running task can come back")
 	_, ok = s.nextPending("b")
 	assert.False(t, ok)
 	s.finish(two)
-	assert.Equal(t, nothingLeft, s.outlookFor("b"))
+	assert.Equal(t, nothingLeft, s.outlookFor("b", holdWhole))
 }
 
 func TestSchedule_TakeUnstartedLeavesRunningTasks(t *testing.T) {
-	s := newSchedule(namedTasks("one", "two"), []string{"a"}, 0)
+	s := newSchedule(namedTasks("one", "two"), []string{"a"}, 0, nil)
 	mustTake(t, s, "a")
 	s.markDown("a", errBusy)
 	unstarted := s.takeUnstarted()
@@ -521,7 +522,7 @@ func browserAndLint() []TaskInfo {
 // startedSchedule is a schedule whose hosts all have a worker.
 func startedSchedule(t *testing.T, tasks []TaskInfo, hosts ...string) *schedule {
 	t.Helper()
-	s := newSchedule(tasks, hosts, 0)
+	s := newSchedule(tasks, hosts, 0, nil)
 	require.Equal(t, hosts, s.firstWorkers())
 	return s
 }

@@ -1,0 +1,110 @@
+package parallel
+
+import "slices"
+
+// Whether a host may start a task now, above all one beside those it already
+// runs: that takes a free lane, no other host that needs the task more, and
+// pull paths that don't get in each other's way. Callers hold the schedule's mu.
+
+// nextToStart returns the index in pending of the task host may start now while
+// its lock is held as h, or -1 for none. It notes when only pull paths are in
+// the way (see keptApart).
+func (s *schedule) nextToStart(host string, h hold) int {
+	if s.atLimit() || !s.hasFreeLane(host, h) {
+		return -1
+	}
+	leftToOthers := s.leftToIdleHosts(host)
+	fits := func(task *scheduledTask) bool {
+		return s.canRun(task, host) && s.holdNeeded(task, host) == h && !leftToOthers(task)
+	}
+	next := s.nextAmong(host, func(task *scheduledTask) bool { return fits(task) && !s.pullsCollide(task, host) })
+	if next < 0 && h == holdShared && slices.ContainsFunc(s.pending, fits) {
+		s.pullsInTheWay = true
+	}
+	return next
+}
+
+// atLimit reports whether as many tasks run as may run at once, over all hosts.
+func (s *schedule) atLimit() bool {
+	return s.maxRunning > 0 && len(s.running) >= s.maxRunning
+}
+
+// hasFreeLane reports whether host may run one more task with its lock held as
+// h. A task that needs the whole host runs beside no other.
+func (s *schedule) hasFreeLane(host string, h hold) bool {
+	busy := 0
+	for task, on := range s.running {
+		if on.host != host {
+			continue
+		}
+		if h == holdWhole || s.holdNeeded(task, host) == holdWhole {
+			return false
+		}
+		busy++
+	}
+	return busy < s.lanesOn(host)
+}
+
+// runsNothing reports whether host has no running task.
+func (s *schedule) runsNothing(host string) bool {
+	for _, on := range s.running {
+		if on.host == host {
+			return false
+		}
+	}
+	return true
+}
+
+// leftToIdleHosts tells which pending tasks host has to leave alone so that
+// tasks spread over hosts before they double up. A host with nothing to do
+// takes its first task before host gets another one beside those it runs. That
+// goes for every host that's up and isn't held up, also one without a worker
+// yet.
+func (s *schedule) leftToIdleHosts(host string) func(*scheduledTask) bool {
+	none := func(*scheduledTask) bool { return false }
+	if s.runsNothing(host) {
+		return none
+	}
+	idle := slices.DeleteFunc(slices.Clone(s.hosts), func(other string) bool {
+		return s.heldUp[other] || !s.runsNothing(other) || !s.mayRunPending(other)
+	})
+	idleCanRun := func(task *scheduledTask) bool {
+		return slices.ContainsFunc(idle, func(other string) bool { return s.canRun(task, other) })
+	}
+	forIdle := 0
+	for _, task := range s.pending {
+		if idleCanRun(task) {
+			forIdle++
+		}
+	}
+	firstTasks := min(forIdle, len(idle))
+	if s.maxRunning > 0 && s.maxRunning-len(s.running) <= firstTasks {
+		return func(*scheduledTask) bool { return true }
+	}
+	if forIdle > len(idle) {
+		return none
+	}
+	return idleCanRun
+}
+
+// mayRunPending reports whether any pending task may run on host.
+func (s *schedule) mayRunPending(host string) bool {
+	return slices.ContainsFunc(s.pending, func(task *scheduledTask) bool { return s.canRun(task, host) })
+}
+
+// pullsCollide reports whether task would write files that another task's pull
+// on host fetches, or the other way around. The other task runs there, or ended
+// and isn't pulled yet.
+func (s *schedule) pullsCollide(task *scheduledTask, host string) bool {
+	for other, on := range s.running {
+		if on.host == host && pullsOverlap(task.Pull, other.Pull) {
+			return true
+		}
+	}
+	for other, pullsFrom := range s.pulling {
+		if pullsFrom == host && pullsOverlap(task.Pull, other.Pull) {
+			return true
+		}
+	}
+	return false
+}

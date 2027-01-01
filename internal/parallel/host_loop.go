@@ -15,7 +15,8 @@ import (
 // tasks, gives its lock up and leaves. How each of those works is in
 // worker.go, and which task comes next is in schedule.go.
 
-// errNothingLeft ends a host's lock wait once no pending task may run there.
+// errNothingLeft ends a host's lock wait once no pending task may run there with
+// the lock held that way.
 var errNothingLeft = stderrors.New("no task left for this host")
 
 // slotSettleTime is how long a max_parallel slot has to stay free before a host
@@ -35,7 +36,12 @@ func (w *hostWorker) run(ctx context.Context) {
 		w.leaveUnavailable(ctx, ConnectFailed, err)
 		return
 	}
-	for w.awaitWork(ctx) {
+	for {
+		next, ok := w.awaitWork(ctx)
+		if !ok {
+			return
+		}
+		w.hold = next
 		// Ask for the lock before checking liveness. If a cancelled wait
 		// closed the connection, the lock command tells us why.
 		err := w.lockForWork(ctx)
@@ -77,19 +83,24 @@ func (w *hostWorker) leaveUnavailable(ctx context.Context, reason RequeueReason,
 	w.settleFault(ctx)
 }
 
-// awaitWork blocks until the host can take a task. It returns false when no
-// task will come any more or ctx ended. The host isn't locked meanwhile.
-func (w *hostWorker) awaitWork(ctx context.Context) bool {
+// awaitWork blocks until the host can take a task, and returns how to lock the
+// host for it. ok is false when no task will come any more or ctx ended. The
+// host isn't locked meanwhile.
+func (w *hostWorker) awaitWork(ctx context.Context) (next hold, ok bool) {
+	schedule := w.orchestrator.schedule
 	waited := false
 	for ctx.Err() == nil {
-		changed := w.orchestrator.schedule.changes()
+		changed := schedule.changes()
+		next, _ = schedule.holdFor(w.hostName) // with nothing pending, the outlook is the same for both
 		var settled <-chan time.Time
-		switch w.orchestrator.schedule.outlookFor(w.hostName) {
+		switch schedule.outlookFor(w.hostName, next) {
 		case nothingLeft:
-			return false
+			return next, false
+		case otherHold: // another host just took what next was for
+			continue
 		case workNow:
 			if !waited {
-				return true
+				return next, true
 			}
 			settled = time.After(slotSettleTime)
 		case mustWait:
@@ -99,14 +110,14 @@ func (w *hostWorker) awaitWork(ctx context.Context) bool {
 		case <-ctx.Done():
 		case <-changed:
 		case <-settled: // never, unless there's work now
-			return true
+			return next, true
 		}
 	}
-	return false
+	return next, false
 }
 
-// lockForWork takes the host's lock. Another host steps in while this one
-// waits. It returns errNothingLeft like waitWhileNeeded.
+// lockForWork takes the host's lock the way w.hold says. Another host steps in
+// while this one waits. It returns errNothingLeft like waitWhileNeeded.
 func (w *hostWorker) lockForWork(ctx context.Context) error {
 	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
 		return w.acquireLock(waitCtx, func() { w.heldUp(ctx) })
@@ -119,7 +130,7 @@ func (w *hostWorker) lockForWork(ctx context.Context) error {
 // anyway. The worker has no task in hand meanwhile, so other hosts can do the
 // rest. It returns errNothingLeft like waitWhileNeeded.
 func (w *hostWorker) letOthersIn(ctx context.Context) error {
-	if w.hostLock == nil || w.orchestrator.schedule.outlookFor(w.hostName) != workNow {
+	if w.hostLock == nil || w.orchestrator.schedule.outlookFor(w.hostName, w.hold) != workNow {
 		return nil
 	}
 	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
@@ -135,8 +146,9 @@ func (w *hostWorker) heldUp(ctx context.Context) {
 }
 
 // waitWhileNeeded runs wait, which waits for the host's lock until its context
-// ends. That's with ctx, or once no pending task may run on the host: a run
-// never waits for a host it has no use for. It then returns errNothingLeft.
+// ends. That's with ctx, or once no pending task may run on the host with the
+// lock it waits for: a run never waits for what it has no use for. It then
+// returns errNothingLeft.
 func (w *hostWorker) waitWhileNeeded(ctx context.Context, wait func(context.Context) error) error {
 	waitCtx, endWait := context.WithCancelCause(ctx)
 	defer endWait(nil)
@@ -151,11 +163,11 @@ func (w *hostWorker) waitWhileNeeded(ctx context.Context, wait func(context.Cont
 }
 
 // endWaitWhenNothingLeft calls endWait once no pending task may run on the
-// host. It returns when waitCtx ends.
+// host with its lock held as w.hold. It returns when waitCtx ends.
 func (w *hostWorker) endWaitWhenNothingLeft(waitCtx context.Context, endWait context.CancelCauseFunc) {
 	for {
 		changed := w.orchestrator.schedule.changes()
-		if _, ok := w.orchestrator.schedule.nextPending(w.hostName); !ok {
+		if !w.orchestrator.schedule.hasPending(w.hostName, w.hold) {
 			endWait(errNothingLeft)
 			return
 		}
@@ -188,12 +200,12 @@ func (w *hostWorker) leaveUnlocked(ctx context.Context, err error) {
 	}
 }
 
-// runTasks runs tasks on the locked host until there's none it may take now,
-// and lets other runs in between them. It returns false when the host is done
-// with the run.
+// runTasks runs tasks on the locked host until there's none it may take now with
+// its lock held as it is, and lets other runs in between them. It returns false
+// when the host is done with the run.
 func (w *hostWorker) runTasks(ctx context.Context) bool {
 	for ctx.Err() == nil {
-		task := w.orchestrator.schedule.take(w.hostName)
+		task := w.orchestrator.schedule.take(w.hostName, w.hold)
 		if task == nil {
 			return true
 		}
@@ -267,6 +279,7 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 	if len(task.Pull) > 0 && result.Ran && !result.LockLost && w.hostLock.Lost() {
 		w.orchestrator.markLockLost(task.Index) // the files may be another run's
 	}
+	w.orchestrator.schedule.pulled(task)
 	return true
 }
 

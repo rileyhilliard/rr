@@ -117,7 +117,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 
 // runOnHosts runs the tasks on the run's hosts, one worker per host.
 func (o *Orchestrator) runOnHosts(ctx context.Context) {
-	o.schedule = newSchedule(o.tasks, o.hostList, o.config.MaxParallel)
+	o.schedule = newSchedule(o.tasks, o.hostList, o.config.MaxParallel, o.slotCounts())
 	o.failStranded()
 	o.startWorkers(ctx, o.schedule.firstWorkers())
 	o.workers.Wait()
@@ -128,6 +128,15 @@ func (o *Orchestrator) runOnHosts(ctx context.Context) {
 			o.record(notRunResult(&unstarted[i], ctx.Err()))
 		}
 	}
+}
+
+// slotCounts is how many slots each of the run's hosts has.
+func (o *Orchestrator) slotCounts() map[string]int {
+	counts := make(map[string]int, len(o.hosts))
+	for name := range o.hosts {
+		counts[name] = o.hosts[name].SlotCount()
+	}
+	return counts
 }
 
 // runLocal runs the tasks in order on this machine, with no lock. With a local
