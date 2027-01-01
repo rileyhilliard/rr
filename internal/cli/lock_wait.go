@@ -1,13 +1,15 @@
 package cli
 
-// What a run says while it waits for a host: who has it, and why it can't join
-// them. Load balancing over several hosts has its own message (loadbalance.go).
+// What a run says while it waits for a host, or for the first of several: who
+// has it, and why it can't join them.
 
 import (
-	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
@@ -24,19 +26,40 @@ type lockWaitNotice struct {
 // newLockWaitNotice is the notice of a single run that waits on its connection's
 // host for up to timeout.
 func newLockWaitNotice(ctx *WorkflowContext, wait lock.Wait, timeout time.Duration) lockWaitNotice {
+	return lockWaitNoticeOn(ctx, ctx.Conn, wait, timeout)
+}
+
+// lockWaitNoticeOn is newLockWaitNotice for a host the run isn't connected to for
+// good yet.
+func lockWaitNoticeOn(ctx *WorkflowContext, conn *host.Connection, wait lock.Wait, timeout time.Duration) lockWaitNotice {
 	return lockWaitNotice{
-		host: ctx.Conn.Name, wait: wait, timeout: timeout,
-		whySharedDir: rrsync.WhySharedDir(ctx.Conn.Host, resolveSyncConfig(ctx)),
+		host: conn.Name, wait: wait, timeout: timeout,
+		whySharedDir: rrsync.WhySharedDir(conn.Host, resolveSyncConfig(ctx)),
 	}
 }
 
 // message says what the run waits for, and for how long it will.
 func (n lockWaitNotice) message() string {
-	msg := fmt.Sprintf("Waiting up to %s for %s", n.timeout, n.wait.Describe(n.host))
-	if n.wait.Reason == lock.WaitSameDir && n.whySharedDir != "" {
-		msg += ". " + n.whySharedDir
+	return waitText([]lockWaitNotice{n}, n.timeout)
+}
+
+// waitText says what a run waits for, on one host or on whichever of several it
+// gets first, and for how long it will.
+func waitText(notices []lockWaitNotice, timeout time.Duration) string {
+	return fmt.Sprintf("Waiting up to %s for %s", timeout, awaitedText(notices))
+}
+
+// awaitedText is what a run waits for on each host. The settings that make runs
+// share a directory come last, each once, because hosts often have the same.
+func awaitedText(notices []lockWaitNotice) string {
+	var awaited, settings []string
+	for _, n := range notices {
+		awaited = append(awaited, n.wait.Describe(n.host))
+		if n.wait.Reason == lock.WaitSameDir && n.whySharedDir != "" && !slices.Contains(settings, n.whySharedDir) {
+			settings = append(settings, n.whySharedDir)
+		}
 	}
-	return msg
+	return strings.Join(append([]string{strings.Join(awaited, "; or ")}, settings...), ". ")
 }
 
 // emit writes the lock/waiting event.
@@ -73,47 +96,59 @@ func waitDetails(hostName string, wait lock.Wait) map[string]any {
 	return details
 }
 
+// waitedHost is why a run can't have one of the hosts it waits for.
+type waitedHost struct {
+	Host   string          `json:"host"`
+	Reason lock.WaitReason `json:"reason"`
+	Slots  int             `json:"slots"` // as in waitDetails
+}
+
+// hostsWaitingEvent emits the connect/waiting event of a run that waits for the
+// first of several hosts. holders are the runs that have them. Like waitDetails,
+// it only says more where slots have a part in it, and then for every host.
+func hostsWaitingEvent(notices []lockWaitNotice, holders []lockHolderDetail, timeout time.Duration) {
+	details := map[string]any{
+		"message":        waitMessage(notices, timeout),
+		"holders":        holders,
+		"wait_timeout_s": timeout.Seconds(),
+	}
+	if slices.ContainsFunc(notices, func(n lockWaitNotice) bool { return slotsMatter(n.wait) }) {
+		hosts := make([]waitedHost, 0, len(notices))
+		for _, n := range notices {
+			hosts = append(hosts, waitedHost{Host: n.host, Reason: n.wait.Reason, Slots: n.wait.Slots})
+		}
+		details["hosts"] = hosts
+	}
+	WritePhaseEvent(PhaseEvent{Type: "phase", Phase: "connect", Status: "waiting", Details: details})
+}
+
 // slotsMatter reports whether there's more to the wait than one run that has the
 // host and another that wants all of it, which is how it is without slots.
 func slotsMatter(wait lock.Wait) bool {
 	return wait.Reason != lock.WaitHeld || wait.Slots > 1 || wait.Wants > 1
 }
 
-// waitHolder is a run that has the host someone waits for.
-type waitHolder struct {
-	lockHolderDetail
-	slots []int // the slots it has; empty where hosts have no slots, or when unknown
-}
-
-// MarshalJSON adds slots to what every holder has.
-func (h waitHolder) MarshalJSON() ([]byte, error) {
-	holder, err := json.Marshal(h.lockHolderDetail)
-	if err != nil || len(h.slots) == 0 {
-		return holder, err
-	}
-	slots, err := json.Marshal(h.slots)
-	if err != nil {
-		return nil, err
-	}
-	return fmt.Appendf(holder[:len(holder)-1], `,"slots":%s}`, slots), nil
-}
-
 // waitHolders are the runs that have hostName. Someone has it even when the lock
 // doesn't say who: then there's one entry with only the host in it.
-func waitHolders(hostName string, wait lock.Wait) []waitHolder {
-	holdings := wait.Holders
-	if len(holdings) == 0 && wait.Slots > 0 {
-		holdings = []lock.Holding{{}}
-	}
+func waitHolders(hostName string, wait lock.Wait) []lockHolderDetail {
+	holdings := holdingsOf(wait)
 	hasWholeHost := slotsMatter(wait) && wait.Slots == 1
-	holders := make([]waitHolder, 0, len(holdings))
+	holders := make([]lockHolderDetail, 0, len(holdings))
 	for _, holding := range holdings {
 		slots := holding.Slots
 		if len(slots) == 0 && hasWholeHost && holding.Info != nil {
 			slots = []int{0} // as rr ps has it
 		}
-		attempt := hostAttempt{hostName: hostName, lockInfo: holding.Info}
-		holders = append(holders, waitHolder{holderDetails([]hostAttempt{attempt})[0], slots})
+		holders = append(holders, newHolderDetail(hostName, holding.Info, slots))
 	}
 	return holders
+}
+
+// holdingsOf are the runs that have the host, with an empty one for a host that
+// someone has without saying who.
+func holdingsOf(wait lock.Wait) []lock.Holding {
+	if len(wait.Holders) == 0 && wait.Slots > 0 {
+		return []lock.Holding{{}}
+	}
+	return wait.Holders
 }
