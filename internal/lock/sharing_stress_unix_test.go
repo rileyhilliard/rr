@@ -95,9 +95,9 @@ func (r *roster) leave(run occupant) {
 // share the host at another value, and an older rr takes all of it now and then.
 func TestSharing_UnderLoadAndKills(t *testing.T) {
 	// Everyone waits this long after a kill, which would take up most of the test.
-	oldGrace := mutexGrace
-	mutexGrace = time.Second
-	t.Cleanup(func() { mutexGrace = oldGrace })
+	oldGrace, oldTTL := mutexGrace, removalGuardTTL
+	mutexGrace, removalGuardTTL = time.Second, 2*time.Second
+	t.Cleanup(func() { mutexGrace, removalGuardTTL = oldGrace, oldTTL })
 	inEachShell(t, func(t *testing.T, shell string) {
 		s := newSharing(t, shell)
 		var kills atomic.Int32
@@ -157,7 +157,9 @@ func TestSharing_UnderLoadAndKills(t *testing.T) {
 					client.killAfter = fate(rng)
 					killed = client.killAfter > 0
 					left, err := a.leaveShared(s.cfg, got.dir, holder)
-					if killed && err != nil {
+					// A kill can leave the removal's guard, which stops everyone
+					// until it has expired.
+					for expired := time.Now().Add(20 * time.Second); killed && err != nil && time.Now().Before(expired); {
 						_, err = a.leaveShared(s.cfg, got.dir, holder)
 						left = err == nil
 					}

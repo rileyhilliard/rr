@@ -14,8 +14,9 @@ import (
 )
 
 // A removal that's cut short on the host leaves its guard file behind. One
-// takes a few seconds at most, so a guard this old belongs to nobody.
-const removalGuardTTL = time.Minute
+// takes a few seconds at most, so a guard this old belongs to nobody. A var so
+// tests can shorten it.
+var removalGuardTTL = time.Minute
 
 // removalWaitSeconds is how long a removal waits for another one to finish. One
 // that stops commands first can take several seconds.
