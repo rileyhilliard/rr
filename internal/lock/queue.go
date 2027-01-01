@@ -30,10 +30,9 @@ const ticketTTL = 20 * time.Second
 // Ticket is a waiting run's place in line for a host's lock: a file in
 // rr.queue/, next to rr.lock/, holding the run's QueuedRun as JSON. Its name
 // is <epoch>-<pid>-<rand><machine>-<w|r><dirhash>, so names sort by arrival and
-// one ls tells an older rr whose turn it is (see hostState.admit for the rules
-// now). machine is a hash of the run's
-// machine token, left out without one. w waits for a first turn, r takes the
-// host back after a Yield.
+// one ls tells an older rr whose turn it is. hostState.admit has the rules now.
+// machine is a hash of the run's machine token, left out without one. w waits
+// for a first turn, r takes the host back after a Yield.
 //
 // The queue decides order, never ownership. rr.lock/ still picks the holder,
 // so a run that skips the queue (an older rr, or a host where the queue dir
@@ -246,10 +245,10 @@ const (
 // exits with gaveLockBack, or with cantGiveLockBack if the removal fails.
 //
 // The run already checked the queue (see hostState.admit), but a round trip
-// earlier, and the holder may have yielded in between. A resuming run writes its ticket before
-// it lets go of the lock, so once we hold the lock the ticket is there to
-// see. It has to come after the claim, not after the mkdir: until info.json
-// is written the dir may be another run's (see claimLock).
+// earlier, and the holder may have yielded in between. A resuming run writes its
+// ticket before it lets go of the lock, so once we hold the lock the ticket is
+// there to see. It has to come after the claim, not after the mkdir: until
+// info.json is written the dir may be another run's (see claimLock).
 func resumeGuard(cfg config.LockConfig, lockDir, dir string) string {
 	printIfOurs := fmt.Sprintf(`case "$n" in (*-r%s) printf '%%s\n' "$n";; esac`, dirHash(dir))
 	return fmt.Sprintf(`q=%q

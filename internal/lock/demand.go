@@ -133,7 +133,7 @@ func (t ticketState) sameDir(other ticketState) bool {
 
 // olderWaitsFor reports whether t's run, from an older rr, waits for the ticket
 // ahead of it. rr 0.32 passes only a run whose exact directory is in resuming
-// (see contenders), and one without a hash in its name passes nobody.
+// (see contenders in admission_test.go), and one without a hash in its name passes nobody.
 func (t ticketState) olderWaitsFor(ahead ticketState, resuming map[string]bool) bool {
 	return t.dirHash == "" || ahead.resuming || !resuming[ahead.dirHash]
 }
