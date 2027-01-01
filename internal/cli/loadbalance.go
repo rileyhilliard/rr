@@ -329,8 +329,8 @@ func takeFreeSlot(ctx *WorkflowContext, lockCfg config.LockConfig, command strin
 	return nil, nil
 }
 
-// onlyNotIdle reports whether all that the first pass found wrong with a host is
-// that others share it. Any other reason still holds in the second pass.
+// onlyNotIdle reports whether the run could have joined a host that the first pass
+// turned down. Any other reason still holds in the second pass.
 func onlyNotIdle(wait lock.Wait) bool {
 	return wait.Reason == lock.WaitHeld && wait.Slots > 1
 }

@@ -34,18 +34,23 @@ type hostPool struct {
 	t     *testing.T
 	root  string
 	cfg   config.LockConfig
-	down  map[string]*atomic.Bool
+	hosts map[string]*poolHost
 	asked []string // the hosts that the run under test connected to
+}
+
+type poolHost struct {
+	down     atomic.Bool
+	commands atomic.Int32 // how many it was asked to run
 }
 
 func newHostPool(t *testing.T, names ...string) *hostPool {
 	t.Helper()
 	p := &hostPool{
-		t: t, root: t.TempDir(), down: map[string]*atomic.Bool{},
+		t: t, root: t.TempDir(), hosts: map[string]*poolHost{},
 		cfg: config.LockConfig{Enabled: true, Dir: poolLockDir, Timeout: time.Second, WaitTimeout: 20 * time.Second, Stale: 10 * time.Minute},
 	}
 	for _, name := range names {
-		p.down[name] = &atomic.Bool{}
+		p.hosts[name] = &poolHost{}
 	}
 	return p
 }
@@ -54,18 +59,19 @@ func newHostPool(t *testing.T, names ...string) *hostPool {
 type poolClient struct {
 	*host.LocalClient
 	lockDir string
-	down    *atomic.Bool
+	host    *poolHost
 }
 
 func (c poolClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
-	if c.down.Load() {
+	c.host.commands.Add(1)
+	if c.host.down.Load() {
 		return nil, nil, -1, stderrors.New("connection reset by peer")
 	}
 	return c.LocalClient.Exec(strings.ReplaceAll(cmd, poolLockDir, c.lockDir))
 }
 
 func (c poolClient) SendRequest(string, bool, []byte) (bool, []byte, error) {
-	if c.down.Load() {
+	if c.host.down.Load() {
 		return false, nil, stderrors.New("connection reset by peer")
 	}
 	return true, nil, nil
@@ -80,7 +86,7 @@ type comer struct {
 
 func (p *hostPool) connect(name string, c comer) *host.Connection {
 	conn := host.NewLocalHostConnection(name, config.Host{Local: true, Dir: c.dir, Slots: &c.slots})
-	conn.Client = poolClient{LocalClient: host.NewLocalClient(), lockDir: filepath.Join(p.root, name), down: p.down[name]}
+	conn.Client = poolClient{LocalClient: host.NewLocalClient(), lockDir: filepath.Join(p.root, name), host: p.hosts[name]}
 	return conn
 }
 
@@ -208,6 +214,46 @@ func TestTryHosts_IdleHostThenFreeSlot(t *testing.T) {
 	}
 }
 
+// The second pass only asks a host where the run could have had a slot.
+func TestTryHosts_DoesNotAskAgainInVain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		withStructuredOutput(t)
+		names := []string{"full", "whole", "other slots", "same directory", "last"}
+		p := newHostPool(t, names...)
+		me, a, b := comer{dir: "/rr/me", slots: 2}, comer{dir: "/rr/a", slots: 2}, comer{dir: "/rr/b", slots: 2}
+		for name, runs := range map[string][]comer{
+			"full": {a, b}, "whole": {{dir: "/rr/a", slots: 2, exclusive: true}}, "other slots": {{dir: "/rr/a", slots: 4}},
+			"same directory": {me}, "last": {a, b},
+		} {
+			for _, held := range p.occupy(name, runs...) {
+				p.rename(name, held, onAnotherMachine) // or the run waits for it, which asks again
+			}
+		}
+		commands := func() map[string]int32 {
+			counts := map[string]int32{}
+			for _, name := range names[:len(names)-1] {
+				counts[name] = p.hosts[name].commands.Load()
+			}
+			return counts
+		}
+		var afterFirstPass map[string]int32
+		ctx := p.workflow(me, config.LocalFallbackAlways)
+
+		var result *findAvailableHostResult
+		var err error
+		captureStderr(t, func() {
+			result, err = tryHosts(ctx, WorkflowOptions{Command: "rr test"}, names, func(name string) (*host.Connection, error) {
+				afterFirstPass = commands()
+				return p.connect(name, me), nil
+			})
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, host.LocalReasonAllHostsLocked, result.conn.LocalReason)
+		assert.Equal(t, afterFirstPass, commands())
+	})
+}
+
 // A host can stop answering after the first pass. The run goes on without it.
 func TestTryHosts_HostGoneBeforeTheSecondPass(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -222,7 +268,7 @@ func TestTryHosts_HostGoneBeforeTheSecondPass(t *testing.T) {
 		var err error
 		events := captureStderr(t, func() {
 			result, err = tryHosts(ctx, WorkflowOptions{Command: "rr test"}, []string{"one", "two"}, func(name string) (*host.Connection, error) {
-				p.down["one"].Store(name == "two")
+				p.hosts["one"].down.Store(name == "two")
 				return p.connect(name, me), nil
 			})
 		})
@@ -324,7 +370,7 @@ func TestRoundRobinWait_RunThatNeedsAnEmptyHostHoldsUpOne(t *testing.T) {
 				p.occupy("three", a)
 				letIn := func() (names []string) {
 					for _, name := range []string{"one", "two", "three"} {
-						if !p.down[name].Load() && p.letsIn(name, 4) {
+						if !p.hosts[name].down.Load() && p.letsIn(name, 4) {
 							names = append(names, name)
 						}
 					}
@@ -335,7 +381,7 @@ func TestRoundRobinWait_RunThatNeedsAnEmptyHostHoldsUpOne(t *testing.T) {
 					stop := p.waitInBackground(tt.comes, "one", "two", "three")
 					assert.Equal(t, []string{"one", "three"}, letIn(), "it counts on two")
 
-					p.down["two"].Store(true)
+					p.hosts["two"].down.Store(true)
 					nextRound() // it finds out that two is gone
 					nextRound() // and has told three
 					assert.Equal(t, []string{"one"}, letIn(), "it counts on three now")
