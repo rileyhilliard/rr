@@ -31,8 +31,10 @@ var (
 func TestMain(m *testing.M) {
 	logins.Default = nil // the tests share one SSH server
 	code := m.Run()
-	if rrBinDir != "" {
-		_ = os.RemoveAll(rrBinDir)
+	for _, dir := range []string{rrBinDir, oldRRDir} {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
 	}
 	os.Exit(code)
 }
@@ -70,6 +72,14 @@ func buildRRBinary(t *testing.T) string {
 // already tells not to check.
 func seedKnownHosts(t *testing.T, home string) {
 	t.Helper()
+	keys, err := testHostKeys()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".ssh", "known_hosts"), keys, 0o600))
+}
+
+// testHostKeys asks the test server for its host keys, once per package run:
+// sshd turns a machine away for a while after many connections without a login.
+var testHostKeys = gosync.OnceValues(func() ([]byte, error) {
 	sshHost, sshPort := parseHostPort(GetTestSSHHost())
 	args := []string{"-T", "5"}
 	if sshPort != "" {
@@ -80,10 +90,14 @@ func seedKnownHosts(t *testing.T, home string) {
 	cmd := exec.Command("ssh-keyscan", args...)
 	cmd.Stderr = &stderr
 	keys, err := cmd.Output()
-	require.NoError(t, err, "ssh-keyscan failed: %s", stderr.String())
-	require.NotEmpty(t, keys, "ssh-keyscan returned no host keys: %s", stderr.String())
-	require.NoError(t, os.WriteFile(filepath.Join(home, ".ssh", "known_hosts"), keys, 0o600))
-}
+	if err != nil {
+		return nil, fmt.Errorf("ssh-keyscan failed: %w: %s", err, stderr.String())
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("ssh-keyscan returned no host keys: %s", stderr.String())
+	}
+	return keys, nil
+})
 
 // runRRBinary runs the rr binary in dir with HOME set to home and returns
 // stdout, stderr, and the exit code.

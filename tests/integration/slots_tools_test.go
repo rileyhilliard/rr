@@ -1,0 +1,136 @@
+package integration
+
+// The commands around a shared host: what rr ps and rr unlock do there, what a
+// sync cleans up, and a sharded run that fills the slots by itself.
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// slotPsHost is what these tests read of a host in rr ps.
+type slotPsHost struct {
+	Status  string `json:"status"`
+	Holders []struct {
+		Dir         string `json:"dir"`
+		SameMachine bool   `json:"same_machine"`
+		Slots       []int  `json:"slots"`
+	} `json:"holders"`
+	Slots     int `json:"slots"`
+	FreeSlots int `json:"free_slots"`
+	Waiting   []struct {
+		Dir       string `json:"dir"`
+		Exclusive bool   `json:"exclusive"`
+	} `json:"waiting"`
+}
+
+// ps asks with rr ps from dir.
+func (m *slotMachine) ps(dir string) slotPsHost {
+	m.host.Helper()
+	run := m.start(dir, "ps")
+	run.requireSuccess()
+	var report struct {
+		Data struct {
+			Hosts []slotPsHost `json:"hosts"`
+		} `json:"data"`
+	}
+	require.NoError(m.host, json.Unmarshal([]byte(run.stdout.String()), &report), run.stdout.String())
+	require.Len(m.host, report.Data.Hosts, 1)
+	return report.Data.Hosts[0]
+}
+
+// rr ps shows every run with its slot, and rr unlock --slot ends one of them.
+func TestSlots_PsAndUnlockOfOneSlot(t *testing.T) {
+	h := newSlotHost(t, "")
+	laptop, desktop := h.machine(3), h.machine(3)
+	stays := laptop.startJob(h.worktree("stays"), "stays")
+	h.waitStarted("stays")
+	released := desktop.startJob(h.worktree("released"), "released")
+	slot := h.waitStarted("released")[0].slot
+	onlooker := h.worktree("onlooker")
+
+	shared := laptop.ps(onlooker)
+	assert.Equal(t, "busy", shared.Status)
+	assert.Equal(t, []int{3, 1}, []int{shared.Slots, shared.FreeSlots})
+	require.Len(t, shared.Holders, 2)
+	assert.Equal(t, h.base+"/src/app@stays", shared.Holders[0].Dir, "the longest-running one first")
+	assert.Equal(t, []int{h.find("stays").slot}, shared.Holders[0].Slots)
+	assert.Equal(t, []int{slot}, shared.Holders[1].Slots)
+	assert.Equal(t, []bool{true, false}, []bool{shared.Holders[0].SameMachine, shared.Holders[1].SameMachine})
+
+	exclusive := laptop.startJob(h.worktree("exclusive"), "exclusive", "--exclusive")
+	exclusive.waitUntilWaiting()
+	contended := laptop.ps(onlooker)
+	assert.Zero(t, contended.FreeSlots, "the exclusive run goes first")
+	require.Len(t, contended.Waiting, 1)
+	assert.True(t, contended.Waiting[0].Exclusive)
+
+	unlock := laptop.start(onlooker, "unlock", "--slot", fmt.Sprint(slot))
+	unlock.requireSuccess()
+	assert.NotZero(t, released.wait())
+	assert.True(t, released.lostItsLock(), "%s\n%s", released.stdout.String(), released.stderr.String())
+	left := laptop.ps(onlooker)
+	require.Len(t, left.Holders, 1)
+	assert.Equal(t, h.base+"/src/app@stays", left.Holders[0].Dir)
+
+	h.finish("stays")
+	stays.requireSuccess()
+	h.waitStarted("exclusive")
+	h.finish("exclusive")
+	exclusive.requireSuccess()
+	h.requireSlotsKept()
+	h.requireHostFree()
+}
+
+// A sync removes the directory of a worktree that's gone, but not while a run
+// still works in it.
+func TestSlots_SyncLeavesADirectoryInUse(t *testing.T) {
+	h := newSlotHost(t, "")
+	laptop := h.machine(2)
+	inUse := laptop.startJob(h.worktree("a"), "a")
+	h.waitStarted("a")
+	h.git("worktree", "remove", "--force", "a")
+	remoteDirs := func() string { return h.exec("ls %s/src", h.base) }
+
+	laptop.start(h.repo, "sync").requireSuccess()
+	assert.Equal(t, "app\napp@a\n", remoteDirs())
+
+	h.finish("a")
+	inUse.requireSuccess()
+	laptop.start(h.repo, "sync").requireSuccess()
+	assert.Equal(t, "app\n", remoteDirs(), "nobody needs it any more")
+	h.requireHostFree()
+}
+
+// A sharded run uses the free slots, up to the number of commands that one SSH
+// connection has room for.
+func TestSlots_ShardsStayWithinTheSessionLimit(t *testing.T) {
+	const lanes = 5
+	h := newSlotHost(t, "tasks:\n  suite: {run: JOB shard/{shard}, shards: 12}\n")
+	suite := h.machine(8).start(h.repo, "suite")
+	running := func() int {
+		n := 0
+		for _, job := range h.jobs() {
+			if job.ended == 0 {
+				n++
+			}
+		}
+		return n
+	}
+	h.eventually(func() bool { return running() == lanes }, "the shards don't fill the slots")
+	for shard := 1; shard <= 12; shard++ {
+		h.finish(fmt.Sprintf("shard/%d", shard))
+	}
+	suite.requireSuccess()
+	jobs := h.jobs()
+	assert.Len(t, jobs, 12)
+	assert.Equal(t, lanes, mostAtOnce(jobs))
+	for _, job := range h.requireSlotsKept() {
+		assert.Equal(t, 8, job.slots)
+	}
+	h.requireHostFree()
+}
