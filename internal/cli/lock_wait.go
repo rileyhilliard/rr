@@ -70,12 +70,6 @@ func (n lockWaitNotice) emit() {
 	WritePhaseEvent(PhaseEvent{Type: "phase", Phase: "lock", Status: "waiting", Host: n.host, Details: details})
 }
 
-// lockWaitingEvent emits the lock/waiting event of a parallel run: it can't have
-// hostName yet and waits up to timeout for it.
-func lockWaitingEvent(hostName string, wait lock.Wait, timeout time.Duration) {
-	lockWaitNotice{host: hostName, wait: wait, timeout: timeout}.emit()
-}
-
 // lockYieldedEvent emits the lock/yielded event: this run let runs that were
 // waiting for hostName have it between two subtasks, and carries on there
 // after them.

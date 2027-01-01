@@ -114,8 +114,9 @@ type Config struct {
 	// OnLockWait, if set, is called once per wait when a worker finds its
 	// host's lock held and starts waiting, with the holder (nil when its
 	// info can't be read), so the CLI can say who the run is waiting on.
-	// Workers call it concurrently.
-	OnLockWait func(hostName string, wait lock.Wait)
+	// whySharedDir is rrsync.WhySharedDir for the host. Workers call it
+	// concurrently.
+	OnLockWait func(hostName string, wait lock.Wait, whySharedDir string)
 
 	// OnHostSlow, if set, is called when a host has left a lock command
 	// unanswered for host.SlowAnswer, so the CLI can say which one the run is

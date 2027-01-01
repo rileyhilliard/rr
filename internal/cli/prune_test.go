@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -88,7 +89,14 @@ func newPrunableHost(t *testing.T) prunableHost {
 	}
 	require.NoError(t, os.MkdirAll(h.conn.Host.Dir, 0o755))
 	require.NoError(t, os.Mkdir(h.gone, 0o755))
-	// The delete runs in the background; let it finish before the temp dir goes.
+	waitForTrash(t, parent)
+	return h
+}
+
+// waitForTrash lets the deletes of pruned directories in parent, which run in
+// the background, finish before the temp dir goes.
+func waitForTrash(t *testing.T, parent string) {
+	t.Helper()
 	t.Cleanup(func() {
 		trash := filepath.Join(parent, fmt.Sprintf(".rr-trash-%d", os.Getuid()))
 		assert.Eventually(t, func() bool {
@@ -96,7 +104,6 @@ func newPrunableHost(t *testing.T) prunableHost {
 			return len(entries) == 0 && (err == nil || os.IsNotExist(err))
 		}, 10*time.Second, 20*time.Millisecond)
 	})
-	return h
 }
 
 func (h prunableHost) prune(opts rrsync.PruneOptions) hostPruneOutcome {
@@ -136,6 +143,25 @@ func TestPruneHost_TakesTheHostLock(t *testing.T) {
 		assert.Empty(t, outcome.Error)
 		assert.DirExists(t, h.gone)
 		assert.True(t, lock.IsLocked(h.conn, h.lockCfg), "the other run still has its lock")
+	})
+
+	t.Run("needs all of a shared host", func(t *testing.T) {
+		h := newPrunableHost(t)
+		slots := 2
+		h.conn.Host.Slots = &slots
+		elsewhere := &host.Connection{Name: "mini", Client: h.conn.Client, Host: config.Host{Dir: filepath.Join(t.TempDir(), "other"), Slots: &slots}}
+		held, err := lock.TryAcquire(elsewhere, h.lockCfg, "test")
+		require.NoError(t, err)
+		assert.Equal(t, "busy", h.prune(rrsync.PruneOptions{}).Status)
+		assert.DirExists(t, h.gone)
+		require.NoError(t, held.Release())
+
+		joined := stderrors.New("nobody tried")
+		outcome := h.prune(rrsync.PruneOptions{Pruned: func(rrsync.PrunedDir) {
+			_, joined = lock.TryAcquire(elsewhere, h.lockCfg, "test")
+		}})
+		assert.Equal(t, "pruned", outcome.Status)
+		assert.ErrorIs(t, joined, lock.ErrLocked, "nobody joins it meanwhile")
 	})
 
 	t.Run("a dry run doesn't need it", func(t *testing.T) {

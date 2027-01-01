@@ -17,9 +17,10 @@ func (w *hostWorker) reportLockWait(wait lock.Wait) {
 	if project := w.orchestrator.project(); project != nil {
 		syncCfg = project.Sync
 	}
-	w.orchestrator.outputMgr.Warn(lockWaitLine(w.hostName, wait, rrsync.WhySharedDir(w.host, syncCfg)))
+	whySharedDir := rrsync.WhySharedDir(w.host, syncCfg)
+	w.orchestrator.outputMgr.Warn(lockWaitLine(w.hostName, wait, whySharedDir))
 	if onWait := w.orchestrator.config.OnLockWait; onWait != nil {
-		onWait(w.hostName, wait)
+		onWait(w.hostName, wait, whySharedDir)
 	}
 }
 

@@ -200,7 +200,7 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		tasks[i].Index = i
 	}
 	cfg.OutputMode = OutputNone
-	cfg.OnLockWait = func(name string, _ lock.Wait) {
+	cfg.OnLockWait = func(name string, _ lock.Wait, _ string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.waits = append(f.waits, name)
