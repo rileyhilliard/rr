@@ -16,7 +16,6 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"golang.org/x/crypto/ssh"
 )
@@ -188,75 +187,6 @@ func (c *Collector) lockDir() string {
 		baseDir = c.lockConfig.Dir
 	}
 	return baseDir + "/rr.lock"
-}
-
-// parseLockSection parses the lock section of the batched metrics output (see
-// buildLockSection). Returns lock info if locked, nil otherwise (empty section
-// = unlocked).
-func (c *Collector) parseLockSection(section string) *HostLockInfo {
-	section, idle := strings.CutPrefix(strings.TrimSpace(section), idleLine)
-	heartbeatAge, hasHeartbeat, section := cutHeartbeat(strings.TrimSpace(section))
-	if section == "" {
-		// No lock held
-		return nil
-	}
-
-	// Parse the lock info
-	info, err := lock.ParseLockInfo([]byte(section))
-	if err != nil {
-		return nil
-	}
-
-	// The next run takes it at once, as in lock.IsHeld.
-	if idle && info.Ended() {
-		return nil
-	}
-
-	// Check if lock is stale (default to 30 minutes if no config)
-	staleThreshold := 30 * time.Minute
-	if c.lockConfig != nil && c.lockConfig.Stale > 0 {
-		staleThreshold = c.lockConfig.Stale
-	}
-	// Judge by the heartbeat, as in lock.Acquire: a long run is still live.
-	// Started is the fallback when the host couldn't stat the file.
-	age := info.Age()
-	if hasHeartbeat {
-		age = heartbeatAge
-	}
-	// A job still running on this machine keeps its lock, as in lock.Acquire.
-	if age > staleThreshold && !info.HasLiveLocalJob() {
-		return nil // Stale locks don't count
-	}
-
-	return &HostLockInfo{
-		IsLocked: true,
-		Holder:   info.String(),
-		Started:  info.Started,
-		Command:  info.Command,
-	}
-}
-
-// cutHeartbeat splits the heartbeat line off a lock section. It returns how
-// long ago the holder last touched info.json, whether the line was there, and
-// the rest of the section. Both times on the line are from the host's clock,
-// so a clock that differs from this machine's doesn't matter.
-func cutHeartbeat(section string) (age time.Duration, ok bool, rest string) {
-	line, found := strings.CutPrefix(section, heartbeatPrefix)
-	if !found {
-		return 0, false, section
-	}
-	line, rest, _ = strings.Cut(line, "\n")
-
-	fields := strings.Fields(line)
-	if len(fields) != 2 {
-		return 0, false, rest
-	}
-	touched, touchedErr := strconv.ParseInt(fields[0], 10, 64)
-	now, nowErr := strconv.ParseInt(fields[1], 10, 64)
-	if touchedErr != nil || nowErr != nil {
-		return 0, false, rest
-	}
-	return time.Duration(now-touched) * time.Second, true, rest
 }
 
 // collectOneWithContext gathers metrics from a single host with context for timeout.
@@ -516,10 +446,11 @@ func (c *Collector) parseOutput(alias string, platform Platform, output string) 
 		metrics = c.parseLinuxOutput(alias, metrics, sections)
 	}
 
-	// The lock payload is the last section on both platforms
+	// The lock section is the last one on both platforms, so a separator after
+	// its start is part of what a file in the lock says.
 	var lockInfo *HostLockInfo
 	if len(sections) > lockSection {
-		lockInfo = c.parseLockSection(sections[lockSection])
+		lockInfo = c.parseLockSection(strings.Join(sections[lockSection:], OutputSeparator+"\n"))
 	}
 
 	return metrics, lockInfo

@@ -202,6 +202,38 @@ func TestBuildMonitorOutput_StaleLockIsOmitted(t *testing.T) {
 	assert.Nil(t, out.Hosts[0].Lock, "an unheld lock must not appear in the output")
 }
 
+// Scripts read these fields: today's are those of the longest-running run, and
+// the rest says who else has the host.
+func TestBuildMonitorOutput_LockOfASharedHost(t *testing.T) {
+	r := fullHostResult()
+	r.LockInfo.Slots, r.LockInfo.SlotsUsed = 4, 3
+	r.LockInfo.Runs = []monitor.LockRun{
+		{Holder: "riley@laptop", Command: "go test ./...", Started: r.LockInfo.Started, Slots: []int{1}},
+		{Holder: "unknown", Slots: []int{0, 2}},
+	}
+
+	out := buildMonitorOutput([]monitor.HostResult{r}, snapshotAt)
+	data, err := json.Marshal(out.Hosts[0].Lock)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"holder":"riley@laptop","command":"go test ./...","started":"2026-01-12T15:00:00Z",
+		"slots":4,"slots_used":3,"runs":[
+			{"holder":"riley@laptop","command":"go test ./...","started":"2026-01-12T15:00:00Z","slots":[1]},
+			{"holder":"unknown","slots":[0,2]}
+		]}`, string(data))
+
+	row := monitorTextRow(out.Hosts[0], config.ThresholdConfig{})
+	assert.Equal(t, "3/4 slots", row[len(row)-1])
+}
+
+// With the whole host taken, the table still names the run.
+func TestMonitorTextRow_LockOfTheWholeHost(t *testing.T) {
+	r := fullHostResult()
+	r.LockInfo.Slots, r.LockInfo.SlotsUsed = 1, 1
+	row := monitorTextRow(buildMonitorHost(r), config.ThresholdConfig{})
+	assert.Equal(t, "riley@laptop", row[len(row)-1])
+}
+
 func TestAllHostsFailed(t *testing.T) {
 	tests := []struct {
 		name  string

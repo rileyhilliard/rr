@@ -94,11 +94,26 @@ type MonitorNetOutput struct {
 	TxBytesPerSec float64 `json:"tx_bytes_per_sec"`
 }
 
-// MonitorLockOutput describes an rr lock currently held on the host.
+// MonitorLockOutput describes an rr lock currently held on the host. Holder,
+// Command and Started are those of the run that has had the host longest.
 type MonitorLockOutput struct {
 	Holder  string `json:"holder"`
 	Command string `json:"command,omitempty"`
 	Started string `json:"started,omitempty"`
+	// Slots is how many runs can have the host while these do, 1 when one run
+	// has all of it, and SlotsUsed how many of them are taken.
+	Slots     int                    `json:"slots,omitempty"`
+	SlotsUsed int                    `json:"slots_used,omitempty"`
+	Runs      []MonitorLockRunOutput `json:"runs,omitempty"`
+}
+
+// MonitorLockRunOutput is a run that has the host, or some of its slots. Runs are
+// listed from the longest-running one on.
+type MonitorLockRunOutput struct {
+	Holder  string `json:"holder"`
+	Command string `json:"command,omitempty"`
+	Started string `json:"started,omitempty"`
+	Slots   []int  `json:"slots"`
 }
 
 // MonitorSystemInfo reports OS identity and uptime.
@@ -254,14 +269,7 @@ func buildMonitorHost(r monitor.HostResult) MonitorHostOutput {
 	}
 
 	if r.LockInfo != nil && r.LockInfo.IsLocked {
-		lock := &MonitorLockOutput{
-			Holder:  r.LockInfo.Holder,
-			Command: r.LockInfo.Command,
-		}
-		if !r.LockInfo.Started.IsZero() {
-			lock.Started = r.LockInfo.Started.UTC().Format(time.RFC3339)
-		}
-		h.Lock = lock
+		h.Lock = buildMonitorLock(r.LockInfo)
 	}
 
 	if m.System.OS != "" || m.System.Kernel != "" || m.System.Uptime > 0 {
@@ -273,6 +281,34 @@ func buildMonitorHost(r monitor.HostResult) MonitorHostOutput {
 	}
 
 	return h
+}
+
+// buildMonitorLock converts who has a host into its JSON form.
+func buildMonitorLock(info *monitor.HostLockInfo) *MonitorLockOutput {
+	out := &MonitorLockOutput{
+		Holder:    info.Holder,
+		Command:   info.Command,
+		Started:   formatLockStart(info.Started),
+		Slots:     info.Slots,
+		SlotsUsed: info.SlotsUsed,
+	}
+	for _, run := range info.Runs {
+		out.Runs = append(out.Runs, MonitorLockRunOutput{
+			Holder:  run.Holder,
+			Command: run.Command,
+			Started: formatLockStart(run.Started),
+			Slots:   run.Slots,
+		})
+	}
+	return out
+}
+
+// formatLockStart formats when a run got the host, "" when that isn't known.
+func formatLockStart(started time.Time) string {
+	if started.IsZero() {
+		return ""
+	}
+	return started.UTC().Format(time.RFC3339)
 }
 
 // writeMonitorJSON emits the snapshot document. It follows the status command's
@@ -329,6 +365,9 @@ func monitorTextRow(h MonitorHostOutput, thresholds config.ThresholdConfig) []st
 	lock := "-"
 	if h.Lock != nil {
 		lock = truncateCell(h.Lock.Holder, 24)
+		if h.Lock.Slots > 1 {
+			lock = fmt.Sprintf("%d/%d slots", h.Lock.SlotsUsed, h.Lock.Slots)
+		}
 	}
 
 	cpu := metricCell(h.CPU.Percent, thresholds.CPU)

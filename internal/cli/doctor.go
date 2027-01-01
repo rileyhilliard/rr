@@ -325,6 +325,10 @@ func collectChecks(cfgPath string, projectCfg *config.Config, globalCfg *config.
 
 		// Which remote dir does this tree sync to? (worktree-aware)
 		checks = append(checks, &doctor.WorktreeMappingCheck{Hosts: hosts})
+
+		if projectCfg != nil {
+			checks = append(checks, doctor.NewSlotsChecks(hosts, projectCfg.Lock)...)
+		}
 	}
 
 	// Dependency checks (local; remote rsync runs with --requirements). Only
