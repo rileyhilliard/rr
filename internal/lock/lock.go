@@ -756,6 +756,14 @@ func notHolderError(hostName string) error {
 		"Another run may be using the host. This happens when this machine sleeps for longer than lock.stale, or after 'rr unlock'. Run the command again.")
 }
 
+// unrecordedError is for a command that didn't start because the host couldn't
+// write it down in lockDir (see sshutil.JobDir).
+func unrecordedError(hostName, lockDir string) error {
+	return errors.New(errors.ErrLockFailed,
+		fmt.Sprintf("The command didn't start: %s can't write to %s", hostName, lockDir),
+		"rr records each command there, so that no other run starts on top of it. Check that the disk has space and the directory is writable, or set lock.dir to another directory.")
+}
+
 // stillOurs reads the lock's info.json, returns it as it is on the host, and
 // reports whether it names this run.
 // What a run changes in its own info (Command, the job) doesn't matter to

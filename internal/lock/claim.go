@@ -48,7 +48,10 @@ func (a *asker) takeFreeLock(cfg config.LockConfig, info *LockInfo, resuming boo
 			"This is unexpected - please report this bug!")
 	}
 
-	jobs := sshutil.JobDir{Path: lockDir, Key: sshutil.NewJobKey(), Refused: notHolderError(a.conn.Name)}
+	jobs := sshutil.JobDir{
+		Path: lockDir, Key: sshutil.NewJobKey(),
+		Refused: notHolderError(a.conn.Name), Unrecorded: unrecordedError(a.conn.Name, lockDir),
+	}
 	recorder, records := a.conn.Client.(sshutil.JobRecorder)
 	guard := ""
 	if records {

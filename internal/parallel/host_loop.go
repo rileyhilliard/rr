@@ -252,6 +252,10 @@ func (w *hostWorker) runTask(ctx context.Context, task *scheduledTask) bool {
 			w.leaveWithTask(ctx, task, LockLost, result.Error)
 			return false
 		}
+		if errors.IsCode(result.Error, errors.ErrLockFailed) { // couldn't be recorded, so it never ran either
+			w.leaveWithTask(ctx, task, LockFailed, result.Error)
+			return false
+		}
 		result.LockLost = w.hostLock.Lost()
 		if result.LockLost && result.ExitCode != 0 && result.Error == nil {
 			result.Error = lock.LostError(w.hostName)

@@ -277,7 +277,7 @@ func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) e
 // that takes the host over can wait for it or stop it. It returns flags, the
 // user's own, changed to do that, and what to call with rsync's stderr once it's
 // over: that returns an error when the host kept rsync from starting, because
-// this run lost it.
+// this run lost it or the host couldn't record it.
 func recordServer(conn *host.Connection, flags []string) (recorded []string, refused func(stderr string) error) {
 	recorder, ok := conn.Client.(sshutil.JobRecorder)
 	if !ok {
@@ -315,8 +315,9 @@ func cutRsyncPath(flags []string) (program string, others []string) {
 
 // execRecorded runs program, shell words that name a program and its arguments,
 // on the host like Client.Exec does. It's for what changes the project's
-// directory: like rsync, it's on record while it runs, and returns an ErrLock
-// error instead of running when this run lost the host. ask is how long the host
+// directory: like rsync, it's on record while it runs. Instead of running it
+// returns an ErrLock error when this run lost the host, and an ErrLockFailed one
+// when the host can't record it. ask is how long the host
 // gets: untilLimit or conn.AskWhileAlive.
 func execRecorded(conn *host.Connection, ask func(cmd string) (host.Answer, error), program string) (stdout, stderr []byte, exitCode int, err error) {
 	refused := neverRefused

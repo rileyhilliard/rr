@@ -20,12 +20,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var errLostHost = errors.New("another run has the host")
+var (
+	errLostHost   = errors.New("another run has the host")
+	errUnrecorded = errors.New("the command can't be recorded")
+)
 
 // newJobDir returns an empty record with its key in place.
 func newJobDir(t *testing.T) JobDir {
 	t.Helper()
-	dir := JobDir{Path: t.TempDir(), Key: NewJobKey(), Refused: errLostHost}
+	dir := JobDir{Path: t.TempDir(), Key: NewJobKey(), Refused: errLostHost, Unrecorded: errUnrecorded}
 	require.NoError(t, exec.Command("sh", "-c", dir.CreateKey()).Run())
 	return dir
 }
@@ -180,8 +183,9 @@ func TestExecStreamContext_RecordsJob(t *testing.T) {
 }
 
 // A run that lost the host, because this machine slept for example, doesn't
-// start another command there.
-func TestRecordedJob_RefusedWithoutKey(t *testing.T) {
+// start another command there. Nor does one whose command can't be recorded,
+// on a full disk for example: nobody could tell that it runs.
+func TestRecordedJob_Refused(t *testing.T) {
 	stream := func(c *Client, command string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -203,18 +207,39 @@ func TestRecordedJob_RefusedWithoutKey(t *testing.T) {
 		}
 		return err
 	}
-	for name, run := range map[string]func(*Client, string) error{"command": stream, "TTY command": tty, "program": program} {
-		t.Run(name, func(t *testing.T) {
-			client := startExecServer(t)
-			dir := newJobDir(t)
-			client.RecordJobs(dir)
-			ran := filepath.Join(t.TempDir(), "ran")
-
-			require.NoError(t, run(client, "true"))
+	reasons := []struct {
+		name   string
+		become func(t *testing.T, dir JobDir)
+		want   error
+	}{
+		{"the key is gone", func(t *testing.T, dir JobDir) {
 			require.NoError(t, os.Remove(dir.files(t, "key")[0]))
-			assert.Equal(t, errLostHost, run(client, fmt.Sprintf("echo ok > %q", ran)))
-			assert.NoFileExists(t, ran)
-		})
+		}, errLostHost},
+		{"the directory is gone", func(t *testing.T, dir JobDir) {
+			require.NoError(t, os.RemoveAll(dir.Path))
+		}, errLostHost},
+		{"it can't be recorded", func(t *testing.T, dir JobDir) {
+			if os.Getuid() == 0 {
+				t.Skip("root can write anywhere")
+			}
+			require.NoError(t, os.Chmod(dir.Path, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(dir.Path, 0o700) })
+		}, errUnrecorded},
+	}
+	for name, run := range map[string]func(*Client, string) error{"command": stream, "TTY command": tty, "program": program} {
+		for _, reason := range reasons {
+			t.Run(name+"/"+reason.name, func(t *testing.T) {
+				client := startExecServer(t)
+				dir := newJobDir(t)
+				client.RecordJobs(dir)
+				ran := filepath.Join(t.TempDir(), "ran")
+
+				require.NoError(t, run(client, "true"))
+				reason.become(t, dir)
+				assert.Equal(t, reason.want, run(client, fmt.Sprintf("echo ok > %q", ran)))
+				assert.NoFileExists(t, ran)
+			})
+		}
 	}
 }
 
@@ -225,27 +250,6 @@ func TestExecTTYContext_ExitCodeOfARefusal(t *testing.T) {
 	code, err := client.ExecTTYContext(context.Background(), fmt.Sprintf("exit %d", ttyRefused), TTYOptions{Output: io.Discard})
 	require.NoError(t, err)
 	assert.Equal(t, ttyRefused, code)
-}
-
-// A full disk is no reason not to run the command.
-func TestExecStreamContext_RunsWhenItCannotBeRecorded(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root can write anywhere")
-	}
-	client := startExecServer(t)
-	dir := newJobDir(t)
-	client.RecordJobs(dir)
-	require.NoError(t, os.Chmod(dir.Path, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(dir.Path, 0o700) })
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var stdout, stderr bytes.Buffer
-	code, err := client.ExecStreamContext(ctx, "echo ran", &stdout, &stderr)
-	require.NoError(t, err)
-	assert.Zero(t, code)
-	assert.Equal(t, "ran\n", stdout.String())
-	assert.Empty(t, stderr.String())
 }
 
 // After a Ctrl+C the run ends, but its command may still be cleaning up. rr has
