@@ -172,9 +172,10 @@ type TaskResult struct {
 	TaskIndex int    // Position in task list (for duplicate name handling)
 	Command   string // Original command (for formatter detection)
 	Host      string
-	Alias     string // SSH alias the host was reached through (empty if never connected)
-	Ran       bool   // The command started: false when setup failed or no host took the task
-	LockLost  bool   // Another run got the host while the command ran, or someone removed the lock
+	Alias     string      // SSH alias the host was reached through (empty if never connected)
+	Slot      rrexec.Slot // The slot it had on its host, zero when it never got a host
+	Ran       bool        // The command started: false when setup failed or no host took the task
+	LockLost  bool        // Another run got the host while the command ran, or someone removed the lock
 	ExitCode  int
 	Duration  time.Duration // How long the command ran, without sync and setup
 	Error     error
@@ -249,8 +250,9 @@ type TaskInfo struct {
 	// applies as well, so the shorter one stops it.
 	Timeout time.Duration
 
-	// Pull is the subtask's `pull:` config. The orchestrator doesn't act on
-	// it; the caller pulls in Config.AfterTask.
+	// Pull is the subtask's `pull:` config. The caller pulls in
+	// Config.AfterTask. The scheduler only keeps subtasks that pull the same
+	// files from running together on a host.
 	Pull []config.PullItem
 
 	// Exclusive is whether the task needs its host to itself.

@@ -34,6 +34,7 @@ type hostWorker struct {
 	// hostLock is nil while the host isn't locked, or locking is off. After a
 	// release that can be retried it's still set for the next attempt.
 	hostLock    *lock.Lock
+	hold        hold // how the lock is held, or asked for
 	hadLock     bool // whether it ever got the host's lock in this run
 	unavailable bool // the worker already reported the host leaving the run
 
@@ -132,6 +133,7 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 		// While other hosts work, waiting on costs the run nothing, and this
 		// host can still take over what's left.
 		lock.WithPatience(func() bool { return w.orchestrator.othersAtWork(w.hostName) }),
+		lock.WithExclusive(w.hold == holdWhole),
 	}
 	if w.hadLock {
 		opts = append(opts, lock.WithReturn())
@@ -164,6 +166,7 @@ func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) error {
 		}),
 		lock.WithWarnFunc(w.reportLockWarning),
 		lock.WithSlowFunc(w.reportHostSlow),
+		lock.WithExclusive(w.hold == holdWhole),
 	)
 	if yielded {
 		w.durations.Queue += time.Since(start)
@@ -385,6 +388,7 @@ func (w *hostWorker) newResult(task TaskInfo) TaskResult {
 		Command:   task.Command,
 		Host:      w.hostName,
 		Alias:     w.conn.Alias,
+		Slot:      w.slot(),
 		StartTime: time.Now(),
 	}
 }
@@ -446,12 +450,19 @@ func (w *hostWorker) execCommand(
 
 // fullCommand builds the remote command for this host: taskEnv merged with
 // host and project defaults env, and host plus project setup commands, the
-// same merge single tasks use.
+// same merge single tasks use, with the slot's variables set for all of it.
 func (w *hostWorker) fullCommand(cmd string, taskEnv map[string]string, workDir string) string {
 	project := w.orchestrator.project()
 	env := config.MergedTaskEnv(project, &w.host, taskEnv)
 	setup := config.GetMergedSetupCommands(project, &w.host)
-	return rrexec.BuildCommand(cmd, env, workDir, setup)
+	slot := w.slot()
+	return slot.Export(rrexec.BuildCommand(cmd, slot.Env(env), workDir, setup))
+}
+
+// slot is the slot this run has on the host, 0 of 1 without a lock.
+func (w *hostWorker) slot() rrexec.Slot {
+	index, count := w.hostLock.Slot()
+	return rrexec.Slot{Index: index, Count: count}
 }
 
 // resolveWorkDir returns the project root from the resolved config if available,

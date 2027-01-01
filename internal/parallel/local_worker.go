@@ -12,6 +12,10 @@ import (
 	"github.com/rileyhilliard/rr/internal/host"
 )
 
+// uncoordinated is the slot of a task that runs here without a lock. Nothing
+// keeps other runs from having the same one.
+var uncoordinated = rrexec.Slot{Index: 0, Count: 1}
+
 // localWorker executes tasks locally without SSH.
 type localWorker struct {
 	orchestrator *Orchestrator
@@ -26,6 +30,7 @@ func (w *localWorker) executeTask(ctx context.Context, task TaskInfo) TaskResult
 		TaskIndex: task.Index,
 		Command:   task.Command,
 		Host:      host.LocalAlias,
+		Slot:      uncoordinated,
 		StartTime: time.Now(),
 	}
 	// Local tasks need no sync, only the setup command.
@@ -87,11 +92,12 @@ func (w *localWorker) ensureSetup(ctx context.Context, task TaskInfo) error {
 
 // command builds a local shell command with project defaults setup chained
 // in front and taskEnv merged over defaults env, built the same way as a
-// local single task (there is no host layer locally). Run it with
+// local single task (there is no host layer locally), and the slot's variables
+// set for all of it. Run it with
 // rrexec.RunLocalCommand, which stops it on cancel.
 func (w *localWorker) command(script string, taskEnv map[string]string) *exec.Cmd {
 	project := w.orchestrator.project()
 	env := config.MergedTaskEnv(project, nil, taskEnv)
 	setup := config.GetMergedSetupCommands(project, nil)
-	return exec.Command("sh", "-c", rrexec.BuildCommand(script, env, "", setup))
+	return exec.Command("sh", "-c", uncoordinated.Export(rrexec.BuildCommand(script, uncoordinated.Env(env), "", setup)))
 }
