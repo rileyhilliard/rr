@@ -1,5 +1,8 @@
 package cli
 
+// The `rr unlock` command: picks the hosts, connects to them and has their locks
+// removed. What it reports is in unlock_outcome.go.
+
 import (
 	stderrors "errors"
 	"fmt"
@@ -22,16 +25,29 @@ import (
 type UnlockOptions struct {
 	Host string // Specific host to unlock (empty for default or picker)
 	All  bool   // Unlock all hosts in the project (or all global hosts)
+	Slot *int   // Release only the run with this slot, nil for every run
 }
 
-// hostUnlockOutcome records the result of unlocking a single host.
-type hostUnlockOutcome struct {
-	Host   string `json:"host"`
-	Status string `json:"status"` // released | not_locked | failed
-	Holder string `json:"holder,omitempty"`
-	Error  string `json:"error,omitempty"`
-
-	failure string // error code of a failed unlock
+// checkUnlockSlot returns an ErrConfig error unless the slot, if there is one,
+// is a run's on a single host.
+func checkUnlockSlot(opts UnlockOptions, hostCount int) error {
+	switch {
+	case opts.Slot == nil:
+		return nil
+	case *opts.Slot < 0:
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("--slot is %d, but slots count from 0", *opts.Slot),
+			"See which slot each run has with 'rr ps'.")
+	case opts.All:
+		return errors.New(errors.ErrConfig,
+			"--slot and --all can't be used together: a slot is one run's on one host",
+			fmt.Sprintf("Name the host: rr unlock <host> --slot %d", *opts.Slot))
+	case opts.Host == "" && hostCount > 1:
+		return errors.New(errors.ErrConfig,
+			"--slot needs to know which host, and several are configured",
+			fmt.Sprintf("Name it: rr unlock <host> --slot %d", *opts.Slot))
+	}
+	return nil
 }
 
 // unlockCommand releases the lock on one or more remote hosts.
@@ -46,6 +62,10 @@ func unlockCommand(opts UnlockOptions) error {
 		return errors.New(errors.ErrConfig,
 			"No hosts configured",
 			"Add a host with 'rr host add' first.")
+	}
+
+	if err := checkUnlockSlot(opts, len(globalCfg.Hosts)); err != nil {
+		return err
 	}
 
 	// Load project config for lock settings (if available)
@@ -115,7 +135,7 @@ func unlockCommand(opts UnlockOptions) error {
 		wg.Add(1)
 		go func(i int, hostName string) {
 			defer wg.Done()
-			outcomes[i] = unlockHost(hostName, globalCfg.Hosts[hostName], lockCfg, showSpinner)
+			outcomes[i] = unlockRuns(hostName, globalCfg.Hosts[hostName], lockCfg, opts.Slot, showSpinner)
 		}(i, hostName)
 	}
 	wg.Wait()
@@ -133,8 +153,8 @@ func unlockCommand(opts UnlockOptions) error {
 	}
 
 	if PrettyMode() {
-		for _, o := range outcomes {
-			printUnlockOutcome(o)
+		for i := range outcomes {
+			writeUnlockOutcome(os.Stdout, &outcomes[i])
 		}
 
 		// Summary for --all
@@ -205,13 +225,19 @@ func hostsForUnlockAll(globalCfg *config.GlobalConfig) []string {
 	return names
 }
 
-// unlockHost attempts to release the lock on a single host.
+// unlockHost releases every run on a single host.
 func unlockHost(hostName string, hostCfg config.Host, lockCfg config.LockConfig, showSpinner bool) hostUnlockOutcome {
+	return unlockRuns(hostName, hostCfg, lockCfg, nil, showSpinner)
+}
+
+// unlockRuns connects to a single host and releases every run there, or only the
+// one with slot if that's set.
+func unlockRuns(hostName string, hostCfg config.Host, lockCfg config.LockConfig, slot *int, showSpinner bool) hostUnlockOutcome {
 	outcome := hostUnlockOutcome{Host: hostName}
 
 	if hostCfg.Local {
 		conn := host.NewLocalHostConnection(hostName, hostCfg)
-		return releaseHostLock(conn, lockCfg, outcome)
+		return releaseHostLock(conn, lockCfg, slot)
 	}
 
 	if len(hostCfg.SSH) == 0 {
@@ -262,57 +288,33 @@ func unlockHost(hostName string, hostCfg config.Host, lockCfg config.LockConfig,
 		spinner.Success()
 	}
 
-	return releaseHostLock(conn, lockCfg, outcome)
+	return releaseHostLock(conn, lockCfg, slot)
 }
 
-// releaseHostLock force-releases the lock on conn's host, recording the
-// holder it removed on outcome.
-func releaseHostLock(conn *host.Connection, lockCfg config.LockConfig, outcome hostUnlockOutcome) hostUnlockOutcome {
-	lockDir := lock.LockDir(lockCfg)
-
-	// Check if lock exists
-	holder, found, err := lock.Find(conn, lockCfg)
-	if err != nil {
-		outcome.Status = "failed"
-		outcome.Error = fmt.Sprintf("couldn't look for a lock: %v", err)
-		outcome.failure = errors.ErrSSH
-		return outcome
-	}
-	if !found {
+// releaseHostLock removes the runs from the lock on conn's host, or only the one
+// with slot if that's set.
+func releaseHostLock(conn *host.Connection, lockCfg config.LockConfig, slot *int) hostUnlockOutcome {
+	outcome := hostUnlockOutcome{Host: conn.Name, slot: slot}
+	released, err := lock.ReleaseRuns(conn, lockCfg, slot)
+	var notHeld *lock.SlotNotHeldError
+	switch {
+	case stderrors.As(err, &notHeld):
 		outcome.Status = "not_locked"
-		return outcome
-	}
-	outcome.Holder = holder
-
-	// Release the lock
-	if err := lock.ForceRelease(conn, lockDir); err != nil {
+		outcome.SlotsInUse = &notHeld.InUse
+	case err != nil:
 		outcome.Status = "failed"
 		outcome.Error = fmt.Sprintf("failed to release lock: %v", err)
 		outcome.failure = errors.ErrLockFailed
 		if errors.IsCode(err, errors.ErrSSH) {
 			outcome.failure = errors.ErrSSH
 		}
-		return outcome
-	}
-
-	outcome.Status = "released"
-	return outcome
-}
-
-// printUnlockOutcome renders one host's unlock result in pretty mode.
-func printUnlockOutcome(o hostUnlockOutcome) {
-	switch o.Status {
-	case "released":
-		if o.Holder != "" && o.Holder != "unknown" {
-			fmt.Printf("%s %s: lock released (was held by %s)\n", ui.SymbolSuccess, o.Host, o.Holder)
-		} else {
-			fmt.Printf("%s %s: lock released\n", ui.SymbolSuccess, o.Host)
-		}
-	case "not_locked":
-		fmt.Printf("%s %s: no lock held\n", ui.SymbolPending, o.Host)
+	case len(released) == 0:
+		outcome.Status = "not_locked"
 	default:
-		fmt.Printf("%s %s: %s\n", ui.SymbolFail, o.Host, o.Error)
+		outcome.Status = "released"
+		outcome.recordReleased(released)
 	}
+	return outcome
 }
 
 // hostPickerLabel is a host's label in a picker: its name, then "local" for

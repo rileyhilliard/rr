@@ -61,6 +61,7 @@ var (
 	monitorJSONFlag          bool
 	hostAddSkipProbe         bool
 	unlockAllFlag            bool
+	unlockSlotFlag           int
 	provisionHostFlag        string
 	provisionCheckOnly       bool
 	provisionAutoYes         bool
@@ -501,9 +502,14 @@ unlocked; otherwise --pretty shows a picker and structured mode asks you to
 name one. With --all, releases locks on the project's hosts, or on every
 configured host when run outside a project.
 
+On a host with slots this releases every run there, live ones too. --slot
+releases only the run that has that slot, and 'rr ps' shows who has which. No
+command is stopped.
+
 Examples:
   rr unlock              # Unlock the only host, or pick one
   rr unlock dev-box      # Unlock specific host
+  rr unlock dev-box --slot 1  # Release only the run in slot 1
   rr unlock --all        # Unlock the project's hosts`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -511,10 +517,11 @@ Examples:
 		if len(args) > 0 {
 			hostArg = args[0]
 		}
-		return unlockCommand(UnlockOptions{
-			Host: hostArg,
-			All:  unlockAllFlag,
-		})
+		opts := UnlockOptions{Host: hostArg, All: unlockAllFlag}
+		if cmd.Flags().Changed("slot") {
+			opts.Slot = &unlockSlotFlag
+		}
+		return unlockCommand(opts)
 	},
 }
 
@@ -672,6 +679,7 @@ func init() {
 
 	// unlock command flags
 	unlockCmd.Flags().BoolVarP(&unlockAllFlag, "all", "a", false, "unlock the project's hosts, or every configured host outside a project")
+	unlockCmd.Flags().IntVar(&unlockSlotFlag, "slot", 0, "release only the run with this slot, on a host that several share")
 
 	// tasks command flags
 	tasksCmd.Flags().BoolVar(&tasksJSON, "json", false, "output in JSON format")
