@@ -97,6 +97,7 @@ func RunTask(opts TaskOptions) (int, error) {
 		TTY:          opts.TTY,
 		Exclusive:    opts.Exclusive,
 		SkipDeps:     opts.SkipDeps,
+		From:         opts.From,
 	})
 	if err != nil {
 		return 1, err

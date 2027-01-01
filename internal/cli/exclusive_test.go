@@ -28,6 +28,7 @@ tasks:
   plain: {run: "true"}
   bench: {run: "true", exclusive: true}
   chain: {run: "true", depends: [plain, {parallel: [plain, inner]}]}
+  bench-first: {run: "true", depends: [bench, plain]}
   inner: {depends: [{parallel: [bench]}]}
   sharded: {run: echo, shards: 2}
   heavy-shards: {run: echo, shards: 2, exclusive: true}
@@ -48,6 +49,7 @@ func TestSetupWorkflow_Exclusive(t *testing.T) {
 		name     string
 		task     string // empty for rr run
 		skipDeps bool
+		from     string
 		args     []string
 		want     bool
 	}{
@@ -60,6 +62,9 @@ func TestSetupWorkflow_Exclusive(t *testing.T) {
 		{name: "an exclusive task deep in the dependencies", task: "chain", want: true},
 		{name: "--exclusive=false with one there", task: "chain", args: []string{"--exclusive=false"}},
 		{name: "--skip-deps leaves it out", task: "chain", skipDeps: true},
+		{name: "--from leaves it out", task: "bench-first", from: "plain"},
+		{name: "--from starts with it", task: "bench-first", from: "bench", want: true},
+		{name: "--from starts before it", task: "chain", from: "plain", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,7 +72,7 @@ func TestSetupWorkflow_Exclusive(t *testing.T) {
 			var wf *WorkflowContext
 			var err error
 			_, stderr := runCaptured(t, func() {
-				wf, err = SetupWorkflow(WorkflowOptions{TaskName: tt.task, SkipDeps: tt.skipDeps, Exclusive: exclusiveArgs(t, tt.args...)})
+				wf, err = SetupWorkflow(WorkflowOptions{TaskName: tt.task, SkipDeps: tt.skipDeps, From: tt.from, Exclusive: exclusiveArgs(t, tt.args...)})
 			})
 			require.NoError(t, err, stderr)
 			defer wf.Close()

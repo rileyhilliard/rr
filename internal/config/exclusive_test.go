@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,6 +33,38 @@ func TestRunIsExclusive(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, RunIsExclusive(tasks, tt.task))
+		})
+	}
+}
+
+// A dependency that the run skips doesn't count.
+func TestPartialRunIsExclusive(t *testing.T) {
+	tasks := map[string]TaskConfig{
+		"plain":      {Run: "true"},
+		"build":      {Run: "true"},
+		"bench":      {Run: "true", Exclusive: true, Depends: []DependencyItem{{Task: "build"}}},
+		"stepped":    {Steps: []TaskStep{{Run: "true"}}, Exclusive: true, Depends: []DependencyItem{{Task: "build"}}},
+		"group":      {Exclusive: true, Depends: []DependencyItem{{Parallel: []string{"plain", "build"}}}},
+		"benchFirst": {Run: "true", Depends: []DependencyItem{{Task: "bench"}, {Task: "plain"}}},
+		"stepsFirst": {Run: "true", Depends: []DependencyItem{{Task: "stepped"}, {Task: "plain"}}},
+		"groupFirst": {Run: "true", Depends: []DependencyItem{{Task: "group"}}},
+	}
+	tests := []struct {
+		name string
+		task string
+		runs []string
+		want bool
+	}{
+		{"it runs", "benchFirst", []string{"bench", "plain", "benchFirst"}, true},
+		{"it's skipped", "benchFirst", []string{"plain", "benchFirst"}, false},
+		{"it's skipped, and its dependency runs for another task", "benchFirst", []string{"build", "benchFirst"}, false},
+		{"its steps are skipped, and its dependency isn't", "stepsFirst", []string{"build", "stepsFirst"}, false},
+		{"part of an exclusive group runs", "groupFirst", []string{"build", "groupFirst"}, true},
+		{"nothing of an exclusive group runs", "groupFirst", []string{"groupFirst"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, PartialRunIsExclusive(tasks, tt.task, func(name string) bool { return slices.Contains(tt.runs, name) }))
 		})
 	}
 }

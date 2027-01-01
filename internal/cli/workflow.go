@@ -47,6 +47,7 @@ type WorkflowOptions struct {
 	TTY              bool          // --tty: reject a connection that can't give the command a terminal
 	Exclusive        *bool         // --exclusive; nil leaves it to the task's config
 	SkipDeps         bool          // TaskName runs without its dependencies
+	From             string        // TaskName runs from this dependency on; empty for all of them
 }
 
 // WorkflowContext holds state from workflow setup for use during execution.
@@ -210,8 +211,8 @@ func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	ctx.Resolved = resolved
 	ctx.target = target
-	ctx.exclusive = opts.needsWholeHost(resolved.Project)
-	return nil
+	ctx.exclusive, err = opts.needsWholeHost(resolved.Project)
+	return err
 }
 
 // setupWorkDir determines the working directory (see localWorkDir). When it's

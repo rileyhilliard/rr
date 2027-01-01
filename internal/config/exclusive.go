@@ -16,28 +16,35 @@ type Subtask struct {
 // exclusive, however deep, makes the whole run exclusive. A name that isn't a
 // task is never exclusive.
 func RunIsExclusive(tasks map[string]TaskConfig, name string) bool {
-	seen := make(map[string]bool)
-	var check func(name string) bool
-	check = func(name string) bool {
-		if seen[name] {
-			return false
+	return PartialRunIsExclusive(tasks, name, func(string) bool { return true })
+}
+
+// PartialRunIsExclusive is RunIsExclusive for a run that leaves out some of the
+// dependencies. runs reports whether it gets to a task. One without a command of
+// its own counts when a dependency of it does.
+func PartialRunIsExclusive(tasks map[string]TaskConfig, name string, runs func(name string) bool) bool {
+	exclusive := false
+	counted := make(map[string]bool) // whether the tasks seen so far count
+	var visit func(name string) bool
+	visit = func(name string) bool {
+		if counts, seen := counted[name]; seen {
+			return counts
 		}
-		seen[name] = true
 		task := tasks[name]
-		if task.Exclusive {
-			return true
-		}
+		onlyGroups := task.Run == "" && len(task.Steps) == 0
+		counts := runs(name)
+		counted[name] = counts // before its dependencies, or a cycle has no end
 		for _, dep := range task.Depends {
-			if dep.Task != "" && check(dep.Task) {
-				return true
-			}
-			for _, member := range dep.Parallel {
-				if check(member) {
-					return true
+			for _, member := range append([]string{dep.Task}, dep.Parallel...) {
+				if visit(member) && onlyGroups {
+					counts = true
 				}
 			}
 		}
-		return false
+		counted[name] = counts
+		exclusive = exclusive || counts && task.Exclusive
+		return counts
 	}
-	return check(name)
+	visit(name)
+	return exclusive
 }
