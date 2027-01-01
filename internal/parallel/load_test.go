@@ -60,7 +60,7 @@ func TestLoadBetweenSubtasks(t *testing.T) {
 		for i, task := range tasks {
 			client.idle = []int{10, 75}[i]
 			done := make(chan TaskResult, 1)
-			go func() { done <- w.runCommand(ctx, task) }()
+			go func() { done <- w.runCommand(ctx, task, uncoordinated) }()
 			<-time.After(11 * time.Second)
 			if i == 0 {
 				close(client.finish)

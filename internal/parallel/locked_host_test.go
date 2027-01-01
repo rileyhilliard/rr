@@ -22,6 +22,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // rootedClient is a LocalClient with its own $LOCK_ROOT, so two hosts on this
@@ -68,10 +69,11 @@ type lockFleet struct {
 	hosts   map[string]config.Host
 	down    map[string]bool
 	onClose map[string]func()
-	dialing map[string]func()                // runs before the host's dial answers
-	dead    map[string]func() bool           // whether the host's connection has died
-	noSync  map[string]bool                  // hosts rsync can't reach
-	refuse  map[string]func(cmd string) bool // commands that fail on the host
+	dialing map[string]func()                                    // runs before the host's dial answers
+	dead    map[string]func() bool                               // whether the host's connection has died
+	noSync  map[string]bool                                      // hosts rsync can't reach
+	refuse  map[string]func(cmd string) bool                     // commands that fail on the host
+	wrap    map[string]func(sshutil.SSHClient) sshutil.SSHClient // what changes the host's client, nil for none
 	lockCfg config.LockConfig
 
 	mu       sync.Mutex
@@ -80,6 +82,7 @@ type lockFleet struct {
 	yields   []string // hosts reported as lent to another run
 	warnings map[string]string
 	requeues map[string]string // host -> subtask it handed on
+	handed   []string          // each report of a requeue, as "host:subtask"
 	reasons  map[string]RequeueReason
 	causes   map[string]error // host -> why
 
@@ -102,6 +105,7 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 		dead:     map[string]func() bool{},
 		noSync:   map[string]bool{},
 		refuse:   map[string]func(string) bool{},
+		wrap:     map[string]func(sshutil.SSHClient) sshutil.SSHClient{},
 		lockCfg:  config.LockConfig{Enabled: true, Timeout: timeout, Stale: 10 * time.Minute, Dir: "$LOCK_ROOT/locks"},
 		warnings: map[string]string{},
 		requeues: map[string]string{},
@@ -138,6 +142,9 @@ func (f *lockFleet) connect(_ context.Context, name string, h config.Host) (*hos
 			defer f.mu.Unlock()
 			f.finished++
 		},
+	}
+	if wrap := f.wrap[name]; wrap != nil {
+		conn.Client = wrap(conn.Client)
 	}
 	return conn, nil
 }
@@ -213,6 +220,7 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.requeues[name] = task
+		f.handed = append(f.handed, name+":"+task)
 		f.reasons[name] = reason
 		f.causes[name] = cause
 	}
