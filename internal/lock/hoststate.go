@@ -3,9 +3,15 @@ package lock
 // What a host says about its lock and its queue, read in one round trip.
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // lockKind is how a host is held.
@@ -57,8 +63,59 @@ type ticketState struct {
 // missing or not what own says now. Expired tickets and those of killed runs on
 // this machine are left out, and removed unless readOnly is set.
 //
+// A shared lock can come back without runs, after a removal that was cut short
+// (see closeEmptyShared).
+//
 // It returns an ErrSSH error when the command can't run, and an ErrLockFailed
 // error when dir can't be resolved or the lock can't be read.
 func (a *asker) readHostState(cfg config.LockConfig, dir string, own *Ticket, readOnly bool) (*hostState, error) {
-	panic("not implemented")
+	answer, err := a.ask(readStateCommand(cfg, dir, own, readOnly))
+	if err != nil {
+		return nil, lockCommandError(err)
+	}
+	switch answer.ExitCode {
+	case 0:
+	case exitUnknownDir:
+		return nil, errors.New(errors.ErrLockFailed,
+			fmt.Sprintf("Couldn't tell which directory %s is on %s: %s", strconv.Quote(dir), a.conn.Name, strings.TrimSpace(string(answer.Stderr))),
+			"rr needs to know, so that two runs don't share a directory. Check the host's dir, and that your login directory on it exists.")
+	default:
+		return nil, sharedError(a.conn.Name, "read the lock in "+LockDir(cfg), answer)
+	}
+
+	state := parseHostState(answer.Stdout)
+	ended := state.dropEndedTickets()
+	if len(ended) > 0 && !readOnly {
+		a.removeTickets(cfg, ended)
+		if a.noAnswer != nil {
+			return nil, a.noAnswer
+		}
+	}
+	return state, nil
+}
+
+// dropEndedTickets takes out the tickets of runs on this machine that were
+// killed, and returns their names.
+func (s *hostState) dropEndedTickets() (ended []string) {
+	s.tickets = slices.DeleteFunc(s.tickets, func(t ticketState) bool {
+		if t.ended {
+			ended = append(ended, t.name)
+		}
+		return t.ended
+	})
+	return ended
+}
+
+// removeTickets removes tickets from the queue. One that stays is only looked at
+// again the next time, until it expires.
+func (a *asker) removeTickets(cfg config.LockConfig, names []string) {
+	cmd := fmt.Sprintf("cd %q && rm -f", queueDir(cfg))
+	for _, name := range names {
+		cmd += " " + util.ShellQuote("./"+name)
+	}
+	answer, err := a.ask(cmd)
+	if err != nil || answer.ExitCode != 0 {
+		debugf("couldn't remove the tickets of dead runs on %s: exitCode=%d, stderr=%q, err=%v",
+			a.conn.Name, answer.ExitCode, string(answer.Stderr), err)
+	}
 }
