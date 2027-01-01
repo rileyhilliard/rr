@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,35 +11,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 	rrsync "github.com/rileyhilliard/rr/internal/sync"
 )
 
-// joinByHand puts a run that works in dir on h, which is shared at 4 slots, as
-// slot, and returns its lock.
-func joinByHand(t *testing.T, h prunableHost, dir string, slot int) *lock.Lock {
+// joinIn puts a run that works in dir on h, which has 4 slots, and returns its
+// lock.
+func joinIn(t *testing.T, h prunableHost, dir string) *lock.Lock {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(dir)
+	slots := 4
+	conn := &host.Connection{Name: h.conn.Name, Client: h.conn.Client, Host: config.Host{Dir: dir, Slots: &slots}}
+	held, err := lock.TryAcquire(conn, h.lockCfg, "test in "+dir)
 	require.NoError(t, err)
-	info, err := lock.NewLockInfo("test in " + dir)
-	require.NoError(t, err)
-	info.Dir = dir
-	infoJSON, err := info.Marshal()
-	require.NoError(t, err)
-
-	lockDir := lock.LockDir(h.lockCfg)
-	runDir := filepath.Join(lockDir, "runs", fmt.Sprintf("run%d", slot))
-	require.NoError(t, os.MkdirAll(runDir, 0o755))
-	for file, content := range map[string]string{
-		filepath.Join(lockDir, "shared"):                    "4\n",
-		filepath.Join(lockDir, "info.json"):                 "{}\n",
-		filepath.Join(runDir, "info.json"):                  string(infoJSON) + "\n",
-		filepath.Join(runDir, "dir"):                        dir + "\n",
-		filepath.Join(runDir, fmt.Sprintf("slot.%d", slot)): "",
-	} {
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
-	}
-	return &lock.Lock{Dir: runDir, Info: info}
+	require.True(t, held.Shared())
+	return held
 }
 
 // While one run works in the directory of a worktree that's gone, another run's
@@ -51,28 +36,29 @@ func TestSyncToHost_KeepsTheDirectoriesOfOtherRuns(t *testing.T) {
 		others func(t *testing.T, h prunableHost) // the runs beside the one that syncs
 		pruned bool
 	}{
-		{"a run works there", func(t *testing.T, h prunableHost) { joinByHand(t, h, h.gone, 1) }, false},
+		{"a run works there", func(t *testing.T, h prunableHost) { joinIn(t, h, h.gone) }, false},
 		{"a run works in a directory inside it", func(t *testing.T, h prunableHost) {
 			inside := filepath.Join(h.gone, "packages", "it's one")
 			require.NoError(t, os.MkdirAll(inside, 0o755))
-			joinByHand(t, h, inside, 1)
+			joinIn(t, h, inside)
 		}, false},
 		{"a run there is being taken over", func(t *testing.T, h prunableHost) {
-			other := joinByHand(t, h, h.gone, 1)
+			other := joinIn(t, h, h.gone)
 			require.NoError(t, os.WriteFile(filepath.Join(other.Dir, "retired"), nil, 0o644))
 		}, false},
 		{"the run there has finished", func(t *testing.T, h prunableHost) {
-			require.NoError(t, os.RemoveAll(joinByHand(t, h, h.gone, 1).Dir))
+			require.NoError(t, joinIn(t, h, h.gone).Release())
 		}, true},
-		{"a run works somewhere else", func(t *testing.T, h prunableHost) { joinByHand(t, h, t.TempDir(), 1) }, true},
+		{"a run works somewhere else", func(t *testing.T, h prunableHost) { joinIn(t, h, t.TempDir()) }, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			scriptRsync(t, "exit 0")
 			h := newPrunableHost(t)
+			ours := joinIn(t, h, h.conn.Host.Dir) // first, since a run that joins finishes takeovers
 			tt.others(t, h)
 			ctx := &WorkflowContext{
-				Conn: h.conn, WorkDir: h.localDir, Lock: joinByHand(t, h, h.conn.Host.Dir, 0),
+				Conn: h.conn, WorkDir: h.localDir, Lock: ours,
 				Resolved: &config.ResolvedConfig{Project: &config.Config{}},
 			}
 			var pruned []rrsync.PrunedDir
