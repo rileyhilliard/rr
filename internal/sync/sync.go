@@ -257,7 +257,7 @@ func syncInterruptedError(cause error, hostName string) error {
 // host.Within's, when the host stopped answering: the connection is closed then,
 // so nothing that comes after the sync could run.
 func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) error {
-	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, Pruned: opts.Pruned})
+	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, GuardRemoval: opts.GuardRemoval, Pruned: opts.Pruned})
 	if lostHost(err) {
 		return err
 	}

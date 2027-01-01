@@ -137,7 +137,9 @@ func Sync(opts SyncOptions) error {
 	}
 
 	syncOpts := syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))
-	syncOpts.HoldsLock = lck != nil
+	if lck != nil {
+		syncOpts.HoldsLock, syncOpts.GuardRemoval = true, lck.GuardRemoval
+	}
 	err = lck.OrLost(rrsync.SyncWithOptions(ctx, conn, workDir, syncCfg, progress, syncOpts))
 	if err != nil {
 		syncing.fail(err)
