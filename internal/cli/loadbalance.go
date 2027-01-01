@@ -292,7 +292,7 @@ func tryHosts(ctx *WorkflowContext, opts WorkflowOptions, hostNames []string, co
 // tryLock keeps a busy connection open for the wait. Only an interruption
 // stops the search. Other failures belong to this host alone.
 func (a *hostAttempt) tryLock(ctx *WorkflowContext, cfg config.LockConfig, command string) (*lock.Lock, error) {
-	lck, err := lock.TryAcquire(a.conn, cfg, command, lock.WithContext(ctx.Context()),
+	lck, err := lock.TryAcquire(a.conn, cfg, command, lock.WithContext(ctx.Context()), lock.WithExclusive(ctx.exclusive),
 		ctx.lockWarnings(lockStealWarn), ctx.slowCandidate(a.hostName, nil))
 	if err == nil {
 		return lck, nil
@@ -458,7 +458,8 @@ func joinQueues(ctx *WorkflowContext, hosts []hostAttempt, cfg config.LockConfig
 	for i, a := range hosts {
 		if a.conn != nil {
 			joins.Go(func() {
-				tickets[i] = lock.JoinQueue(ctx.Context(), a.conn, cfg, command, lock.WithSlowFunc(ctx.reportSlowOnce(a.hostName)))
+				tickets[i] = lock.JoinQueue(ctx.Context(), a.conn, cfg, command,
+					lock.WithExclusive(ctx.exclusive), lock.WithSlowFunc(ctx.reportSlowOnce(a.hostName)))
 			})
 		}
 	}
@@ -552,6 +553,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 			}
 			lck, err := lock.TryAcquire(attempt.conn, lockCfg, command,
 				ctx.lockWarnings(lockStealWarn), lock.WithTicket(tickets[i]), lock.WithContext(waitCtx),
+				lock.WithExclusive(ctx.exclusive),
 				ctx.slowCandidate(attempt.hostName, spinner))
 			if spinner != nil {
 				spinner.SetLabel(waitMessage(holders, waitTimeout))

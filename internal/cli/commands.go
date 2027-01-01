@@ -35,6 +35,8 @@ var (
 	execTailFlag             int
 	runTTYFlag               bool
 	execTTYFlag              bool
+	runExclusiveFlag         *bool
+	execExclusiveFlag        *bool
 	syncHostFlag             string
 	syncTagFlag              string
 	syncProbeTimeoutFlag     string
@@ -98,6 +100,7 @@ Examples:
 			RemoteCWD:        runCwdFlag,
 			Tail:             runTailFlag,
 			TTY:              runTTYFlag,
+			Exclusive:        runExclusiveFlag,
 		})
 	},
 }
@@ -130,6 +133,7 @@ Examples:
 			RemoteCWD:        execCwdFlag,
 			Tail:             execTailFlag,
 			TTY:              execTTYFlag,
+			Exclusive:        execExclusiveFlag,
 		})
 	},
 }
@@ -610,6 +614,7 @@ func init() {
 	runCmd.Flags().StringVar(&runCwdFlag, "cwd", "", "subdirectory to cd into on remote before running (relative to project root)")
 	runCmd.Flags().IntVar(&runTailFlag, "tail", 0, "print the last N lines of the run log after completion")
 	runCmd.Flags().BoolVar(&runTTYFlag, "tty", false, ttyFlagUsage)
+	addExclusiveFlag(runCmd, &runExclusiveFlag)
 
 	// exec command flags
 	execCmd.Flags().StringVar(&execHostFlag, "host", "", "target host name")
@@ -623,6 +628,7 @@ func init() {
 	execCmd.Flags().StringVar(&execCwdFlag, "cwd", "", "subdirectory to cd into on remote before running (relative to project root)")
 	execCmd.Flags().IntVar(&execTailFlag, "tail", 0, "print the last N lines of the run log after completion")
 	execCmd.Flags().BoolVar(&execTTYFlag, "tty", false, ttyFlagUsage)
+	addExclusiveFlag(execCmd, &execExclusiveFlag)
 
 	// sync command flags
 	syncCmd.Flags().StringVar(&syncHostFlag, "host", "", "target host name")

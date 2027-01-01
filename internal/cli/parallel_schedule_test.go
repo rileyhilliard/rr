@@ -113,9 +113,9 @@ func TestDryRun_ShowsHostEstimates(t *testing.T) {
 func TestRepeatedRuns_KeepNoHistory(t *testing.T) {
 	_, order := orderProject(t, quickAndSlow)
 	runCaptured(t, func() {
-		_, err := runTaskRepeated("quick", nil, 2, "", "", nil, false)
+		_, err := runTaskRepeated("quick", nil, 2, "", "", nil, false, nil)
 		assert.NoError(t, err)
-		_, err = runRepeated("echo quick >> order.log", 2, "", "", nil, false, "")
+		_, err = runRepeated("echo quick >> order.log", 2, "", "", nil, false, "", nil)
 		assert.NoError(t, err)
 	})
 	assert.Len(t, order(), 4)

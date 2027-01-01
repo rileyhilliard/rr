@@ -45,6 +45,8 @@ type WorkflowOptions struct {
 	Command          string        // Command being run (stored in lock for monitoring)
 	TaskName         string        // Task name for task-specific requirements
 	TTY              bool          // --tty: reject a connection that can't give the command a terminal
+	Exclusive        *bool         // --exclusive; nil leaves it to the task's config
+	SkipDeps         bool          // TaskName runs without its dependencies
 }
 
 // WorkflowContext holds state from workflow setup for use during execution.
@@ -72,6 +74,7 @@ type WorkflowContext struct {
 	// Internal state
 	durations       parallel.PhaseDurations
 	target          execTarget // local or remote, decided once in loadAndValidateConfig
+	exclusive       bool       // the run needs its host to itself, decided there too
 	selector        *host.Selector
 	signalChan      chan os.Signal
 	ctx             context.Context
@@ -194,7 +197,8 @@ func (w *WorkflowContext) Close() {
 }
 
 // loadAndValidateConfig loads and validates both global and project config
-// and decides the execution target (see execTarget).
+// and decides the execution target (see execTarget) and whether the run is
+// exclusive.
 func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag, opts.Exclude)
 	if err != nil {
@@ -206,6 +210,7 @@ func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	ctx.Resolved = resolved
 	ctx.target = target
+	ctx.exclusive = opts.needsWholeHost(resolved.Project)
 	return nil
 }
 
@@ -688,6 +693,7 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	var waiting time.Time
 	acquireOpts := []lock.AcquireOption{
 		lock.WithContext(ctx.Context()),
+		lock.WithExclusive(ctx.exclusive),
 		ctx.lockWarnings(lockWarn(hostName)),
 	}
 
@@ -733,7 +739,7 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	ctx.Lock.StartHeartbeat()
 	recordLocalJob(ctx)
-	reporter.PhaseComplete("lock", hostName, time.Since(lockStart))
+	lockCompleteEvent(hostName, time.Since(lockStart), ctx.slotDetails())
 	return nil
 }
 
@@ -913,6 +919,8 @@ func SetupWorkflow(opts WorkflowOptions) (*WorkflowContext, error) {
 			return nil, err
 		}
 	}
+
+	ctx.addSlotDetails()
 
 	// Phase 3: Check requirements (before sync)
 	if err := requirementsPhase(ctx, opts); err != nil {

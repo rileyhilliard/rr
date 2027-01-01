@@ -56,6 +56,7 @@ type shardedRun struct {
 	probeTimeout string
 	local        bool
 	repeat       int
+	exclusive    *bool // --exclusive, nil when it wasn't passed
 	flags        fanOutFlags
 }
 
@@ -115,6 +116,7 @@ func (r *shardedRun) fanOut(shards int) (int, error) {
 		MaxParallel:  r.flags.maxParallel,
 		NoLogs:       r.flags.noLogs,
 		DryRun:       r.flags.dryRun,
+		Exclusive:    r.exclusive,
 	})
 }
 
@@ -166,7 +168,7 @@ func shardInfos(name string, task *config.TaskConfig, shards int, args []string,
 			Env:          task.Env,
 			Setup:        task.Setup,
 			AllowedHosts: task.Hosts,
-			Pull:         task.Pull,
+			Pull:         config.ShardPull(task.Pull, shard, shards),
 			Require:      task.Require,
 			Timeout:      taskTimeout(task),
 		})
@@ -273,6 +275,7 @@ func singleRunInstead(opts ParallelTaskOptions) (int, error) {
 		ProbeTimeout: opts.ProbeTimeout,
 		Quiet:        Quiet(),
 		Local:        opts.Local,
+		Exclusive:    opts.Exclusive,
 	})
 }
 

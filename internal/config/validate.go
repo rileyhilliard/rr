@@ -363,6 +363,10 @@ func validateHost(name string, host Host) error {
 		}
 	}
 
+	if err := validateSlots(name, host.Slots); err != nil {
+		return err
+	}
+
 	// Validate require list
 	if err := validateRequireList(fmt.Sprintf("host '%s'", name), host.Require); err != nil {
 		return err
@@ -392,7 +396,21 @@ func validateLocalHost(name string, host Host) error {
 			return err
 		}
 	}
+	if err := validateSlots(name, host.Slots); err != nil {
+		return err
+	}
 	return validateRequireList(fmt.Sprintf("host '%s'", name), host.Require)
+}
+
+// validateSlots checks a host's slots; nil means unset. An explicit 0 is
+// refused because other tools read it as "off" or "unlimited".
+func validateSlots(hostName string, slots *int) error {
+	if slots == nil || *slots >= 1 {
+		return nil
+	}
+	return errors.New(errors.ErrConfig,
+		fmt.Sprintf("host '%s' has slots: %d, but it needs to be 1 or more", hostName, *slots),
+		"Set it in ~/.rr/config.yaml to how many runs may use the host at once, or remove it for one at a time.")
 }
 
 // validateRemotePath checks for common remote path configuration mistakes.
@@ -777,9 +795,22 @@ func detectParallelCycle(startTask string, tasks map[string]TaskConfig) error {
 	return dfs(startTask)
 }
 
-// FlattenParallelTasks expands nested parallel task references into a flat list.
+// FlattenParallelTasks is FlattenSubtasks for callers that only need the names.
+func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]string, error) {
+	subtasks, err := FlattenSubtasks(taskName, tasks)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(subtasks))
+	for i, subtask := range subtasks {
+		names[i] = subtask.Name
+	}
+	return names, nil
+}
+
+// FlattenSubtasks expands nested parallel task references into a flat list.
 // Given a parallel task that references other parallel tasks, this returns
-// the final list of executable (non-parallel) task names.
+// the final list of executable (non-parallel) tasks.
 //
 // Tasks are expanded exactly as listed - if a task appears multiple times,
 // it will appear multiple times in the result. This allows running the same
@@ -791,9 +822,9 @@ func detectParallelCycle(startTask string, tasks map[string]TaskConfig) error {
 //	test-backend: {parallel: [test-backend-1, test-backend-2]}
 //	test: {parallel: [test-opendata, test-backend, test-frontend]}
 //
-// FlattenParallelTasks("test", tasks) returns:
+// FlattenSubtasks("test", tasks) returns:
 // [test-opendata-1, test-opendata-2, test-backend-1, test-backend-2, test-frontend]
-func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]string, error) {
+func FlattenSubtasks(taskName string, tasks map[string]TaskConfig) ([]Subtask, error) {
 	task, ok := tasks[taskName]
 	if !ok {
 		return nil, fmt.Errorf("task '%s' not found", taskName)
@@ -805,10 +836,10 @@ func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]strin
 
 	// Track tasks in current path for cycle detection
 	inPath := make(map[string]bool)
-	var result []string
+	var result []Subtask
 
-	var expand func(name string) error
-	expand = func(name string) error {
+	var expand func(name string, inExclusive bool) error
+	expand = func(name string, inExclusive bool) error {
 		if inPath[name] {
 			return fmt.Errorf("circular reference detected at task '%s'", name)
 		}
@@ -823,19 +854,19 @@ func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]strin
 		if len(t.Parallel) > 0 {
 			// This is a parallel task - recursively expand its references
 			for _, ref := range t.Parallel {
-				if err := expand(ref); err != nil {
+				if err := expand(ref, inExclusive || t.Exclusive); err != nil {
 					return err
 				}
 			}
 		} else {
 			// This is an executable task - add to result
-			result = append(result, name)
+			result = append(result, Subtask{Name: name, Exclusive: inExclusive || RunIsExclusive(tasks, name)})
 		}
 		return nil
 	}
 
 	for _, ref := range task.Parallel {
-		if err := expand(ref); err != nil {
+		if err := expand(ref, task.Exclusive); err != nil {
 			return nil, err
 		}
 	}

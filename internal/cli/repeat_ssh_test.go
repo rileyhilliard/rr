@@ -69,8 +69,8 @@ func TestRepeat_StructuredSyncNotices(t *testing.T) {
 		name string
 		run  func() (int, error)
 	}{
-		{name: "rr run --repeat", run: func() (int, error) { return runRepeated("true", 2, "", "", nil, false, "") }},
-		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("noop", nil, 2, "", "", nil, false) }},
+		{name: "rr run --repeat", run: func() (int, error) { return runRepeated("true", 2, "", "", nil, false, "", nil) }},
+		{name: "rr <task> --repeat", run: func() (int, error) { return runTaskRepeated("noop", nil, 2, "", "", nil, false, nil) }},
 	}
 
 	for _, tt := range tests {

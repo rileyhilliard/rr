@@ -645,7 +645,11 @@ func reportTasks(cfg *parallel.Config, writer *logs.LogWriter, total int, root s
 }
 
 func buildSubtaskInfos(proj *config.Config, parent *config.TaskConfig, names, args []string, policy shardPolicy) ([]parallel.TaskInfo, error) {
-	plan, err := buildSubtaskPlan(proj, parent, names, args, policy)
+	subtasks := make([]config.Subtask, len(names))
+	for i, name := range names {
+		subtasks[i] = config.Subtask{Name: name}
+	}
+	plan, err := buildSubtaskPlan(proj, parent, subtasks, args, policy)
 	if err != nil {
 		return nil, err
 	}

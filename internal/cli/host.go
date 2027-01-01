@@ -798,7 +798,7 @@ func removeSyncedFiles(ctx context.Context, conn *host.Connection, remoteDir str
 	}
 
 	if lockCfg.Enabled {
-		hostLock, err := lock.TryAcquire(conn, lockCfg, "host remove",
+		hostLock, err := lock.TryAcquire(conn, lockCfg, "host remove", lock.WithExclusive(true),
 			lock.WithContext(ctx), lock.WithWarnFunc(lockWarn(hostName)))
 		if ctx.Err() != nil {
 			if err == nil {

@@ -64,6 +64,7 @@ type TaskOptions struct {
 	From         string        // If set, start from this task in the dependency chain
 	Tail         int           // Print the last N lines of the run log after completion
 	TTY          bool          // Give each command a terminal (--tty)
+	Exclusive    *bool         // --exclusive, nil when it wasn't passed
 }
 
 // taskHostError refuses a task pinned to hosts other than hostName, and says
@@ -94,6 +95,8 @@ func RunTask(opts TaskOptions) (int, error) {
 		Command:      opts.TaskName,
 		TaskName:     opts.TaskName, // For task-specific requirements
 		TTY:          opts.TTY,
+		Exclusive:    opts.Exclusive,
+		SkipDeps:     opts.SkipDeps,
 	})
 	if err != nil {
 		return 1, err
@@ -185,6 +188,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	// Create exec options with setup commands and step handler for multi-step tasks
 	execOpts := &exec.TaskExecOptions{
 		SetupCommands: setupCommands,
+		Slot:          wf.slot(),
 		StepHandler:   stepHandlerFor(task, wf.PhaseDisplay, opts.Quiet),
 		TTY:           opts.TTY,
 	}
@@ -220,7 +224,7 @@ func RunTask(opts TaskOptions) (int, error) {
 	wf.durations.Exec = execDuration - result.SetupDuration
 
 	// Pull files if task has pull config, and release the lock early
-	if wf.pullThenRelease(task.Pull, "", result.ExitCode) {
+	if wf.pullThenRelease(task.SinglePull(), "", result.ExitCode) {
 		return 130, nil
 	}
 
@@ -446,7 +450,7 @@ func runTaskWithDeps(wf *WorkflowContext, task *config.TaskConfig, opts TaskOpti
 	}
 
 	// Pull files if task has pull config, and release the lock early
-	if wf.pullThenRelease(task.Pull, "", exitCode) {
+	if wf.pullThenRelease(task.SinglePull(), "", exitCode) {
 		return 130, nil
 	}
 
@@ -901,6 +905,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 	var repeatFlag int
 	var tailFlag int
 	var ttyFlag bool
+	var exclusiveFlag *bool
 	var fanOut fanOutFlags
 
 	cmd := &cobra.Command{
@@ -920,7 +925,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 			if config.IsShardedTask(&task) {
 				run := shardedRun{
 					name: name, task: &task, args: args, host: hostFlag, tag: tagFlag, exclude: excluded,
-					probeTimeout: probeTimeoutFlag, local: localFlag, repeat: repeatFlag, flags: fanOut,
+					probeTimeout: probeTimeoutFlag, local: localFlag, repeat: repeatFlag, exclusive: exclusiveFlag, flags: fanOut,
 				}
 				shards, err := run.fanOutShards(cmd.Flags().Changed)
 				if err != nil {
@@ -933,7 +938,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 					return run.printWholeRun()
 				}
 			}
-			return runTaskCommand(name, args, hostFlag, tagFlag, excluded, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag)
+			return runTaskCommand(name, args, hostFlag, tagFlag, excluded, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag, exclusiveFlag)
 		},
 	}
 
@@ -953,6 +958,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 	// Long form only: task args pass through to the user's tool, and a -t
 	// shorthand would take jest's -t.
 	cmd.Flags().BoolVar(&ttyFlag, "tty", false, ttyFlagUsage)
+	addExclusiveFlag(cmd, &exclusiveFlag)
 
 	// Add dependency flags if task has dependencies
 	if config.HasDependencies(&task) {
@@ -982,6 +988,7 @@ func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Comma
 	var maxParallelFlag int
 	var noLogsFlag bool
 	var dryRunFlag bool
+	var exclusiveFlag *bool
 
 	useStr := name
 	if task.ForwardArgs {
@@ -1015,6 +1022,7 @@ func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Comma
 				DryRun:      dryRunFlag,
 				Local:       localFlag,
 				Args:        args,
+				Exclusive:   exclusiveFlag,
 			})
 		},
 	}
@@ -1029,6 +1037,7 @@ func createParallelTaskCommand(name string, task config.TaskConfig) *cobra.Comma
 	cmd.Flags().StringVar(&tagFlag, "tag", "", "filter hosts by tag")
 	addExcludeHostFlag(cmd, &excluded)
 	cmd.Flags().BoolVar(&localFlag, "local", false, "force local execution (skip remote hosts)")
+	addExclusiveFlag(cmd, &exclusiveFlag)
 
 	// Add parallel-specific flags
 	cmd.Flags().BoolVar(&streamFlag, "stream", false, "show real-time interleaved output")
@@ -1181,7 +1190,7 @@ func buildParallelTaskLongDescription(name string, task config.TaskConfig) strin
 }
 
 // runTaskCommand is the implementation for task commands.
-func runTaskCommand(taskName string, args []string, hostFlag, tagFlag string, excluded []string, probeTimeoutFlag string, localFlag, skipDepsFlag bool, fromFlag string, repeatCount, tailCount int, ttyFlag bool) error {
+func runTaskCommand(taskName string, args []string, hostFlag, tagFlag string, excluded []string, probeTimeoutFlag string, localFlag, skipDepsFlag bool, fromFlag string, repeatCount, tailCount int, ttyFlag bool, exclusive *bool) error {
 	probeTimeout, err := ParseProbeTimeout(probeTimeoutFlag)
 	if err != nil {
 		return err
@@ -1193,7 +1202,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag string, ex
 
 	// If --repeat is specified, use parallel execution
 	if repeatCount > 1 {
-		exitCode, err := runTaskRepeated(taskName, args, repeatCount, hostFlag, tagFlag, excluded, localFlag)
+		exitCode, err := runTaskRepeated(taskName, args, repeatCount, hostFlag, tagFlag, excluded, localFlag, exclusive)
 		if err != nil {
 			return err
 		}
@@ -1216,6 +1225,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag string, ex
 		From:         fromFlag,
 		Tail:         tailCount,
 		TTY:          ttyFlag,
+		Exclusive:    exclusive,
 	})
 
 	if err != nil {
@@ -1231,7 +1241,7 @@ func runTaskCommand(taskName string, args []string, hostFlag, tagFlag string, ex
 
 // runTaskRepeated runs a task N times in parallel across available hosts.
 // Used for flake detection - run the same task multiple times to surface intermittent failures.
-func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, excluded []string, localFlag bool) (int, error) {
+func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, tagFlag string, excluded []string, localFlag bool, exclusive *bool) (int, error) {
 	start := time.Now()
 	// Load and validate config, and decide local vs remote
 	resolved, target, err := loadRunConfig(localFlag, hostFlag, tagFlag, excluded)
@@ -1273,6 +1283,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 			Setup:        task.Setup,
 			AllowedHosts: task.Hosts,
 			Require:      task.Require,
+			Exclusive:    exclusiveOr(exclusive, task.Exclusive),
 		}
 	}
 
