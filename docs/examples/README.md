@@ -76,3 +76,4 @@ All examples use sensible defaults. Common customizations:
 - **Define tasks** for commands you run frequently
 - **Adjust lock timeout** for longer-running operations
 - **Add multiple hosts** for load balancing across machines
+- **Set `slots` on a host** with capacity to spare, so several runs can use it at once

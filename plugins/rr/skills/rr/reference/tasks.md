@@ -159,7 +159,7 @@ tasks:
 ```
 
 **How it works:**
-- Setup runs once per host, after file sync but before any subtasks or shards. If a host runs 3 of them, setup runs once. It runs again only if the host has to sync again mid-run, such as when another run synced over the directory
+- Setup runs once per host, after file sync but before any subtasks or shards. If a host runs 3 of them, setup runs once, also when they run at the same time in different [slots](#hosts-with-slots). It runs again only if the host has to sync again mid-run, such as when another run synced over the directory
 - Subtasks with their own `setup` run it after the parallel task's. The same `setup` and `env` on two subtasks runs once
 - When setup fails, nothing that needs it runs on that host, and the result has the reason
 - Works with both remote and local execution
@@ -262,7 +262,8 @@ tasks:
 - `shard_with_args: true` splits runs with args as well. Set it when the task's usual arguments don't pick tests, such as a browser or an environment. For a few files, add `--shards 1`: Vitest fails when there are more shards than files.
 - The result event is a parallel task's: subtasks are named `test-1-of-6`, and `failures` lists the failed ones with their tests.
 - Use about twice as many shards as hosts. Each pays the runner's startup time, so use fewer when that dominates.
-- Shards on one host share its directory: put `{shard}` in the name of any report they write.
+- Shards on one host share its directory, at the same time if the host has [`slots`](#hosts-with-slots): put `{shard}` in the name of any report or output directory they write. `{shard}` and `{shards}` work in `pull:` too (`src` and `dest`).
+- A `run` with `{shard}` or `{shards}` in it doesn't get `--shard=i/N` from rr. Write the option out.
 - pytest-split needs the same test order in every shard. Keep `-p no:randomly` (or give every shard the same `--randomly-seed`): with pytest-randomly on, tests get skipped and every shard still passes.
 - `go test` has no shard flag. Split by package with a parallel task instead.
 
@@ -274,7 +275,8 @@ tasks:
 | `setup` | none | Command to run once per host before subtasks. Works on `run` and `steps` tasks too |
 | `fail_fast` | `false` | Stop on first failure |
 | `timeout` | none | Time limit for each subtask. Works on `run` and `steps` tasks too. A task it stops exits 124 |
-| `max_parallel` | unlimited | Max concurrent tasks |
+| `max_parallel` | unlimited | Max concurrent tasks, over all hosts together |
+| `exclusive` | `false` | Each subtask needs its host to itself. Works on every kind of task, and only matters on hosts with `slots`. One exclusive task in a `depends` chain makes the whole run exclusive |
 | `forward_args` | `false` | Forward CLI args to every subtask |
 | `output` | `progress` | Output mode: `progress`, `stream`, `verbose`, or `quiet`. Any other value is a config error; on a non-parallel task it's ignored with a config warning |
 
@@ -300,7 +302,7 @@ tasks:
         dest: ./artifacts
 ```
 
-Each subtask's files are pulled as soon as it ends, pass or fail, before its host runs anything else. They land in `<dest>/<name>_<index>/`, named like the subtask's log file: its name with `/ \ : * ? " < > |` replaced by `-`, then its position in the `parallel:` list (here `./artifacts/test-unit_0/unit.xml` and `./artifacts/test-integration_1/integration.xml`), so shards can't overwrite each other locally. A failed pull is reported (a `pull` `failed` event with `details.task`) and doesn't change the exit code. After a local run the files are copied from the project directory. Nothing more is pulled after Ctrl+C.
+Each subtask's files are pulled as soon as it ends, pass or fail, before its host starts another subtask that could write to the same paths. They land in `<dest>/<name>_<index>/`, named like the subtask's log file: its name with `/ \ : * ? " < > |` replaced by `-`, then its position in the `parallel:` list (here `./artifacts/test-unit_0/unit.xml` and `./artifacts/test-integration_1/integration.xml`), so shards can't overwrite each other locally. A failed pull is reported (a `pull` `failed` event with `details.task`) and doesn't change the exit code. After a local run the files are copied from the project directory. Nothing more is pulled after Ctrl+C.
 
 Subtasks that run on the same host share one remote directory, so they must write to distinct paths. Two subtasks both writing `reports/junit.xml` on one host can mix up: if the second writes nothing, its pull copies the first one's file.
 
@@ -329,7 +331,8 @@ tasks:
 | `--verbose` | Full output per task on completion |
 | `--quiet` | Summary only |
 | `--fail-fast` | Stop on first failure (overrides config) |
-| `--max-parallel N` | Limit concurrent tasks |
+| `--max-parallel N` | Limit concurrent tasks, over all hosts together |
+| `--exclusive` | One subtask at a time per host, with other runs kept off it. `--exclusive=false` overrides the config |
 | `--no-logs` | Don't save output to log files |
 | `--dry-run` | Show plan without executing |
 | `--local` | Force local execution. With a `local: true` host, it's the one worker and runs every subtask, including ones pinned to other hosts (`--local` overrides `hosts:`); without one, subtasks run here one after another |
@@ -356,7 +359,23 @@ rr test-all --local     # Run on this machine (the local host, if configured)
 
 Each free host takes one subtask, runs it and comes back for the next, so fast hosts run more. A host takes subtasks pinned to it (`hosts:`) first, then the longest, going by earlier runs. It leaves a subtask to a host that would be done with it sooner. When every subtask left would be, it takes the one that would be done last. `--dry-run` shows the time expected on each host. List order doesn't matter, and there's no need to balance the list by hand: write more, smaller subtasks (or `shards: N`, about twice the number of hosts) and let rr place them. The result's `details.hosts` shows how many each host ran.
 
-Between subtasks, runs from other directories that are waiting for the host go first (a `lock` `yielded` event). So a long gate doesn't block a teammate's or another agent's short run for more than one subtask. A single command holds its host until it ends.
+Between subtasks, runs from other directories that are waiting for the host go first (a `lock` `yielded` event). So a long gate doesn't block a teammate's or another agent's short run for more than one subtask. A single command holds its host, or its slot, until it ends.
+
+### Hosts With Slots
+
+A host with `slots: N` ([config.md](config.md#host-slots)) runs up to N subtasks of one run at once, 5 at most. Subtasks go to hosts with nothing to do first, and then fill free slots. Shards that used to run one after another on a host then overlap in one directory, so a tool that empties its output directory deletes another shard's files. Playwright empties `blob-report` and `test-results`:
+
+```yaml
+tasks:
+  e2e:
+    run: PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/{shard} npx playwright test --reporter=blob --output=test-results/{shard} --shard={shard}/{shards} {args}
+    shards: 8
+    pull: ["blob-report/{shard}/"]
+```
+
+- Subtasks whose `pull:` paths could be the same files don't run together on a host, and rr warns when that held one back. Put `{shard}` before the first wildcard: `reports/{shard}/*.xml`, not `reports/*-{shard}.xml`.
+- `$RR_SLOT` is the subtask's own slot. Use it for ports and databases.
+- `--repeat` runs overlap too. Add `--exclusive` when a command can't run beside itself, or `exclusive: true` on the task.
 
 ### Log Storage
 

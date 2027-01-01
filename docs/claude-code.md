@@ -122,7 +122,7 @@ cp -r /path/to/rr/plugins/rr/skills/* ~/.claude/skills/
 | Configuration | Global vs project config, all fields, variable expansion |
 | Host management | Adding, removing, listing hosts, including this machine as a local host |
 | Sync | Exclude/preserve patterns, rsync flags |
-| Locking | How distributed locks work, seeing who holds a host, unlocking stuck locks |
+| Locking | How distributed locks work, sharing a host with `slots`, seeing who holds a host, unlocking stuck locks |
 | Tasks | Defining and running named tasks, passing args, parallel and sharded tasks, dependencies |
 | Output | JSON events, result details, error codes, exit codes |
 | Load balancing | Multi-host setup, failover behavior |

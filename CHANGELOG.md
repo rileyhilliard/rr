@@ -11,12 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--exclude-host <name>` leaves a host out of one run, for `rr run`, `rr exec` and every kind of task. Repeat it for more hosts. rr doesn't connect to an excluded host, wait for its lock or fall back to it, and `--dry-run` lists the excluded hosts. (#362)
 - Parallel runs learn how long each subtask takes on each host, and give it to the host that would be done with it first. A slower host still takes what's left when it has nothing else to do. `--dry-run` shows the time expected on each host, and `details.timing.tasks` has the `estimate` rr went by. (#364)
+- `slots: N` on a host in `~/.rr/config.yaml` lets N runs use it at once. Runs from different git worktrees no longer wait for each other there, and the subtasks and shards of one run fill free slots, at most 5 on a host. The default is still one run at a time. Two runs that use the same directory on the host take turns. Update rr on every machine that shares a host before you set it. [Running several things on one host](docs/configuration.md#running-several-things-on-one-host) has the details, including what to change in tasks whose shards now overlap. (#388)
+- `RR_SLOT` and `RR_SLOTS` in the environment of every command, for ports, databases and temp directories that two runs can't share, and for dividing the cores. They win over an `env:` entry of the same name. (#388)
+- `exclusive: true` on a task, or `--exclusive` on one run, waits until the host is empty and keeps other runs off it. `--exclusive=false` overrides the task. (#388)
+- `{shard}` and `{shards}` work in `pull:`, so each shard can have a report of its own. (#388)
+- `rr ps` lists every run on a host in `holders`, with `slots` and `free_slots`. `rr monitor` shows the slots in use and each run. Results and `lock` events have `slot` and `slots` on a host with more than one. (#388)
+- `rr unlock <host> --slot N` releases one run. Without `--slot` it still releases the whole host. (#388)
+- `rr doctor` warns when `lock.enabled: false` turns a host's `slots` off. (#388)
 
 ### Fixed
 
 - Canceling an SSH login while the agent signs a key could report a closed socket instead of cancellation.
 - Log cleanup deleted folders that weren't rr's when `logs.dir` held other things and a folder was named like a log, such as `backup-20250101-120000`. This could happen after any run. Cleanup now also checks that the folder holds only what a run leaves there. `rr logs clean --older` refuses a value like `1oopsd`, which it read as one day, and an empty one, which ran the normal cleanup. (#379)
 - `rr sync`, `rr pull` and the sync of a run waited without end for a host that froze or dropped off the network. rr now gives up when the host hasn't answered for about a minute. Slow transfers and deletions aren't cut off. (#380)
+- On a `local: true` host, a killed rr could free the host while one of its commands was still running. That happened when it ran several `depends` tasks in parallel, because the lock had a record of only one. (#388)
+- A command that the host couldn't put on record, because its disk was full for example, ran anyway. Another run could then start on top of it. It fails with `LOCK_FAILED` now and doesn't start. (#388)
 
 ## [0.32.2] - 2026-12-30
 

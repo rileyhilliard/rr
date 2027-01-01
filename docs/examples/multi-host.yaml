@@ -10,6 +10,8 @@
 # With multiple hosts configured, rr automatically distributes work:
 # - Tries hosts in order with non-blocking lock checks
 # - If a host is locked, immediately tries the next available host
+# - If every host is in use, takes a free slot on one that has 'slots' (see
+#   linux-server in global-config.yaml)
 # - If all hosts are locked, queues on each and waits up to lock.wait_timeout for
 #   one to free up; the run that has waited longest goes first
 
