@@ -335,8 +335,10 @@ func testStalledHostDuringWait(t *testing.T) {
 	cfg.Dir = dir
 	block := blockCommand(t)
 	hung := hostAttempt{hostName: "hung", conn: &host.Connection{Name: "hung"}}
+	joined := false
 	hung.conn.Client = hookedClient{MockClient: sshtesting.NewMockClient("hung"), onExec: func(cmd string) {
-		if strings.HasPrefix(cmd, "content=") {
+		if !joined {
+			joined = strings.HasPrefix(cmd, "content=") // writes the ticket, after a look at the host
 			return
 		}
 		tickets, err := os.ReadDir(filepath.Join(cfg.Dir, "rr.queue"))
@@ -354,9 +356,9 @@ func testStalledHostDuringWait(t *testing.T) {
 	require.NoError(t, err)
 	ctx.Conn, ctx.Lock = result.conn, result.lock
 	assert.Equal(t, "free", result.conn.Name)
-	queue, err := lock.ListQueue(result.conn, cfg)
+	usage, err := lock.ReadUsage(result.conn, cfg)
 	require.NoError(t, err)
-	assert.Empty(t, queue)
+	assert.Empty(t, usage.Waiting)
 	events := parseEvents(t, stderr)
 	checkSkippedHost(t, events, "hung", "SSH_TIMEOUT")
 	waiting := eventsWith(events, "connect", "waiting")

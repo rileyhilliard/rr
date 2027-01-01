@@ -371,7 +371,7 @@ func TestLockedHost_TimesOutOnceTheOthersAreDone(t *testing.T) {
 		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "sleep 1.2"})
 
 	assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
-	assert.Regexp(t, `Lock timeout after [1-9][0-9]*s `, f.warnings["a"], "reports the extended wait in whole seconds")
+	assert.Regexp(t, `Lock timeout after [1-9][0-9]*s: `, f.warnings["a"], "reports the extended wait in whole seconds")
 }
 
 // Another host that waits for its lock doesn't count as at work, though it had

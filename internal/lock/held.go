@@ -1,128 +1,81 @@
 package lock
 
-// Tells other code whether a host is held, and by whom. It only reads.
+// Short answers about who has a host. They all go by readHolders, so a shared
+// host is held by the runs in it. Nothing here changes the host.
 
 import (
-	"fmt"
-	"path/filepath"
+	"strings"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
-// IsLocked checks if a lock is currently held without trying to acquire it.
-// Returns true if the lock exists (and is not stale), false otherwise.
+// IsLocked reports whether a run has the host, without trying to take it. A
+// stale lock doesn't count, one of a run that has ended does (see IsHeld). It's
+// false when the host can't be asked.
 func IsLocked(conn *host.Connection, cfg config.LockConfig) bool {
 	if err := host.ValidateConnectionForLock(conn); err != nil {
 		return false
 	}
-
-	// Build lock directory path
-	baseDir := cfg.Dir
-	if baseDir == "" {
-		baseDir = "/tmp"
+	state, err := background(conn).readHostState(cfg, anyDir, nil, true)
+	if err != nil {
+		debugf("couldn't tell whether %s is locked: %v", conn.Name, err)
+		return false
 	}
-	lockDir := filepath.Join(baseDir, "rr.lock")
-	infoFile := filepath.Join(lockDir, "info.json")
-
-	// Check if lock directory exists
-	testCmd := fmt.Sprintf("test -d %q", lockDir)
-	a := background(conn)
-	answer, err := a.ask(testCmd)
-	if err != nil || answer.ExitCode != 0 {
-		return false // Directory doesn't exist or error checking
-	}
-
-	// Check if it's stale
-	if a.isLockStale(infoFile, cfg.Stale) {
-		return false // Stale locks don't count
-	}
-
-	return true
+	state.leaveOutStale(cfg.Stale)
+	return state.kind != lockFree
 }
 
 // IsHeld is IsLocked, except that the lock of a run that has ended counts as
-// free once none of its commands runs any more: Acquire would take it at once
-// (see stealAbandonedLock), so it isn't holding anything up. It only reads.
+// free once none of its commands runs any more: Acquire would take it at once,
+// so it isn't holding anything up. It only reads.
 func IsHeld(conn *host.Connection, cfg config.LockConfig) bool {
-	if !IsLocked(conn, cfg) {
-		return false
-	}
-	info := GetLockInfo(conn, cfg)
-	if info == nil || !info.Ended() {
-		return true
-	}
-	answer, err := background(conn).ask(sshutil.CheckJobs(fmt.Sprintf("%q", LockDir(cfg))))
-	return err != nil || answer.ExitCode == sshutil.JobsRunning
+	state := holdersNow(conn, cfg)
+	return state != nil && state.kind != lockFree
 }
 
-// Find looks for a lock on conn's host, stale or not, and describes its holder.
-// It's for 'rr unlock': a stale lock can be in the way too, when what its run
-// left on the host can't be stopped. It returns an ErrSSH error when it can't
-// look.
-func Find(conn *host.Connection, cfg config.LockConfig) (holder string, found bool, err error) {
-	if err := host.ValidateConnectionForLock(conn); err != nil {
-		return "", false, err
+// GetLockInfo returns what's known about the run that has had the host longest.
+// It's nil when nobody has the host, or none of them can be read.
+func GetLockInfo(conn *host.Connection, cfg config.LockConfig) *LockInfo {
+	state := holdersNow(conn, cfg)
+	if state == nil {
+		return nil
 	}
-	lockDir := LockDir(cfg)
-	a := background(conn)
-	answer, err := a.ask(fmt.Sprintf("test -d %q", lockDir))
-	if err != nil {
-		return "", false, lockCommandError(err)
-	}
-	if answer.ExitCode != 0 {
-		return "", false, nil
-	}
-	holder = a.describeLockHolder(filepath.Join(lockDir, "info.json"))
-	if a.noAnswer != nil {
-		return "", false, a.noAnswer
-	}
-	return holder, true, nil
+	return longest(state.holdings())
 }
 
-// GetLockHolder returns information about the current lock holder, if any.
-// Returns empty string if no lock is held.
+// GetLockHolder says who has had the host longest. It's empty when nobody has
+// it, and "unknown" when the lock doesn't say.
 func GetLockHolder(conn *host.Connection, cfg config.LockConfig) string {
-	if !IsLocked(conn, cfg) {
+	state := holdersNow(conn, cfg)
+	if state == nil || state.kind == lockFree {
 		return ""
 	}
-
-	baseDir := cfg.Dir
-	if baseDir == "" {
-		baseDir = "/tmp"
-	}
-	lockDir := filepath.Join(baseDir, "rr.lock")
-	infoFile := filepath.Join(lockDir, "info.json")
-
-	return background(conn).readLockHolder(infoFile)
+	return state.nameLongest((*LockInfo).String)
 }
 
-// GetLockInfo returns structured information about the current lock holder.
-// Returns nil if no lock is held or the info file is unreadable.
-func GetLockInfo(conn *host.Connection, cfg config.LockConfig) *LockInfo {
-	if !IsLocked(conn, cfg) {
+// holdersNow is readHolders for callers that take a host they can't ask for a
+// free one: it returns nil then.
+func holdersNow(conn *host.Connection, cfg config.LockConfig) *hostState {
+	if err := host.ValidateConnectionForLock(conn); err != nil {
 		return nil
 	}
-
-	baseDir := cfg.Dir
-	if baseDir == "" {
-		baseDir = "/tmp"
-	}
-	infoFile := filepath.Join(baseDir, "rr.lock", "info.json")
-
-	info, err := background(conn).readLockInfo(infoFile)
+	state, err := background(conn).readHolders(cfg, anyDir)
 	if err != nil {
+		debugf("couldn't tell who has %s: %v", conn.Name, err)
 		return nil
 	}
-	return info
+	return state
 }
 
-// Holder returns information about who holds the lock (if readable).
-func Holder(conn *host.Connection, lockDir string) string {
-	if !host.HasClient(conn) {
-		return "unknown (no connection)"
+// nameLongest puts the run that has had the host longest into words. An
+// info.json that isn't valid is given as it is.
+func (s *hostState) nameLongest(name func(*LockInfo) string) string {
+	if info := longest(s.holdings()); info != nil {
+		return name(info)
 	}
-	infoFile := filepath.Join(lockDir, "info.json")
-	return background(conn).readLockHolder(infoFile)
+	if text := strings.TrimSpace(string(s.holder)); text != "" && !isGroupInfo(s.holder) {
+		return text
+	}
+	return "unknown"
 }

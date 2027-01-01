@@ -34,7 +34,7 @@ func (a *asker) takeOverShared(cfg config.LockConfig, runDir string, holder []by
 		if !ok {
 			return false, false, err
 		}
-		isAbandoned = fmt.Sprintf(`[ "$(cat "$run/retired" 2>/dev/null)" = %s ]`, util.ShellQuote(mark))
+		isAbandoned = fmt.Sprintf(`[ -n %[1]s ] && [ "$(cat "$run/retired" 2>/dev/null)" = %[1]s ]`, util.ShellQuote(mark))
 	}
 	if jobs != ignoreJobs {
 		said, ok, err := a.changeShared(what, onRun(cfg, runDir, holder)+endJobs(isAbandoned, jobs))
@@ -50,11 +50,13 @@ func (a *asker) takeOverShared(cfg config.LockConfig, runDir string, holder []by
 // retire is shell that marks $run as retired if condition holds, or finds the
 // mark of an earlier takeover that didn't get further, and prints the mark. Each
 // mark is unique: by the time the jobs are dealt with, $run can be a new run of
-// the same directory, retired by someone else.
+// the same directory, retired by someone else. So an empty mark, from a host that
+// lost power, is written again: it would fit a run without one. The file comes
+// into place in one rename, so a command that's killed leaves none.
 func retire(condition string) string {
-	return fmt.Sprintf(`if [ ! -e "$run/retired" ]; then
-	{ %s; } || exit "$held"
-	echo "$mutex_id" > "$run/retired" || { rm -f "$run/retired"; exit "$failed"; }
+	return fmt.Sprintf(`[ -e "$run/retired" ] || { %s; } || exit "$held"
+if [ -z "$(cat "$run/retired" 2>/dev/null)" ]; then
+	echo "$mutex_id" > "$scratch" && mv -f "$scratch" "$run/retired" || exit "$failed"
 fi
 cat "$run/retired"`, condition)
 }

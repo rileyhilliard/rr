@@ -50,7 +50,7 @@ On a host with `slots`, `holders` has an entry for every run there, each with it
 | `exclusive` | This run needs the whole host |
 | `line` | A run ahead of it goes first |
 
-With several hosts, there's a reason for each one.
+With several hosts, `details.hosts[]` of the `connect` `waiting` event has the `host`, `reason` and `slots` of each one.
 
 A parallel task emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout` (longer while another host of the run is at work, and up to an hour for a host this run already used and let others have). Events from different hosts can interleave, but each is one whole line. A host that no subtask may run on is never connected to or locked. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has started, or has failed because its host was unreachable or its lock wait timed out, an interrupt gives a result event with exit 130 and `details.error` `INTERRUPTED`. The subtasks it cut off or kept from starting are in `failures`, also as `INTERRUPTED`.
 

@@ -296,7 +296,7 @@ rr unlock dev-box --slot 1  # Only the run in slot 1, on a host that several sha
 rr unlock --all        # The project's hosts (all global hosts outside a project)
 ```
 
-Without `--slot` it releases every run on the host. `released[]` in the result lists them, each with `user`, `hostname`, `command`, `dir` and `slots`. `--slot` needs one host, so it can't be combined with `--all`. `rr ps` shows each run's slot.
+Without `--slot` it releases every run on the host. `released[]` in the result lists them, each with `user`, `hostname`, `command`, `dir` and `slots`. `--slot` needs one host, so it can't be combined with `--all`. `rr ps` shows each run's slot. A slot that no run has is reported as `not_locked`, with the ones that are taken in `slots_in_use`, and exits 0.
 
 ### `rr ps`
 

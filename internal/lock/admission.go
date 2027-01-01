@@ -39,11 +39,13 @@ func (r request) asTicket() ticketState {
 	}
 }
 
-// admit decides whether a run that wants r may take it now, and if not, why.
+// admit decides whether a run that wants r may take it now, and if not, why. A
+// run that wants an idle host gets WaitHeld for a shared one only if it could have
+// joined it, so its caller knows where asking again for a slot makes sense.
 func (s *hostState) admit(r request) (ok bool, why WaitReason) {
 	shared := s.kind == lockShared
 	switch {
-	case s.kind == lockWhole, shared && r.idleOnly:
+	case s.kind == lockWhole:
 		return false, WaitHeld
 	case s.inUse(r.dir), s.heldBack(r.asTicket()):
 		return false, WaitSameDir
@@ -52,7 +54,11 @@ func (s *hostState) admit(r request) (ok bool, why WaitReason) {
 	case shared && r.slots != s.capacity:
 		return false, WaitSlotsValue
 	}
-	return s.admitInTurn(r)
+	ok, why = s.admitInTurn(r)
+	if ok && shared && r.idleOnly {
+		return false, WaitHeld
+	}
+	return ok, why
 }
 
 // admitInTurn is the part of admit that's about the line, for a run that could

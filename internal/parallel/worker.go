@@ -246,32 +246,6 @@ func (w *hostWorker) reportHostSlow() {
 	}
 }
 
-// reportLockWait says the host is locked by another run and takes no
-// subtasks until it's free. No task shows it, since the worker has none.
-func (w *hostWorker) reportLockWait(wait lock.Wait) {
-	desc := "holder unknown"
-	if holder := wait.Holder(); holder != nil {
-		desc = holder.Describe()
-	}
-	w.orchestrator.outputMgr.Warn(fmt.Sprintf("%s is locked, waiting: %s", w.hostName, desc))
-	if onWait := w.orchestrator.config.OnLockWait; onWait != nil {
-		onWait(w.hostName, wait)
-	}
-}
-
-// reportYield says other runs have the host now and this one goes on after
-// them.
-func (w *hostWorker) reportYield(wait lock.Wait) {
-	msg := w.hostName + " goes to a waiting run first"
-	if holder := wait.Holder(); holder != nil {
-		msg += ": " + holder.Describe()
-	}
-	w.orchestrator.outputMgr.Warn(msg)
-	if onYield := w.orchestrator.config.OnYield; onYield != nil {
-		onYield(w.hostName, wait)
-	}
-}
-
 // reportLockWarning passes on a warning about the host's lock.
 func (w *hostWorker) reportLockWarning(msg string) {
 	w.orchestrator.outputMgr.Warn(msg)
@@ -351,6 +325,9 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 		opts = &rrsync.SyncOptions{}
 	}
 	opts.HoldsLock = w.hostLock != nil
+	if w.hostLock.Shared() {
+		opts.GuardRemoval = w.hostLock.GuardRemoval
+	}
 	return opts
 }
 

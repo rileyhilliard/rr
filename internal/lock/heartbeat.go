@@ -1,5 +1,7 @@
 package lock
 
+// The heartbeat: how a run shows, while it runs, that it's still there.
+
 import (
 	"context"
 	"fmt"
@@ -66,9 +68,13 @@ func (l *Lock) heartbeat(stop <-chan struct{}, interval, limit time.Duration) {
 // touchInfo is one heartbeat. It leaves another run's lock alone, or that would
 // stay fresh after its holder died. That's not a reason to stop: a read that
 // failed once looks the same.
+//
+// On a shared host it touches the lock's own info.json too, which an rr that
+// doesn't know shared locks goes by. That's only for as long as this run is
+// there, or a lock without live runs would stay fresh.
 func (l *Lock) touchInfo(stop <-chan struct{}, limit time.Duration) error {
-	file := filepath.Join(l.Dir, "info.json")
-	answer, err := l.heartbeatCommand(stop, limit, fmt.Sprintf("cat %q", file))
+	dir, shared := l.place()
+	answer, err := l.heartbeatCommand(stop, limit, readHolderCommand(dir, shared))
 	if err != nil || answer.ExitCode != 0 {
 		return err
 	}
@@ -80,8 +86,11 @@ func (l *Lock) touchInfo(stop <-chan struct{}, limit time.Duration) error {
 	// A delayed touch can reach the host after the lock changed hands.
 	// Check the file again there. -c never creates it: an empty file would
 	// keep the next holder from claiming its new lock dir.
-	cmd := fmt.Sprintf(`f=%q; [ "$(cat "$f")" = %s ] && touch -c "$f"`, file,
+	cmd := fmt.Sprintf(`f=%q; [ "$(cat "$f")" = %s ] && touch -c "$f"`, filepath.Join(dir, "info.json"),
 		util.ShellQuote(strings.TrimRight(string(answer.Stdout), "\n")))
+	if shared {
+		cmd += fmt.Sprintf(` && [ ! -e %q ] && touch -c %q`, filepath.Join(dir, "retired"), filepath.Join(LockDir(l.cfg), "info.json"))
+	}
 	_, err = l.heartbeatCommand(stop, limit, cmd)
 	return err
 }

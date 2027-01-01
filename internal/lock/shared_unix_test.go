@@ -312,14 +312,12 @@ func TestJoinShared_OlderVersionsWait(t *testing.T) {
 
 	makeStale(t, s.cfg)
 	s.join(repoDir, 2)
-	_, err = TryAcquire(connIn(thirdDir), s.cfg, "older rr")
-	require.ErrorIs(t, err, ErrLocked)
+	require.False(t, olderTries(t, s.cfg))
 	assert.Len(t, s.occupied(), 2)
 
 	makeStale(t, s.cfg)
-	_, err = TryAcquire(connIn(thirdDir), s.cfg, "older rr")
-	require.NoError(t, err)
-	assert.Equal(t, "older rr", holderCommand(connIn(thirdDir), s.cfg))
+	require.True(t, olderTries(t, s.cfg))
+	assert.Equal(t, "older", holderCommand(connIn(thirdDir), s.cfg))
 }
 
 // What happened to the lock while a run that wants to share it was on its way.
@@ -462,19 +460,27 @@ func TestJoinShared_AnotherUsersLock(t *testing.T) {
 	assert.Equal(t, joinHeld, result)
 }
 
-// What killed commands left next to the lock goes away in time, and nothing else
-// does.
+// What killed commands left next to the lock goes away in time. What a command
+// that's only paused needs stays, and so does everything else.
 func TestJoinShared_DeletesWhatKilledCommandsLeft(t *testing.T) {
+	gone := deadPid(t)
 	inEachShell(t, func(t *testing.T, shell string) {
 		s := newSharing(t, shell)
-		for _, name := range []string{"rr.scratch.old/run/info.json", "rr.mutex.new.old", "rr.scratch.fresh/x", "notes/x"} {
-			s.write(filepath.Join(s.cfg.Dir, name), "")
+		killed, paused := fmt.Sprintf(".%d", gone), fmt.Sprintf(".%d", os.Getpid())
+		old := []string{
+			"rr.scratch.A" + killed, "rr.mutex.new.A" + killed, "rr.mutex.new.A" + killed + ".link", "rr.scratch.TICKET",
+			"rr.scratch.B" + paused, "rr.mutex.new.B" + paused, "notes",
 		}
-		for _, name := range []string{"rr.scratch.old", "rr.mutex.new.old", "notes"} {
+		for _, name := range append(old, "rr.scratch.C"+killed) {
+			s.write(filepath.Join(s.cfg.Dir, name, "run", "info.json"), "")
+		}
+		for _, name := range old {
 			age(t, filepath.Join(s.cfg.Dir, name), time.Hour)
 		}
 		s.join(repoDir, 2)
-		assert.Equal(t, []string{"notes", "rr.lock", "rr.scratch.fresh"}, lockEntries(t, s.cfg))
+		assert.ElementsMatch(t, []string{
+			"notes", "rr.lock", "rr.mutex.new.B" + paused, "rr.scratch.B" + paused, "rr.scratch.C" + killed,
+		}, lockEntries(t, s.cfg))
 	})
 }
 
@@ -630,4 +636,54 @@ func TestLeaveShared_MutexStaysTaken(t *testing.T) {
 	assert.Equal(t, joinBusy, result)
 	assert.Equal(t, map[string][]int{repoDir: {0}}, s.occupied())
 	assert.Equal(t, []string{"rr.lock", "rr.mutex.1"}, lockEntries(t, s.cfg))
+}
+
+// The advice has to fit what the command waited for.
+func TestSharedError_SaysWhatWasInTheWay(t *testing.T) {
+	t.Run("another removal", func(t *testing.T) {
+		s := newSharing(t, "/bin/sh")
+		own := s.join(repoDir, 2)
+		guard := s.inLock("removing.1")
+		s.write(guard, "")
+		_, err := s.asker(repoDir).leaveShared(s.cfg, own.dir, own.holder)
+		require.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
+		assert.Contains(t, err.Error(), guard)
+		assert.NotContains(t, err.Error(), "rr.mutex")
+	})
+	t.Run("runs that can't be listed", func(t *testing.T) {
+		s := newSharing(t, "/bin/sh")
+		own := s.join(repoDir, 2)
+		fakeCommand(t, "find", "exit 1")
+		_, _, err := s.asker(repoDir).addSlot(s.cfg, own.dir, own.holder)
+		require.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
+		assert.Contains(t, err.Error(), "cannot tell which slots in "+s.inLock("runs")+" are taken")
+		assert.NotContains(t, err.Error(), "rr.mutex")
+	})
+}
+
+// A login shell's startup file can turn on noclobber, which keeps > from writing
+// over a file.
+func TestSharing_LoginShellWithNoclobber(t *testing.T) {
+	inEachShell(t, func(t *testing.T, shell string) {
+		s := newSharing(t, shell)
+		asker := func() *asker { return startingWith("set -C\n", s.asker(repoDir)) }
+		own := JoinQueue(t.Context(), asker().conn, s.cfg, "make test")
+		require.NotEmpty(t, own.name)
+		own.content = `{"command":"changed"}`
+		state, err := asker().readHostState(s.cfg, repoDir, own, false)
+		require.NoError(t, err)
+		require.Len(t, state.tickets, 1)
+		assert.Equal(t, "changed", state.tickets[0].run.Command)
+
+		info := &LockInfo{User: "sam", Dir: repoDir}
+		got, result, err := asker().joinShared(s.cfg, info, repoDir, 2, false, "")
+		require.NoError(t, err)
+		require.Equal(t, joined, result)
+		s.write(filepath.Join(got.dir, "retired"), "")
+		holder := s.read(filepath.Join(got.dir, "info.json"))
+		removed, _, err := asker().takeOverShared(s.cfg, got.dir, holder, 0, stopJobs)
+		require.NoError(t, err)
+		assert.True(t, removed)
+		assert.Empty(t, lockEntries(t, s.cfg))
+	})
 }

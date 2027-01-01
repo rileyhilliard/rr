@@ -104,7 +104,7 @@ func TestSlot_Reported(t *testing.T) {
 		want      map[string]interface{}
 	}{
 		{name: "one slot", want: map[string]interface{}{}},
-		{name: "several slots", hostExtra: "    slots: 4\n", want: map[string]interface{}{"slot": 0.0, "slots": 1.0}},
+		{name: "several slots", hostExtra: "    slots: 4\n", want: map[string]interface{}{"slot": 0.0, "slots": 4.0}},
 	}
 	slotKeys := func(details map[string]interface{}) map[string]interface{} {
 		found := map[string]interface{}{}

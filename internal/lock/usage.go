@@ -6,8 +6,8 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
 )
 
@@ -35,12 +35,13 @@ type Usage struct {
 	state hostState
 }
 
-// ReadUsage reads who has conn's host and who waits for it. It only reads.
-//
-// It returns an ErrSSH error when the command can't run on the host, and an
-// ErrLockFailed error when the lock or the queue can't be read.
-func ReadUsage(conn *host.Connection, cfg config.LockConfig) (*Usage, error) {
-	panic("not implemented")
+// SlotNumbers returns the slots the run has. The run with the whole host has
+// slot 0, which is what its commands see as RR_SLOT.
+func (h Holding) SlotNumbers() []int {
+	if len(h.Slots) == 0 {
+		return []int{0}
+	}
+	return h.Slots
 }
 
 // FreeSlots is how many slots a new run that shares the host at its config's
@@ -60,6 +61,17 @@ func (u *Usage) FreeSlots(conn *host.Connection) int {
 	return free - len(u.state.counted())
 }
 
+// NeedsEmptyHost reports whether run, one of Waiting, can only have the host when
+// nobody else does: it wants all of it, or shares it at another slots value than
+// the runs that are there.
+func (u *Usage) NeedsEmptyHost(run *QueuedRun) bool {
+	slots := run.Slots
+	if u.state.kind == lockShared {
+		slots = u.state.capacity
+	}
+	return ticketState{run: *run}.needsEmptyHost(slots)
+}
+
 // Longest returns the info of the run that has had the host longest, nil when
 // nobody has it or none of their info files can be read.
 func (u *Usage) Longest() *LockInfo {
@@ -76,9 +88,13 @@ func longest(holders []Holding) *LockInfo {
 }
 
 // holdings returns the runs that have the host, the longest-running first. It's
-// empty when one run has all of it and its info file can't be read.
+// empty when one run has all of it and its info file can't be read, or only says
+// that several shared it.
 func (s *hostState) holdings() []Holding {
 	if s.kind == lockWhole {
+		if isGroupInfo(s.holder) {
+			return nil
+		}
 		info, err := ParseLockInfo(s.holder)
 		if err != nil {
 			debugf("couldn't read who has the host: %v", err)
@@ -93,20 +109,24 @@ func (s *hostState) holdings() []Holding {
 	return holdings
 }
 
-// oldestFirst returns the runs that share the host, the longest-running first
-// and those whose info file can't be read last.
+// oldestFirst returns the runs that share the host, the longest-running first.
+// After them come those that don't say since when, and then those whose info
+// file can't be read.
 func (s *hostState) oldestFirst() []sharedRun {
+	lateness := func(run sharedRun) (group int, started time.Time) {
+		switch {
+		case run.info == nil:
+			return 2, time.Time{}
+		case run.info.Started.IsZero():
+			return 1, time.Time{}
+		}
+		return 0, run.info.Started
+	}
 	runs := slices.Clone(s.runs)
 	slices.SortFunc(runs, func(a, b sharedRun) int {
-		switch {
-		case a.info != nil && b.info != nil:
-			return cmp.Or(a.info.Started.Compare(b.info.Started), strings.Compare(a.key, b.key))
-		case a.info != nil:
-			return -1
-		case b.info != nil:
-			return 1
-		}
-		return strings.Compare(a.key, b.key)
+		groupA, startedA := lateness(a)
+		groupB, startedB := lateness(b)
+		return cmp.Or(cmp.Compare(groupA, groupB), startedA.Compare(startedB), strings.Compare(a.key, b.key))
 	})
 	return runs
 }
