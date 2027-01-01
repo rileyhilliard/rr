@@ -120,21 +120,25 @@ func TestTakeOverShared_EndedRunWaitsForItsCommand(t *testing.T) {
 // A takeover that was cut short after its first step goes on from there. The run
 // may have shown up again since.
 func TestTakeOverShared_FinishesAnInterruptedOne(t *testing.T) {
-	inEachShell(t, func(t *testing.T, shell string) {
-		s := newSharing(t, shell)
-		gone := s.join(repoDir, 2)
-		command := s.withJob(gone)
-		s.write(filepath.Join(gone.dir, "retired"), "someone\n")
-		s.write(filepath.Join(gone.dir, "removing.1"), "")
-		age(t, filepath.Join(gone.dir, "removing.1"), 2*removalGuardTTL)
-		s.write(filepath.Join(gone.dir, "info.json"), `{"command":"changed"}`)
+	for name, mark := range map[string]string{"marked": "someone\n", "mark without content": ""} {
+		t.Run(name, func(t *testing.T) {
+			inEachShell(t, func(t *testing.T, shell string) {
+				s := newSharing(t, shell)
+				gone := s.join(repoDir, 2)
+				command := s.withJob(gone)
+				s.write(filepath.Join(gone.dir, "retired"), mark)
+				s.write(filepath.Join(gone.dir, "removing.1"), "")
+				age(t, filepath.Join(gone.dir, "removing.1"), 2*removalGuardTTL)
+				s.write(filepath.Join(gone.dir, "info.json"), `{"command":"changed"}`)
 
-		removed, stopped := s.takeOver(gone, staleAge, stopJobs)
-		assert.True(t, removed)
-		assert.True(t, stopped)
-		assert.Eventually(t, func() bool { return !processAlive(command) }, 5*time.Second, 5*time.Millisecond)
-		assert.Empty(t, lockEntries(t, s.cfg))
-	})
+				removed, stopped := s.takeOver(gone, staleAge, stopJobs)
+				assert.True(t, removed)
+				assert.True(t, stopped)
+				assert.Eventually(t, func() bool { return !processAlive(command) }, 5*time.Second, 5*time.Millisecond)
+				assert.Empty(t, lockEntries(t, s.cfg))
+			})
+		})
+	}
 }
 
 // A run without an info.json can't say anything about itself. It goes stale by
@@ -160,11 +164,23 @@ func TestTakeOverShared_RunWithoutInfo(t *testing.T) {
 // Between a takeover's steps another one can finish it, and a new run of the
 // directory can join and go stale itself. That run's commands aren't stopped yet.
 func TestTakeOverShared_LeavesTheNextRunAlone(t *testing.T) {
-	for _, retired := range []bool{true, false} {
-		t.Run(fmt.Sprintf("next run is being taken over=%t", retired), func(t *testing.T) {
+	tests := []struct {
+		name      string
+		emptyMark bool // an earlier takeover of the first run left a mark without content
+		retired   bool // the next run is being taken over too
+	}{
+		{"next run is being taken over", false, true},
+		{"next run is alive", false, false},
+		{"next run is alive, and the first one's mark was empty", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			s := newSharing(t, "/bin/sh")
 			gone := s.join(repoDir, 2)
 			s.goStale(gone)
+			if tt.emptyMark {
+				s.write(filepath.Join(gone.dir, "retired"), "")
+			}
 
 			a := s.asker(repoDir)
 			commands := 0
@@ -175,7 +191,7 @@ func TestTakeOverShared_LeavesTheNextRunAlone(t *testing.T) {
 				require.Contains(t, cmd, "\nremove_run")
 				s.takeOver(gone, staleAge, stopJobs)
 				next := s.join(repoDir, 2)
-				if retired {
+				if tt.retired {
 					s.write(filepath.Join(next.dir, "retired"), "someone else\n")
 				}
 			}

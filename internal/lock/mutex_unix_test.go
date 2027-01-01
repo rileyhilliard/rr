@@ -240,17 +240,41 @@ func TestMutex_ReadsAGuardAgainBeforeCallingItLeftBehind(t *testing.T) {
 }
 
 // Between finding guard 1 left behind and making guard 2, a command can be
-// paused while others free the mutex and take number 1 again.
+// paused while others free the mutex and take number 1 again. Number 1 stays
+// theirs, also when the command is stopped before it looks again.
 func TestMutex_LooksAgainAtLowerGuardsAfterMakingItsOwn(t *testing.T) {
 	waitForMutex(t, 0)
 	fakeCommand(t, "ln", `if [ -n "$SWAP" ]; then rm -f "$SWAP"; printf '%s\n' "$ALIVE" > "$SWAP"; fi; exec "$REAL" "$@"`)
+	fakeCommand(t, "rm", `"$REAL" "$@"
+case "$STOP $2" in (yes*/rr.mutex.new.*) [ ! -e "$OWN" ] || kill -TERM "$PPID";; esac`)
 	gone := fmt.Sprint(deadPid(t))
+	for stop, want := range map[string]int{"no": exitMutexBusy, "yes": 130} {
+		t.Run("stopped="+stop, func(t *testing.T) {
+			inEachShell(t, func(t *testing.T, shell string) {
+				cfg := mutexHost(t)
+				guard := writeGuard(t, cfg, 1, gone, time.Minute)
+				setup := fmt.Sprintf("export SWAP=%q OWN=%q ALIVE=%d STOP=%s\n", guard, filepath.Join(cfg.Dir, "rr.mutex.2"), os.Getpid(), stop)
+				code, output := runIn(t, shell, setup+withMutex(cfg, "exit 0"))
+				assert.Equal(t, want, code, output)
+				require.Equal(t, []string{"rr.mutex.1"}, lockEntries(t, cfg))
+				owner, err := os.ReadFile(guard)
+				require.NoError(t, err)
+				assert.Equal(t, fmt.Sprintln(os.Getpid()), string(owner))
+			})
+		})
+	}
+}
+
+// A login shell's startup file can turn on noclobber. A command that waits writes
+// its file again and again.
+func TestMutex_WaitsInAShellWithNoclobber(t *testing.T) {
+	waitForMutex(t, time.Second)
 	inEachShell(t, func(t *testing.T, shell string) {
 		cfg := mutexHost(t)
-		guard := writeGuard(t, cfg, 1, gone, time.Minute)
-		code, _ := runIn(t, shell, fmt.Sprintf("export SWAP=%q ALIVE=%d\n", guard, os.Getpid())+withMutex(cfg, "exit 0"))
+		writeGuard(t, cfg, 1, fmt.Sprint(os.Getpid()), 0)
+		code, output := runIn(t, shell, "set -C\n"+withMutex(cfg, "exit 0"))
 		assert.Equal(t, exitMutexBusy, code)
-		assert.Equal(t, []string{"rr.mutex.1"}, lockEntries(t, cfg))
+		assert.Empty(t, output)
 	})
 }
 

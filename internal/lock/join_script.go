@@ -81,10 +81,18 @@ echo "$slot"`, comingBack, exitNoSlot))
 // joinPreparation runs before the wait for the mutex. A lock that this login
 // user can't write in is someone else's, so the host is taken.
 //
-// It also deletes what killed commands left next to the lock. Every command has
-// names of its own there and is done with them long before they're this old.
+// It also deletes what killed commands left next to the lock, by age. Every
+// command has names of its own there, which end in its shell's pid, and one that
+// was paused for long still needs its files. A ticket's temporary file has no pid,
+// and a run can do without it. Only the names are read from find: a path could
+// have a newline in it.
 const joinPreparation = `[ ! -d "$lock" ] || [ -w "$lock" ] || exit "$held"
-find "$base/" -maxdepth 1 '(' -name 'rr.scratch.*' -o -name 'rr.mutex.new.*' ')' -mmin +10 -exec rm -rf '{}' + 2>/dev/null`
+find "$base/" -maxdepth 1 '(' -name 'rr.scratch.*' -o -name 'rr.mutex.new.*' ')' -mmin +10 -exec basename '{}' ';' 2>/dev/null |
+	while IFS= read -r name; do
+		case "$name" in (rr.scratch.*|rr.mutex.new.*) ;; (*) continue;; esac
+		maker=${name%.link}
+		[ "$(mutex_running "${maker##*.}")" ] || rm -rf "$base/$name"
+	done`
 
 // joinFunctions are the steps of joining.
 //
