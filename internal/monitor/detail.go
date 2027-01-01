@@ -56,7 +56,8 @@ func (p ProcSortOrder) Next() ProcSortOrder {
 const detailProcessLimit = 10
 
 // renderDetailHeader renders the host name and status prominently.
-// Includes the running command on a second line when available.
+// Includes the running command on a second line when available. The runs that
+// share a host are a section of their own (see renderDetailRunsSection).
 func (m Model) renderDetailHeader(host string, status HostStatus) string {
 	var indicator string
 	var indicatorStyle lipgloss.Style
@@ -93,7 +94,7 @@ func (m Model) renderDetailHeader(host string, status HostStatus) string {
 	}
 
 	// Add command line for running hosts
-	if status == StatusRunningState {
+	if status == StatusRunningState && m.sharedLock(host) == nil {
 		if lockInfo, ok := m.lockInfo[host]; ok && lockInfo != nil && lockInfo.Command != "" {
 			cmdStyle := lipgloss.NewStyle().Foreground(ColorTextMuted)
 			// Show full command in detail view (more space available)
@@ -718,6 +719,11 @@ func (m Model) generateDetailContent() string {
 		content.WriteString(detailSectionStyle.Width(contentWidth).Render(
 			LabelStyle.Render("Waiting for metrics data...")))
 		return content.String()
+	}
+
+	if lockInfo := m.sharedLock(host); lockInfo != nil {
+		content.WriteString(renderDetailRunsSection(lockInfo, contentWidth))
+		content.WriteString("\n")
 	}
 
 	halfWidth := (contentWidth - 1) / 2 // -1 for the space between sections

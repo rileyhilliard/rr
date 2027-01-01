@@ -1812,6 +1812,32 @@ func TestCollectChecks_ProjectReferencesUnknownHost(t *testing.T) {
 	assert.True(t, found, "expected a failing host-resolution check")
 }
 
+// Slots need the project's lock, so doctor looks at both configs together.
+func TestCollectChecks_SlotsWithoutLocking(t *testing.T) {
+	slots := 4
+	globalCfg := &config.GlobalConfig{Hosts: map[string]config.Host{
+		"mini":  {SSH: []string{"mini"}, Slots: &slots},
+		"other": {SSH: []string{"other"}},
+	}}
+	slotsStatus := func(projectCfg *config.Config) []doctor.CheckStatus {
+		var statuses []doctor.CheckStatus
+		for _, c := range collectChecks("", projectCfg, globalCfg) {
+			if c.Name() == "host_slots" {
+				statuses = append(statuses, c.Run().Status)
+			}
+		}
+		return statuses
+	}
+
+	off := &config.Config{Hosts: []string{"mini"}, Lock: config.LockConfig{Enabled: false}}
+	assert.Equal(t, []doctor.CheckStatus{doctor.StatusWarn}, slotsStatus(off))
+	on := &config.Config{Hosts: []string{"mini"}, Lock: config.LockConfig{Enabled: true}}
+	assert.Equal(t, []doctor.CheckStatus{doctor.StatusPass}, slotsStatus(on))
+	elsewhere := &config.Config{Hosts: []string{"other"}, Lock: config.LockConfig{Enabled: false}}
+	assert.Empty(t, slotsStatus(elsewhere), "the project doesn't use the host with slots")
+	assert.Empty(t, slotsStatus(nil), "no project config to turn locking off")
+}
+
 // A missing requirement blocks rr run, so doctor --requirements exits 1.
 func TestDoctor_MissingRequirement_ExitsOne(t *testing.T) {
 	client := sshtesting.NewMockClient("box")

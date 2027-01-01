@@ -3,8 +3,6 @@ package monitor
 import (
 	"fmt"
 	"strings"
-
-	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // Platform represents the operating system type of a remote host.
@@ -38,10 +36,6 @@ const (
 // the darwinClockCommand reading taken right after it.
 const darwinNetworkSection = 2
 
-// heartbeatPrefix starts the line the lock section prints before info.json:
-// the file's mtime and the host's current time, both in epoch seconds.
-const heartbeatPrefix = "heartbeat "
-
 // darwinClockCommand prints macOS's monotonic clock in microseconds. It times
 // the gap between the two netstat samples of a snapshot; macOS's date may only
 // have whole seconds, and the gap is one to two.
@@ -62,8 +56,8 @@ const (
 
 // BuildMetricsCommand returns a single batched command that collects all metrics
 // for the specified platform. This allows collecting all metrics in a single SSH exec.
-// lockDir is the rr lock directory on the remote; its info.json is read as the
-// final output section (empty when no lock is held).
+// lockDir is the rr lock directory on the remote. Who holds it is the final
+// output section (see buildLockSection).
 func BuildMetricsCommand(platform Platform, lockDir string) string {
 	switch platform {
 	case PlatformLinux:
@@ -85,29 +79,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// lockScript prints a heartbeat line (see heartbeatPrefix) for the info.json at
-// $1, then the file. The holder touches info.json while it's alive, so its
-// mtime against the host's own clock says whether the lock is live. The line
-// is left out when stat fails. GNU stat takes -c and BSD stat takes -f.
-// The "|| true" guard is required: with no lock held, cat fails, and a nonzero
-// exit would fail the whole batched command.
-const lockScript = `m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) && echo "` +
-	heartbeatPrefix + `$m $(date +%s)"; cat "$1" 2>/dev/null || true`
-
-// idleLine is what the lock section starts with when nothing that the lock's run
-// started is on record as running (see sshutil.CheckJobs).
-const idleLine = "jobs idle"
-
-// buildLockSection returns the trailing lock-check fragment of the batched
-// command. The host's login shell runs that command and can be fish, which has
-// no VAR=value assignment, so the script gets its own sh. The path is an
-// argument because fish reads quotes nested inside a quoted script differently.
-func buildLockSection(lockDir string) string {
-	dir := shellQuote(lockDir)
-	return fmt.Sprintf(`[ -d %s ] && %s && echo %s; sh -c %s sh %s`,
-		dir, sshutil.CheckJobs(dir), shellQuote(idleLine), shellQuote(lockScript), shellQuote(lockDir+"/info.json"))
-}
-
 // buildLinuxCommand returns the batched metrics command for Linux hosts.
 // Output sections are separated by "---" and include:
 // 0. /proc/stat - CPU statistics (aggregate + per-core)
@@ -120,7 +91,7 @@ func buildLockSection(lockDir string) string {
 // 7. /proc/diskstats - Disk I/O counters (for rate deltas)
 // 8. hwmon sensors - CPU temperature as "name:millidegrees" lines
 // 9. /proc/uptime + uname -r - System info
-// 10. Lock heartbeat + info.json - rr lock status (empty if unlocked)
+// 10. Lock - the runs that have the host (see buildLockSection)
 func buildLinuxCommand(lockDir string) string {
 	return `: ` + selfProcessMarker + `; cat /proc/stat; echo "---"; cat /proc/loadavg; echo "---"; cat /proc/meminfo; echo "---"; cat /proc/net/dev; echo "---"; nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null || true; echo "---"; ps aux --sort=-%cpu 2>/dev/null | head -16 || ps aux 2>/dev/null | head -16; echo "---"; df -P -k / 2>/dev/null || true; echo "---"; cat /proc/diskstats 2>/dev/null || true; echo "---"; for d in /sys/class/hwmon/hwmon*; do [ -f "$d/name" ] && echo "$(cat $d/name):$(cat $d/temp1_input 2>/dev/null || echo)"; done 2>/dev/null || true; echo "---"; cat /proc/uptime 2>/dev/null; uname -r 2>/dev/null || true; echo "---"; ` + buildLockSection(lockDir)
 }
@@ -136,7 +107,7 @@ func buildLinuxCommand(lockDir string) string {
 // 5. df -P -k / - Root filesystem usage
 // 6. sysctl -n hw.ncpu - CPU core count
 // 7. sysctl -n kern.boottime + uname -r - System info
-// 8. Lock heartbeat + info.json - rr lock status (empty if unlocked)
+// 8. Lock - the runs that have the host (see buildLockSection)
 func buildDarwinCommand(lockDir string) string {
 	return `: ` + selfProcessMarker + `; top -l 2 -s 1 -n 0 2>/dev/null; echo "---"; vm_stat; sysctl hw.memsize 2>/dev/null; echo "---"; netstat -ibn; ` + darwinClockCommand + `; echo "---"; ioreg -r -c AGXAccelerator 2>/dev/null | grep -E '"(model|gpu-core-count|PerformanceStatistics)"' || true; echo "---"; ps aux -r 2>/dev/null | head -16; echo "---"; df -P -k / 2>/dev/null || true; echo "---"; sysctl -n hw.ncpu 2>/dev/null || true; echo "---"; sysctl -n kern.boottime 2>/dev/null; uname -r 2>/dev/null || true; echo "---"; ` + buildLockSection(lockDir)
 }
