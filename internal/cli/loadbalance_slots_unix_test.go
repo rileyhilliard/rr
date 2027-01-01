@@ -7,7 +7,9 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	stderrors "errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -443,6 +445,113 @@ func TestRoundRobinWait_NamesTheLatestHolders(t *testing.T) {
 			require.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
 			assert.Contains(t, err.Error(), "Locked hosts: [one (held by 'run in /rr/a' held by")
 			assert.Contains(t, err.Error(), "two (held by 'make lint' held by sam@far-away")
+		})
+	})
+}
+
+// standInLine puts ticket in the queue of the host called name.
+func (p *hostPool) standInLine(name, ticket string) {
+	p.t.Helper()
+	queue := filepath.Join(p.root, name, "rr.queue")
+	require.NoError(p.t, os.MkdirAll(queue, 0o755))
+	require.NoError(p.t, os.WriteFile(filepath.Join(queue, ticket), nil, 0o644))
+}
+
+// Hosts that are free for a moment, while another run is next on them, are as
+// good as locked. Where no host has slots, what the run says about that is what
+// it said before there were any, to the byte.
+func TestTryHosts_AnotherRunIsNextOnHostsWithoutSlots(t *testing.T) {
+	me := comer{dir: "/rr/me", slots: 1}
+	resumes := fmt.Sprintf("9999999999-1-aaaaaaaa-r%x", sha256.Sum256([]byte(me.dir)))[:len("9999999999-1-aaaaaaaa-r")+8]
+	const advice = ". Run it again later, or raise lock.wait_timeout to wait longer. 'rr ps' shows who holds each host."
+	for name, ticket := range map[string]string{"a run ahead in line": "1000000000-1-other", "a run that comes back to its directory": resumes} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				withStructuredOutput(t)
+				p := newHostPool(t, "one", "two")
+				p.standInLine("one", ticket)
+				p.standInLine("two", ticket)
+				unnamed := []any{map[string]any{"host": "one"}, map[string]any{"host": "two"}}
+
+				var err error
+				stderr := captureStderr(t, func() {
+					_, err = p.run(p.workflow(me, config.LocalFallbackNever), me, "one", "two")
+				})
+				gaveUp := ErrorToJSON(err)
+				assert.Equal(t, "LOCK_HELD", gaveUp.Code)
+				assert.Equal(t, "All hosts are locked - timed out after 20s", gaveUp.Message)
+				assert.Equal(t, "Locked hosts: [one (held by unknown) two (held by unknown)]"+advice, gaveUp.Suggestion)
+				waiting := eventsWith(parseEvents(t, stderr), "connect", "waiting")
+				require.Len(t, waiting, 1)
+				assert.Equal(t, map[string]any{
+					"message": "All hosts locked; waiting up to 20s", "holders": unnamed, "wait_timeout_s": 20.0,
+				}, waiting[0].Details)
+
+				p.standInLine("one", ticket) // or it has expired meanwhile
+				p.standInLine("two", ticket)
+				ctx := p.workflow(me, config.LocalFallbackAlways)
+				stderr = captureStderr(t, func() { _, err = p.run(ctx, me, "one", "two") })
+				require.NoError(t, err)
+				fellBack := eventsWith(parseEvents(t, stderr), "connect", "warn")
+				require.Len(t, fellBack, 1)
+				assert.Equal(t, unnamed, fellBack[0].Details["holders"])
+				assert.Equal(t, []lockHolderDetail{{Host: "one"}, {Host: "two"}}, ctx.ResultDetails["fallback"].(fallbackDetail).Holders)
+			})
+		})
+	}
+}
+
+// Where hosts have slots, the run says that it's only the line that it waits for.
+func TestTryHosts_AnotherRunIsNextOnHostsWithSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		withStructuredOutput(t)
+		p := newHostPool(t, "one", "two")
+		me := comer{dir: "/rr/me", slots: 4}
+		p.standInLine("one", "1000000000-1-other")
+		p.standInLine("two", "1000000000-1-other")
+
+		stderr := captureStderr(t, func() {
+			_, err := p.run(p.workflow(me, config.LocalFallbackNever), me, "one", "two")
+			assert.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+		})
+
+		waiting := eventsWith(parseEvents(t, stderr), "connect", "waiting")
+		require.Len(t, waiting, 1)
+		assert.Equal(t, map[string]any{
+			"message": "Waiting up to 20s for its turn on one, because another run is ahead in line; or its turn on two, because another run is ahead in line",
+			"holders": []any{},
+			"hosts": []any{
+				map[string]any{"host": "one", "reason": "line", "slots": 0.0},
+				map[string]any{"host": "two", "reason": "line", "slots": 0.0},
+			},
+			"wait_timeout_s": 20.0,
+		}, waiting[0].Details)
+	})
+}
+
+// A host without slots still counts as the last run's while the next one in line
+// hasn't taken it.
+func TestRoundRobinWait_HostBetweenTwoRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		withStructuredOutput(t)
+		p := newHostPool(t, "one", "two")
+		me := comer{dir: "/rr/me", slots: 1}
+		p.occupy("one", comer{dir: "/rr/a", slots: 1})
+		last := p.occupy("two", comer{dir: "/rr/b", slots: 1})[0]
+		p.standInLine("two", "1000000000-1-other")
+		outcome := make(chan error, 1)
+
+		captureStderr(t, func() {
+			go func() {
+				_, err := p.run(p.workflow(me, config.LocalFallbackNever), me, "one", "two")
+				outcome <- err
+			}()
+			synctest.Wait()
+			require.NoError(t, last.Release())
+			err := <-outcome
+			require.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+			assert.Contains(t, err.Error(), "Locked hosts: [one (held by 'run in /rr/a' held by")
+			assert.Contains(t, err.Error(), " two (held by 'run in /rr/b' held by")
 		})
 	})
 }

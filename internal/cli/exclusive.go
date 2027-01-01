@@ -5,11 +5,13 @@ package cli
 // hosts with more than one slot.
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/spf13/cobra"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/deps"
 )
 
 // addExclusiveFlag gives cmd --exclusive. *exclusive stays nil when the flag
@@ -34,14 +36,29 @@ func exclusiveOr(flag *bool, configured bool) bool {
 	return configured
 }
 
-// needsWholeHost reports whether the run takes its host exclusively. With
-// --skip-deps the dependencies don't run, so what they need doesn't count.
-func (o WorkflowOptions) needsWholeHost(project *config.Config) bool {
-	if project == nil {
-		return exclusiveOr(o.Exclusive, false)
+// needsWholeHost reports whether the run takes its host exclusively. What a
+// dependency needs doesn't count when --skip-deps or --from leaves it out. The
+// error is that of a --from that isn't in the task's dependency chain.
+func (o WorkflowOptions) needsWholeHost(project *config.Config) (bool, error) {
+	switch {
+	case o.Exclusive != nil:
+		return *o.Exclusive, nil
+	case project == nil:
+		return false, nil
 	}
-	if o.SkipDeps {
-		return exclusiveOr(o.Exclusive, project.Tasks[o.TaskName].Exclusive)
+	task := project.Tasks[o.TaskName]
+	switch {
+	case o.SkipDeps:
+		return task.Exclusive, nil
+	case o.From == "" || !config.HasDependencies(&task):
+		return config.RunIsExclusive(project.Tasks, o.TaskName), nil
 	}
-	return exclusiveOr(o.Exclusive, config.RunIsExclusive(project.Tasks, o.TaskName))
+	plan, err := deps.NewResolver(project.Tasks).Resolve(o.TaskName, deps.ResolveOptions{From: o.From})
+	if err != nil {
+		return false, err
+	}
+	runs := func(name string) bool {
+		return slices.ContainsFunc(plan.Stages, func(s deps.Stage) bool { return slices.Contains(s.Tasks, name) })
+	}
+	return config.PartialRunIsExclusive(project.Tasks, o.TaskName, runs), nil
 }

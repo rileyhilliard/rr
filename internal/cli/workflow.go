@@ -47,6 +47,7 @@ type WorkflowOptions struct {
 	TTY              bool          // --tty: reject a connection that can't give the command a terminal
 	Exclusive        *bool         // --exclusive; nil leaves it to the task's config
 	SkipDeps         bool          // TaskName runs without its dependencies
+	From             string        // TaskName runs from this dependency on; empty for all of them
 }
 
 // WorkflowContext holds state from workflow setup for use during execution.
@@ -210,8 +211,8 @@ func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	ctx.Resolved = resolved
 	ctx.target = target
-	ctx.exclusive = opts.needsWholeHost(resolved.Project)
-	return nil
+	ctx.exclusive, err = opts.needsWholeHost(resolved.Project)
+	return err
 }
 
 // setupWorkDir determines the working directory (see localWorkDir). When it's
@@ -618,8 +619,8 @@ func prettySyncOptions(idleAfter time.Duration) *rrsync.SyncOptions {
 	}
 }
 
-// printSpinnerNotice prints a muted notice that arrives while the sync
-// spinner is drawing, clearing the spinner's line first.
+// printSpinnerNotice prints a muted notice that arrives while a spinner is
+// drawing, clearing the spinner's line first.
 func printSpinnerNotice(msg string) {
 	fmt.Print("\r\033[K")
 	fmt.Println(lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(msg))
@@ -708,7 +709,8 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 			slowHostNotice("lock", hostName, lockSpinner),
 			lock.WithWaitFunc(func(wait lock.Wait) {
 				waiting = time.Now()
-				lockSpinner.SetLabel(newLockWaitNotice(ctx, wait, lockCfg.Timeout).message())
+				notice := newLockWaitNotice(ctx, wait, lockCfg.Timeout)
+				new(waitLabel).show(lockSpinner, notice.message(), shortWait([]lockWaitNotice{notice}, notice.timeout))
 			}))...)
 		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {

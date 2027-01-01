@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/lock"
 )
 
@@ -96,6 +98,49 @@ func TestSlot_SecondRunOnTheHost(t *testing.T) {
 	require.NoError(t, err, events)
 	require.Zero(t, code, events)
 	assert.Equal(t, "setup 1 of 2\nrun 1 of 2\nfirst 1 of 2\nsecond 1 of 2\nchain 1 of 2", readTrimmed(t, ranLog))
+}
+
+// A run that asks for the whole host gets it, from the command line on: it's the
+// only one there, so it has slot 0 of 1.
+func TestSlot_ExclusiveCommands(t *testing.T) {
+	const adHoc = `echo run $RR_SLOT of $RR_SLOTS >> ran.log`
+	tests := []struct {
+		line string // the command line, without what rr run and rr exec run
+		want string
+	}{
+		{"run", "run 0 of 2"},
+		{"run --exclusive", "run 0 of 1"},
+		{"exec", "run 0 of 2"},
+		{"exec --exclusive", "run 0 of 1"},
+		{"bench", "run 0 of 1"},
+		{"bench --exclusive=false", "run 0 of 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			ranLog, _ := slotProject(t, "    slots: 2\n")
+			t.Cleanup(func() { runExclusiveFlag, execExclusiveFlag = nil, nil })
+			name, flags, _ := strings.Cut(tt.line, " ")
+			args := strings.Fields(flags)
+			var cmd *cobra.Command
+			switch name {
+			case "run":
+				cmd, args = runCmd, append(args, adHoc)
+			case "exec":
+				cmd, args = execCmd, append(args, adHoc)
+			default:
+				cfg, err := config.Load(filepath.Join(filepath.Dir(ranLog), ".rr.yaml"))
+				require.NoError(t, err)
+				cmd = createTaskCommand(name, cfg.Tasks[name])
+			}
+			require.NoError(t, cmd.ParseFlags(args))
+
+			var err error
+			_, events := runCaptured(t, func() { err = cmd.RunE(cmd, cmd.Flags().Args()) })
+
+			require.NoError(t, err, events)
+			assert.Equal(t, tt.want, readTrimmed(t, ranLog))
+		})
+	}
 }
 
 // Repeated runs share a host like any subtasks, unless they ask for all of it.

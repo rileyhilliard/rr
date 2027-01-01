@@ -125,7 +125,7 @@ hosts:
 | `shell` | string | no | Shell for `rr run` and `rr exec`, ending in a flag (e.g., `zsh -l -c`). Default is `$SHELL -c`. Tasks and `--repeat` don't use it, see [How commands are built](#how-commands-are-built). |
 | `setup_commands` | list | no | Commands to run before each command (e.g., `source ~/.nvm/nvm.sh`). |
 | `require` | list | no | Tools that must exist on this host (verified before running commands). |
-| `slots` | int | no | How many runs, or subtasks of a parallel one, may use this host at once. Default `1`. Has to be at least 1. See [Running several things on one host](#running-several-things-on-one-host). |
+| `slots` | int | no | How many runs, or subtasks of a parallel one, may use this host at once. Default `1`. Has to be a whole number, 1 or more. See [Running several things on one host](#running-several-things-on-one-host). |
 
 ### SSH connection strings
 
@@ -804,7 +804,7 @@ rr bench --exclusive=false
 - An exclusive run waits until the host is empty, and keeps others off it until it ends.
 - New runs don't pass it while it waits, so some slots stay idle until the host is empty. With several hosts, that goes for only one of them. Runs can still join the others.
 - On a parallel or sharded task, `exclusive` goes for each subtask. They then run one at a time on each host.
-- One exclusive task in a `depends` chain makes the whole run exclusive.
+- One exclusive task in a `depends` chain makes the whole run exclusive, unless `--skip-deps` or `--from` leaves that task out.
 - On a host with one slot it changes nothing.
 
 ### Who waits for whom
@@ -828,7 +828,7 @@ Runs use the same directory when:
 
 To let them overlap, give each its own directory: leave `worktree_isolation` on and use `${PROJECT}` in `dir`. On a [local host](#local-host) every checkout is its own directory already, also when one is inside the other, like a worktree in `.claude/worktrees`.
 
-Runs go in the order they arrived, except that a run that waits for its directory can be passed by runs from other directories. With several hosts, rr prefers one that nobody uses over a free slot on a busy one. The message for a waiting run says which of these it waits for, and who has the host.
+Runs go in the order they arrived, except that a run that waits for its directory can be passed by runs from other directories. With several hosts, rr prefers one that nobody uses over a free slot on a busy one. `--tag` is the exception: rr takes the first host with that tag that it can connect to, and waits for it if it's busy, even when another one with the tag is free. The message for a waiting run says which of these it waits for, and who has the host.
 
 Slots belong to the lock, so projects with different `lock.dir` values don't count each other's runs. Use the same `lock.dir` everywhere, or the default.
 
@@ -1707,6 +1707,7 @@ Fields that accept durations use Go's duration format:
 | "host 'X' needs a 'dir'" | Add `dir:` to the host in global config |
 | "host 'X' can't set both 'local: true' and 'ssh'" | A local host runs on this machine. Remove `ssh:`, or remove `local: true` for a remote host |
 | "host 'X' is local, so it runs in the project directory and can't set 'dir'" | Remove `dir:` from the local host |
+| "'hosts[X]' slots is 2.5, but it needs to be a whole number, 1 or more" | Write `slots` as a whole number, such as `2` |
 | "host 'X' has slots: 0, but it needs to be 1 or more" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
 | "only one host can be local" | Keep `local: true` on one host |
 | "a host can't be named 'local'" | `local` is reserved for rr's local fallback. Rename the host (for example `dev`) and update any `hosts:` lists that use it |

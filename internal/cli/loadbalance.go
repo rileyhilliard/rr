@@ -4,7 +4,6 @@ package cli
 // busy one. When there's neither it waits (loadbalance_wait.go) or runs here.
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -27,44 +26,6 @@ type hostAttempt struct {
 	connErr  error
 	lockErr  error     // Lock failure other than lock.ErrLocked (host connected)
 	wait     lock.Wait // Why the run can't have the host yet, and who has it
-}
-
-// lockHolderDetail describes a lock holder in the result envelope.
-type lockHolderDetail struct {
-	Host        string  `json:"host"`
-	User        string  `json:"user,omitempty"`
-	Pid         int     `json:"pid,omitempty"`
-	Command     string  `json:"command,omitempty"`
-	AgeS        float64 `json:"age_s,omitempty"`
-	SameMachine bool    `json:"same_machine"`
-	Slots       []int   `json:"slots,omitempty"` // empty where hosts have no slots, or when unknown
-}
-
-// MarshalJSON leaves same_machine out for a holder whose lock info couldn't
-// be read: rr doesn't know where it runs, and false would say it does.
-func (d lockHolderDetail) MarshalJSON() ([]byte, error) {
-	type detail lockHolderDetail // no methods, so no recursion
-	if d.Pid != 0 || d.User != "" {
-		return json.Marshal(detail(d))
-	}
-	return json.Marshal(struct {
-		detail
-		SameMachine *bool `json:"same_machine,omitempty"`
-	}{detail: detail(d)})
-}
-
-// newHolderDetail describes a run that has hostName, or some of its slots. info
-// is nil when the run doesn't say whose it is.
-func newHolderDetail(hostName string, info *lock.LockInfo, slots []int) lockHolderDetail {
-	d := lockHolderDetail{Host: hostName, Slots: slots}
-	if info != nil {
-		d.User = info.User
-		d.Pid = info.PID
-		d.Command = info.Command
-		d.AgeS = info.Age().Round(time.Second).Seconds()
-		d.SameMachine = info.SameMachine()
-	}
-	return d
 }
 
 // fallbackDetail explains a local fallback in the result envelope.
@@ -107,35 +68,6 @@ func resolveAllLockedAction(mode config.LocalFallbackMode, holders []lockHolderD
 		}
 	}
 	return actionFallbackImmediately
-}
-
-// holderDetails lists every run that has one of these hosts, in the hosts' order.
-func holderDetails(lockedHosts []hostAttempt) []lockHolderDetail {
-	details := make([]lockHolderDetail, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		details = append(details, waitHolders(a.hostName, a.wait)...)
-	}
-	return details
-}
-
-// describeHolders renders holder details for human-facing messages.
-func describeHolders(holders []lockHolderDetail) string {
-	parts := make([]string, 0, len(holders))
-	for _, h := range holders {
-		desc := h.Host
-		if command := lock.ShortCommand(h.Command); command != "" {
-			desc += fmt.Sprintf(": '%s'", command)
-		}
-		if h.Pid != 0 {
-			desc += fmt.Sprintf(" (pid %d", h.Pid)
-			if h.SameMachine {
-				desc += ", this machine"
-			}
-			desc += ")"
-		}
-		parts = append(parts, desc)
-	}
-	return strings.Join(parts, "; ")
 }
 
 // lockStealWarn surfaces lock-steal warnings from TryAcquire in the active
@@ -371,8 +303,23 @@ func (a *hostAttempt) noteHolders(err error) bool {
 	if !errors.As(err, &held) {
 		return false
 	}
-	a.wait = held.Wait
+	a.wait = a.heldMeanwhile(held.Wait)
 	return true
+}
+
+// heldMeanwhile is wait, except on a host with one slot that nobody has right
+// now, where another run is next. That one counts as held, by the run that had it
+// last if this one saw that. Waiting there always meant that one run has the host,
+// and nothing about it has to do with slots.
+func (a *hostAttempt) heldMeanwhile(wait lock.Wait) lock.Wait {
+	isFree := wait.Slots == 0 && len(wait.Holders) == 0
+	switch {
+	case !isFree || a.conn.Host.SlotCount() > 1:
+		return wait
+	case heldByOneRun(a.wait):
+		return a.wait
+	}
+	return lock.Wait{Reason: lock.WaitHeld, Slots: 1, Wants: wait.Wants}
 }
 
 // record puts what became of the host in the run's history.
@@ -515,36 +462,6 @@ func fallBackLocally(ctx *WorkflowContext, fb fallbackDetail, attempts []hostAtt
 	return &findAvailableHostResult{conn: conn, hostsState: attempts}
 }
 
-const (
-	defaultHostWait   = 5 * time.Minute
-	hostRetryInterval = 2 * time.Second
-)
-
-// waitMessage says what a wait for several hosts is waiting on. Where slots have
-// a part in it, it's what a wait for one host says, for each of them.
-func waitMessage(notices []lockWaitNotice, timeout time.Duration) string {
-	if !eachHeldByOneRun(notices) {
-		return waitText(notices, timeout)
-	}
-	for _, n := range notices {
-		for _, h := range waitHolders(n.host, n.wait) {
-			if h.SameMachine {
-				desc := describeHolders([]lockHolderDetail{h})
-				return fmt.Sprintf("All hosts locked by your own runs: %s; waiting up to %s", desc, timeout)
-			}
-		}
-	}
-	return fmt.Sprintf("All hosts locked; waiting up to %s", timeout)
-}
-
-// eachHeldByOneRun reports whether every host is simply taken: one run has all
-// of it, and this run waits for it to end.
-func eachHeldByOneRun(notices []lockWaitNotice) bool {
-	return !slices.ContainsFunc(notices, func(n lockWaitNotice) bool {
-		return n.wait.Reason != lock.WaitHeld || n.wait.Slots > 1
-	})
-}
-
 // buildConnectionError builds an error message for when no hosts could connect.
 func buildConnectionError(attempts []hostAttempt) error {
 	if len(attempts) == 0 {
@@ -574,30 +491,6 @@ func buildConnectionError(attempts []hostAttempt) error {
 	return rrerrors.WrapWithCode(errors.Join(failures...), rrerrors.ErrSSH,
 		fmt.Sprintf("Couldn't connect to any host (tried: %s)", strings.Join(failedHosts, ", ")),
 		"Check if your hosts are reachable and your SSH configuration.")
-}
-
-// buildAllHostsLockedError builds an error message for when all hosts are locked.
-func buildAllHostsLockedError(notices []lockWaitNotice, timeout time.Duration) error {
-	return rrerrors.New(rrerrors.ErrLock,
-		fmt.Sprintf("All hosts are locked - timed out after %s", timeout),
-		describeLockedHosts(notices)+". Run it again later, or raise lock.wait_timeout to wait longer. 'rr ps' shows who holds each host.")
-}
-
-// describeLockedHosts says who has each host, and where slots have a part in it,
-// why the run couldn't join them.
-func describeLockedHosts(notices []lockWaitNotice) string {
-	if !eachHeldByOneRun(notices) {
-		return "The run waited for " + awaitedText(notices)
-	}
-	held := make([]string, 0, len(notices))
-	for _, n := range notices {
-		holder := "unknown"
-		if info := n.wait.Holder(); info != nil {
-			holder = info.Describe()
-		}
-		held = append(held, fmt.Sprintf("%s (held by %s)", n.host, holder))
-	}
-	return fmt.Sprintf("Locked hosts: %v", held)
 }
 
 // setupWorkflowLoadBalanced performs workflow setup with load balancing.
