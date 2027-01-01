@@ -32,7 +32,7 @@ func (r record) name() string {
 
 // A reservation counts only while its owner is alive (see active).
 func (r record) reserved() bool {
-	return r.kind == dialing || r.kind == probing
+	return r.kind == dialing || r.kind == probing || r.kind == waiting
 }
 
 func parse(name string) (record, bool) {
@@ -48,7 +48,7 @@ func parse(name string) (record, bool) {
 	if err != nil || prior < 0 {
 		return record{}, false
 	}
-	r := record{parts[0], parts[1], parts[4], time.Unix(0, ns), prior}
+	r := record{key: parts[0], id: parts[1], kind: parts[4], at: time.Unix(0, ns), prior: prior}
 	return r, r.look() || r.reserved() || r.kind == asking || r.kind == login
 }
 
@@ -109,6 +109,13 @@ func (s store) read() error {
 				continue
 			}
 		}
+		if r.kind == waiting {
+			info, err := file.Info()
+			if err != nil {
+				return err
+			}
+			r.checked = info.ModTime()
+		}
 		s.records[r.key] = append(s.records[r.key], r)
 	}
 	return nil
@@ -133,6 +140,23 @@ func (s store) add(alias, kind string, now time.Time) (record, *os.File, error) 
 	r := record{key: key(alias), id: rand.Text(), kind: kind, at: now}
 	f, err := os.OpenFile(filepath.Join(s.dir, r.name()), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	return r, f, err
+}
+
+// hold adds a record that counts until the returned file is closed.
+func (s store) hold(alias, kind string, at time.Time) (record, *os.File, error) {
+	r, f, err := s.add(alias, kind, at)
+	if err != nil {
+		return record{}, nil, err
+	}
+	ok, err := filelock.TryLock(f)
+	if !ok {
+		_ = f.Close() // the next transaction discards the unlocked record
+		if err == nil {
+			err = fmt.Errorf("couldn't lock %s", f.Name())
+		}
+		return record{}, nil, err
+	}
+	return r, f, nil
 }
 
 func (s store) replace(old, next record) error {

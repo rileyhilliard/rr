@@ -32,6 +32,9 @@ type DialOptions struct {
 	Timeout time.Duration
 	// Grace is the head start for each alias. Defaults to DefaultPreferenceGrace.
 	Grace time.Duration
+	// Slots is how many runs the host takes at once. One with more may be logged
+	// in to more often (see logins.WithSlots). Zero counts as one.
+	Slots int
 	// OnEvent receives EventTrying as each dial starts, EventFailed for
 	// observed failures and EventConnected for the winner. Only the calling
 	// goroutine sends events, and none arrive after DialAliases returns.
@@ -223,7 +226,7 @@ func (d *aliasDials) dial(ctx context.Context, i int, alias string, turn <-chan 
 	dial := d.opts.Dial
 	if dial == nil {
 		dial = func(alias string, timeout time.Duration, mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
-			return probeAndConnectWhen(ctx, alias, timeout, false, starting, mayLogIn)
+			return probeAndConnectWhen(ctx, alias, timeout, d.opts.Slots, false, starting, mayLogIn)
 		}
 	} else {
 		starting()

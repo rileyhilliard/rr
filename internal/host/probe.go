@@ -105,7 +105,7 @@ func (e *ProbeError) Unwrap() error {
 // Returns the total latency (TCP + SSH handshake time) on success.
 // Returns a ProbeError with categorized failure reason on error.
 func Probe(sshAlias string, timeout time.Duration) (time.Duration, error) {
-	client, latency, err := probeAndConnectWhen(context.Background(), sshAlias, timeout, true, nil, nil)
+	client, latency, err := probeAndConnectWhen(context.Background(), sshAlias, timeout, 1, true, nil, nil)
 	if client != nil {
 		_ = client.Close() // the probe has its result, even if the host hung up
 	}
@@ -117,13 +117,13 @@ func Probe(sshAlias string, timeout time.Duration) (time.Duration, error) {
 // measure latency, close the connection, then the caller would dial again.
 // Returns the connected client, latency, and any error.
 func ProbeAndConnect(sshAlias string, timeout time.Duration) (*sshutil.Client, time.Duration, error) {
-	return probeAndConnectWhen(context.Background(), sshAlias, timeout, false, nil, nil)
+	return probeAndConnectWhen(context.Background(), sshAlias, timeout, 1, false, nil, nil)
 }
 
-func probeAndConnectWhen(ctx context.Context, alias string, timeout time.Duration, probe bool, starting func(), mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
+func probeAndConnectWhen(ctx context.Context, alias string, timeout time.Duration, slots int, probe bool, starting func(), mayLogIn func() error) (*sshutil.Client, time.Duration, error) {
 	// The network probe has its own budget (often shorter than the wait
 	// between logins). A caller's context covers the wait as well.
-	turn, err := logins.Default.Before(ctx, alias, probe)
+	turn, err := logins.Default.Before(ctx, alias, probe, logins.WithSlots(slots))
 	if err != nil {
 		if stderrors.Is(err, sshutil.ErrNoAnswer) {
 			return nil, 0, err

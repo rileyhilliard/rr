@@ -8,6 +8,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/logins"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -100,4 +101,30 @@ func TestPool_SingleAddressKeepsProbeError(t *testing.T) {
 		require.ErrorAs(t, err, &probe)
 		assert.Equal(t, address, probe.SSHAlias)
 	}
+}
+
+// A host with slots may be logged in to more often (see logins.WithSlots).
+func TestPool_DialsWithTheHostsSlots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", home)
+	prev := logins.Default
+	t.Cleanup(func() { logins.Default = prev })
+	now := time.Now()
+	waited := false
+	logins.Default = &logins.Limiter{
+		Now:  func() time.Time { return now },
+		Wait: func(context.Context, time.Duration) error { waited = true; return context.Canceled },
+	}
+	for range 20 {
+		turn, err := logins.Default.Before(t.Context(), "127.0.0.1:1", true)
+		require.NoError(t, err)
+		turn.Finish(true)
+	}
+	slots := 2
+	pool := NewPool(map[string]config.Host{"box": {SSH: []string{"127.0.0.1:1"}, Slots: &slots}}, time.Second)
+
+	_, _, err := pool.dialHost("box")
+	require.Error(t, err, "nothing listens there")
+	assert.False(t, waited)
 }

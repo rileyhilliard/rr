@@ -557,7 +557,7 @@ defaults:
 
 logs:
   dir: ~/.rr/logs
-  keep_runs: 10     # per task name; 0 disables run-count cleanup
+  keep_runs: 10     # per task name, plus runs of the last hour; 0 disables run-count cleanup
   keep_days: 0      # 0 = disabled
   max_size_mb: 0    # 0 = disabled
 ```
@@ -1137,11 +1137,11 @@ flowchart TB
 
 **Login limits** (`internal/logins`): a loop around rr commands once hung a shared host, because every login runs the host's banner and login scripts. So each dial asks `logins.Default` first, by `ssh` entry. There are three rules, and no setting that turns them off:
 
-- 20 logins within a minute are free, and further ones wait, one every 3 seconds.
+- 20 logins within a minute are free, and further ones wait, one every 3 seconds. A host with `slots` gets that for each slot, for 5 at most: 100 a minute, then one every 0.6 seconds (`logins.WithSlots`, from `host.DialOptions.Slots`). Every login counts for everyone, and each rr goes by the allowance of its own config. Probes, `rr doctor`, `rr unlock` and `rr provision` always go by 20. Those who wait log in in the order they came (`line.go`).
 - A login after which no command came back within 5 seconds is unanswered. After two in a row nobody logs in for 30 seconds, and then one rr may try. An answer clears it. A probe (`rr doctor`, `rr status`, `rr host add`) logs in without running a command, so it's never unanswered and clears nothing. After two unanswered logins it gets one login per 30 seconds of its own, which shows when a host is back.
 - `rr ps`, `rr status` and `rr monitor --once` are refused with `RATE_LIMITED` after 20 looks at a host within a minute (`internal/cli/looks.go`). They only read, so an error that names a better command costs nothing. Commands that do work wait instead, since another agent may have used up the logins. Ctrl+C ends the wait (`host.DialOptions.Context`), and then neither another host nor the local fallback is tried.
 
-The state is one empty file per login in `~/.rr/logins` (or a private directory under the temp directory), with the record in its name, so a killed rr still counts. If neither can be written, rr warns once and goes on without limits.
+The state is one empty file per login in `~/.rr/logins` (or a private directory under the temp directory), with the record in its name, so a killed rr still counts. A waiting rr has a file there too, with the time it came. The place counts only while rr holds the file's lock and has looked in the last 10 seconds, so an rr that was killed or suspended holds nobody up. Versions before `slots` ignore these files: they log in when a login is due, and the line goes on after them. If neither can be written, rr warns once and goes on without limits.
 
 **Selection logic:**
 1. Reuse the cached connection if it is for the requested host and answers a `keepalive@openssh.com` request
