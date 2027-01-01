@@ -412,7 +412,7 @@ rr exec "ls -la \${HOME}/projects/"
 
 **Symptom:** The command waits, then fails with `LOCK_HELD` and one of:
 
-- `Lock timeout after 5m0s - another run is using m4-mini` (single host, `lock.timeout`)
+- `Lock timeout after 5m0s: the lock on m4-mini: ...` (single host, `lock.timeout`)
 - `All hosts are locked - timed out after 5m0s` (several hosts, `lock.wait_timeout`)
 
 The error names the holder: user, hostname, pid, command, and how long it has held the lock. On a host with [`slots`](configuration.md#running-several-things-on-one-host) it names several, and says why this run can't join them. You don't have to wait for the timeout to find out: as soon as rr starts waiting it emits a `lock` `waiting` event (one host) or a `connect` `waiting` event (several hosts) with the same holder details, and `--pretty` shows them in the spinner.

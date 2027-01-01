@@ -15,9 +15,9 @@ import (
 )
 
 // subtaskPuller runs each subtask's `pull:` as soon as it has run, whatever its
-// exit code, while its host is still locked: later the files could be another
-// run's. Each host pulls one subtask at a time, but hosts don't wait for each
-// other's pulls.
+// exit code, while it still has its slot on the host: later the files could be
+// another run's. Subtasks don't wait for each other's pulls, on one host or
+// several.
 type subtaskPuller struct {
 	hosts    map[string]config.Host
 	localDir string // where a bare local run's subtasks ran

@@ -107,7 +107,7 @@ rr sync --dry-run
 
 ### Stuck Lock
 
-**Symptoms:** `LOCK_HELD`, "Lock timeout after 5m0s - another run is using m4-mini", or "All hosts are locked - timed out after 5m0s". The message names the holder (user, pid, command, age).
+**Symptoms:** `LOCK_HELD`, "Lock timeout after 5m0s: the lock on m4-mini: ...", or "All hosts are locked - timed out after 5m0s". The message names the holder (user, pid, command, age).
 
 There's one lock per host, shared across projects, so another project's run on the same host blocks you, unless the host has free `slots`. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after `lock.stale` (default 90s) and is reclaimed automatically, after stopping what its run left running on the host. A lock left by a dead rr process on your own machine is reclaimed as soon as its command is gone, except on a `local: true` host whose jobs are still running: a SIGKILLed rr leaves them running, and the lock holds until the last one exits (`pgrep -l -g <pgid>` with a `pgid` under `jobs` in `<lock.dir>/rr.lock/info.json` shows it).
 

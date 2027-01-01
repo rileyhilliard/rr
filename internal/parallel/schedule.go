@@ -33,7 +33,7 @@ type schedule struct {
 	faultsSoFar int
 	changed     chan struct{}
 
-	pullsInTheWay bool // see keptApart
+	pullsInTheWay string // see keptApart
 }
 
 // scheduledTask is a task a worker has in hand. The worker gives it back with
@@ -236,9 +236,9 @@ func (s *schedule) pulled(task *scheduledTask) {
 	s.announceChange()
 }
 
-// keptApart reports whether a host with a free lane ever had to wait only
-// because its tasks pull the same files.
-func (s *schedule) keptApart() bool {
+// keptApart names the first task that a host with a free lane couldn't start only
+// because it pulls the same files as one that ran there, "" when there was none.
+func (s *schedule) keptApart() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.pullsInTheWay

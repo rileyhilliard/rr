@@ -43,6 +43,7 @@ type Orchestrator struct {
 	durations   map[string]PhaseDurations
 	hostReached bool
 	atWork      map[string]bool // hosts that have their lock, or gave it to others for a while
+	warnPulls   sync.Once
 	// handedBack has the index of each task reported as moving to another
 	// host. It gets a result even when fail-fast stops the run first.
 	handedBack map[int]bool
@@ -130,9 +131,13 @@ func (o *Orchestrator) runOnHosts(ctx context.Context) {
 	}
 }
 
-// slotCounts is how many slots each of the run's hosts has.
+// slotCounts is how many slots each of the run's hosts has. Without the lock
+// nobody hands them out, so then a host runs one subtask at a time.
 func (o *Orchestrator) slotCounts() map[string]int {
 	counts := make(map[string]int, len(o.hosts))
+	if !o.lockConfig().Enabled {
+		return counts
+	}
 	for name := range o.hosts {
 		counts[name] = o.hosts[name].SlotCount()
 	}
@@ -209,6 +214,23 @@ func (o *Orchestrator) record(result TaskResult) {
 		// cut off doesn't count as a fail-fast failure.
 		o.stop(errFailFast)
 	}
+}
+
+// warnKeptApart says once per run that subtasks wait for each other on a host
+// with room for both, because they pull the same files.
+func (o *Orchestrator) warnKeptApart() {
+	task := o.schedule.keptApart()
+	if task == "" {
+		return
+	}
+	o.warnPulls.Do(func() {
+		msg := fmt.Sprintf("%s waits although its host has a free slot, because its pull: fetches the same files as a subtask that runs there. "+
+			"Give each subtask paths of its own to run them together. Shards can have {shard} in the path.", task)
+		o.outputMgr.Warn(msg)
+		if o.config.OnPullsOverlap != nil {
+			o.config.OnPullsOverlap(task, msg)
+		}
+	})
 }
 
 // markLockLost notes on a task's result that its host went to another run.
@@ -398,6 +420,14 @@ func errorMessage(err error) string {
 		return rrErr.Message
 	}
 	return err.Error()
+}
+
+// lockConfig is the project's lock config, or the defaults without a project.
+func (o *Orchestrator) lockConfig() config.LockConfig {
+	if project := o.project(); project != nil {
+		return project.Lock
+	}
+	return config.DefaultConfig().Lock
 }
 
 // project returns the loaded project config, or nil when there is none.

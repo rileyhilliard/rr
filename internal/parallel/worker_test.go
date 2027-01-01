@@ -336,7 +336,7 @@ func TestHostWorker_FullCommand_MergesEnvAndSetup(t *testing.T) {
 					SetupCommands: []string{"source ~/.profile"},
 				},
 			}
-			assert.Contains(t, w.fullCommand("make test", tt.taskEnv, "/srv/app"), tt.want)
+			assert.Contains(t, w.fullCommand("make test", tt.taskEnv, "/srv/app", uncoordinated), tt.want)
 		})
 	}
 }
@@ -350,8 +350,8 @@ func TestHostWorker_FullCommand_TaskEnvWins(t *testing.T) {
 		}}},
 		host: config.Host{Env: map[string]string{"K": "host"}},
 	}
-	assert.Contains(t, w.fullCommand("run", map[string]string{"K": "task"}, ""), `export K="task" &&`)
-	assert.Contains(t, w.fullCommand("run", nil, ""), `export K="defaults" &&`)
+	assert.Contains(t, w.fullCommand("run", map[string]string{"K": "task"}, "", uncoordinated), `export K="task" &&`)
+	assert.Contains(t, w.fullCommand("run", nil, "", uncoordinated), `export K="defaults" &&`)
 }
 
 // TestLocalWorker_DefaultsEnvAndSetup checks local parallel runs get

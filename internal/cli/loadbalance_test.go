@@ -59,15 +59,15 @@ func TestHolderDetails(t *testing.T) {
 	attempts := []hostAttempt{
 		{
 			hostName: "m4-mini",
-			lockInfo: &lock.LockInfo{
+			wait: lock.Wait{Reason: lock.WaitHeld, Slots: 1, Wants: 1, Holders: []lock.Holding{{Info: &lock.LockInfo{
 				User:     "riley",
 				Hostname: "some-other-box",
 				Started:  started,
 				PID:      46822,
 				Command:  "rr test-backend",
-			},
+			}}}},
 		},
-		{hostName: "m1-linux"}, // no lock info readable
+		{hostName: "m1-linux", wait: lock.Wait{Reason: lock.WaitHeld, Slots: 1, Wants: 1}}, // no lock info readable
 	}
 
 	details := holderDetails(attempts)
@@ -95,17 +95,16 @@ func TestHolderDetails(t *testing.T) {
 }
 
 func TestWaitMessage(t *testing.T) {
-	sameMachine := []lockHolderDetail{{Host: "m4-mini", Pid: 46822, Command: "rr test-backend", SameMachine: true}}
-	remote := []lockHolderDetail{{Host: "m4-mini", Pid: 123, SameMachine: false}}
+	ours, err := lock.NewLockInfo("rr test-backend")
+	require.NoError(t, err)
+	ours.PID = 46822
+	heldBy := func(holder lock.Holding) []lockWaitNotice {
+		return []lockWaitNotice{{host: "m4-mini", wait: lock.Wait{Reason: lock.WaitHeld, Holders: []lock.Holding{holder}, Slots: 1, Wants: 1}}}
+	}
 
-	msg := waitMessage(sameMachine, time.Minute)
-	assert.Contains(t, msg, "your own runs")
-	assert.Contains(t, msg, "m4-mini: 'rr test-backend' (pid 46822, this machine)")
-	assert.Contains(t, msg, "1m0s")
-
-	msg = waitMessage(remote, time.Minute)
-	assert.Contains(t, msg, "All hosts locked")
-	assert.NotContains(t, msg, "your own runs")
+	assert.Equal(t, "All hosts locked by your own runs: m4-mini: 'rr test-backend' (pid 46822, this machine); waiting up to 1m0s",
+		waitMessage(heldBy(lock.Holding{Info: ours}), time.Minute))
+	assert.Equal(t, "All hosts locked; waiting up to 1m0s", waitMessage(heldBy(waitingOn("pytest", "sam")), time.Minute))
 }
 
 func TestDescribeHolders(t *testing.T) {
@@ -182,11 +181,11 @@ func TestFallBackLocally(t *testing.T) {
 }
 
 func TestBuildAllHostsLockedError_NamesHoldersWithoutUnlockAdvice(t *testing.T) {
-	lockedHosts := []hostAttempt{
-		{hostName: "m4-mini", lockHolder: "'rr test-backend' held by riley@mac (pid 46822, this machine)"},
+	notices := []lockWaitNotice{
+		{host: "m4-mini", wait: lock.Wait{Reason: lock.WaitHeld, Holders: []lock.Holding{waitingOn("rr test-backend", "sam")}, Slots: 1, Wants: 1}},
 	}
 
-	err := buildAllHostsLockedError(lockedHosts, time.Minute)
+	err := buildAllHostsLockedError(notices, time.Minute)
 	assert.Contains(t, err.Error(), "rr test-backend")
 	assert.Contains(t, err.Error(), "rr ps")
 	assert.NotContains(t, err.Error(), "unlock", "the holders are live runs, so freeing their hosts would break them")
@@ -303,7 +302,7 @@ func TestRoundRobinWait_HostThatCannotBeLocked(t *testing.T) {
 			var result *findAvailableHostResult
 			var err error
 			stderr := captureStderr(t, func() {
-				result, err = roundRobinWait(&WorkflowContext{}, locked, lockCfg, "rr test", attempts, nil)
+				result, err = roundRobinWait(&WorkflowContext{Resolved: &config.ResolvedConfig{}}, locked, lockCfg, "rr test", attempts, nil)
 			})
 
 			if tt.wantHost != "" {
@@ -494,7 +493,7 @@ func TestRoundRobinWait_InterruptedWhileALockFails(t *testing.T) {
 
 			var err error
 			stderr := captureStderr(t, func() {
-				_, err = roundRobinWait(&WorkflowContext{ctx: cancelCtx, cancel: cancel}, locked, lockCfg, "rr test", locked, nil)
+				_, err = roundRobinWait(&WorkflowContext{Resolved: &config.ResolvedConfig{}, ctx: cancelCtx, cancel: cancel}, locked, lockCfg, "rr test", locked, nil)
 			})
 
 			require.Error(t, err)
