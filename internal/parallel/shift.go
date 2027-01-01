@@ -8,6 +8,7 @@ import (
 	"time"
 
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
+	"github.com/rileyhilliard/rr/internal/require"
 )
 
 // This file is what a host does while it has its lock: it hands subtasks to
@@ -26,17 +27,17 @@ type shift struct {
 	slots    int   // how many the host has while this run is there
 	maxLanes int
 
-	held         *scheduledTask // taken, but its setup has to wait for the lanes to end
-	left         bool           // the host left the run
-	lockGone     bool           // a wait to get the lock back ended without it
-	makeWay      bool           // see situation
+	left         bool // the host left the run
+	lockGone     bool // a wait to get the lock back ended without it
+	makeWay      bool // see situation
 	subtaskEnded bool
-	fixedSlots   bool   // the host couldn't add or drop a slot, so this run keeps those it has
+	fixedSlots   bool   // the host may count this run's slots differently, so no more are added or given back unasked
 	warned       bool   // about trouble with the lock that the run goes on without
 	named        string // the subtasks that the lock names
 
 	lineSeen    time.Time // when the line was last looked at
-	slotRefused time.Time // when the host last had no other slot, zero for never
+	slotRefused time.Time // when the host last gave no other slot, zero for never
+	dropRefused time.Time // when it last didn't take one back, zero for never
 	idleSince   time.Time // since when a free slot has had nothing to run, zero when none has
 }
 
@@ -66,7 +67,6 @@ func (w *hostWorker) runTasks(ctx context.Context) bool {
 		case waitForChange:
 			s.wait(ctx, now, changed, wakeAt)
 		case leaveRun:
-			s.putBackHeld()
 			return false
 		case giveUpLock:
 			return true
@@ -76,10 +76,6 @@ func (w *hostWorker) runTasks(ctx context.Context) bool {
 			s.askTheLine(ctx)
 		case takeSubtask:
 			s.takeNext(ctx)
-		case startHeld:
-			task := s.held
-			s.held = nil
-			s.start(ctx, task)
 		case addSlot:
 			s.addSlot(ctx)
 		case dropIdleSlots:
@@ -93,14 +89,13 @@ func (w *hostWorker) runTasks(ctx context.Context) bool {
 func (s *shift) look(ctx context.Context, now time.Time) (at situation, wakeAt time.Time) {
 	schedule, hostName := s.host.orchestrator.schedule, s.host.hostName
 	at = situation{
-		outlook:      schedule.outlookFor(hostName, s.host.hold),
+		outlook:      s.lookAhead(),
 		lanes:        len(s.lanes),
 		maxLanes:     s.maxLanes,
 		freeSlots:    len(s.free),
 		stopped:      s.left || ctx.Err() != nil,
 		lockGone:     s.lockGone,
 		makeWay:      s.makeWay,
-		holdsTask:    s.held != nil,
 		subtaskEnded: s.subtaskEnded,
 	}
 	if at.outlook == workNow || len(s.free) == 0 {
@@ -121,7 +116,7 @@ func (s *shift) look(ctx context.Context, now time.Time) (at situation, wakeAt t
 		}
 		return false
 	}
-	if s.held != nil || schedule.hasPending(hostName, s.host.hold) {
+	if len(s.free) > 0 || schedule.hasPending(hostName, s.host.hold) {
 		at.lineDue = isDue(s.lineSeen.Add(lineInterval))
 	}
 	if s.fixedSlots {
@@ -131,9 +126,32 @@ func (s *shift) look(ctx context.Context, now time.Time) (at situation, wakeAt t
 		at.slotDue = s.slotRefused.IsZero() || isDue(s.slotRefused.Add(slotRetryInterval))
 	}
 	if !s.idleSince.IsZero() {
-		at.idleDue = isDue(s.idleSince.Add(slotSettleTime))
+		at.idleDue = isDue(s.idleSince.Add(idleSlotTime)) && isDue(s.dropRefused.Add(slotRetryInterval))
 	}
 	return at, wakeAt
+}
+
+// lookAhead is what the host can expect from the schedule. It's mustWait when the
+// next subtask can't start beside the lanes at work. Nothing behind that one
+// starts either, or it could wait for as long as there are others. It stays
+// pending meanwhile: another host may take it, and this one then goes on with
+// what comes after it.
+func (s *shift) lookAhead() outlook {
+	w := s.host
+	expected := w.orchestrator.schedule.outlookFor(w.hostName, w.hold)
+	if expected != workNow {
+		return expected
+	}
+	if next, ok := w.orchestrator.schedule.nextUp(w.hostName, w.hold); ok && !s.canStart(next) {
+		return mustWait
+	}
+	return workNow
+}
+
+// canStart reports whether a subtask can start now. One that needs a setup has to
+// wait for the lanes to end: a setup changes the directory that they work in.
+func (s *shift) canStart(task TaskInfo) bool {
+	return len(s.lanes) == 0 || !s.host.setups.needed(s.host.orchestrator.config.Setup, task)
 }
 
 // wait blocks until a lane ends, the schedule or ctx changes, or wakeAt.
@@ -167,7 +185,6 @@ func (s *shift) laneEnded(ctx context.Context, report laneReport) {
 	s.addFree(report.lane.slot.Index)
 	s.subtaskEnded = true
 	if report.refused != nil {
-		s.putBackHeld()
 		reason, _ := lockRefusal(report.refused)
 		s.host.leaveWithTask(ctx, report.lane.task, reason, report.refused)
 		s.left = true
@@ -182,15 +199,6 @@ func (s *shift) laneEnded(ctx context.Context, report laneReport) {
 // other runs.
 func (s *shift) letLanesEnd() {
 	s.makeWay = true
-	s.putBackHeld()
-}
-
-// putBackHeld leaves the subtask that waits for its setup to other hosts.
-func (s *shift) putBackHeld() {
-	if s.held != nil {
-		s.host.orchestrator.schedule.putBack(s.held)
-		s.held = nil
-	}
 }
 
 // yield lets other runs have the host in between, if any wait for it. No lane is
@@ -206,22 +214,16 @@ func (s *shift) yield(ctx context.Context) {
 		s.left = true
 	case yielded:
 		s.countSlots()
-		s.fixedSlots, s.slotRefused, s.named = false, time.Time{}, ""
+		s.fixedSlots, s.slotRefused, s.dropRefused, s.named = false, time.Time{}, time.Time{}, ""
 	}
 }
 
-// takeNext takes the host's next subtask and starts it, or holds on to it when
-// its setup has to wait for the lanes to end: a setup changes the directory that
-// they work in.
+// takeNext takes the host's next subtask and starts it.
 func (s *shift) takeNext(ctx context.Context) {
 	w := s.host
-	task := w.orchestrator.schedule.take(w.hostName, w.hold)
+	task := w.orchestrator.schedule.take(w.hostName, w.hold, s.canStart)
 	if task == nil {
 		return // another host was faster
-	}
-	if len(s.lanes) > 0 && w.setups.needed(w.orchestrator.config.Setup, task.TaskInfo) {
-		s.held = task
-		return
 	}
 	s.start(ctx, task)
 }
@@ -231,7 +233,11 @@ func (s *shift) start(ctx context.Context, task *scheduledTask) {
 	w := s.host
 	slot := rrexec.Slot{Index: s.free[0], Count: s.slots}
 	s.named = strings.Join(laneNames(s.lanes, task.Name), ", ")
-	ready, canGoOn := w.getReady(ctx, task, s.named, slot)
+	readyCtx := ctx
+	if len(s.lanes) > 0 { // they leave few sessions on the connection for checking tools
+		readyCtx = require.OneAtATime(ctx)
+	}
+	ready, canGoOn := w.getReady(readyCtx, task, s.named, slot)
 	if !canGoOn {
 		s.left = true
 		return

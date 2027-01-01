@@ -216,15 +216,15 @@ func (o *Orchestrator) record(result TaskResult) {
 	}
 }
 
-// warnKeptApart says once per run that subtasks wait for each other on a host
-// with room for both, because they pull the same files.
+// warnKeptApart says once per run that subtasks can't run together on a host with
+// several slots, because they pull the same files.
 func (o *Orchestrator) warnKeptApart() {
 	task := o.schedule.keptApart()
 	if task == "" {
 		return
 	}
 	o.warnPulls.Do(func() {
-		msg := fmt.Sprintf("%s waits although its host has a free slot, because its pull: fetches the same files as a subtask that runs there. "+
+		msg := fmt.Sprintf("%s can't run beside another subtask on its host, because its pull: fetches the same files. "+
 			"Give each subtask paths of its own to run them together. Shards can have {shard} in the path.", task)
 		o.outputMgr.Warn(msg)
 		if o.config.OnPullsOverlap != nil {

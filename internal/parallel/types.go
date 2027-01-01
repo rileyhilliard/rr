@@ -111,10 +111,9 @@ type Config struct {
 	// shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
-	// OnLockWait, if set, is called once per wait when a worker finds its
-	// host's lock held and starts waiting, with the holder (nil when its
-	// info can't be read), so the CLI can say who the run is waiting on.
-	// whySharedDir is rrsync.WhySharedDir for the host. Workers call it
+	// OnLockWait, if set, is called once per wait when a worker can't have its
+	// host yet and starts waiting, so the CLI can say who the run is waiting
+	// on. wait says why, and has every run on the host. whySharedDir is rrsync.WhySharedDir for the host. Workers call it
 	// concurrently.
 	OnLockWait func(hostName string, wait lock.Wait, whySharedDir string)
 
@@ -125,20 +124,20 @@ type Config struct {
 
 	// OnYield, if set, is called when a host with subtasks left goes to runs
 	// that were waiting for it. The host carries on with this run after them.
-	// holder is the run that has it now, nil when that isn't known yet.
-	// Workers call it concurrently.
+	// wait says what it waits for meanwhile. Its Holder is nil when it isn't
+	// known yet who has the host. Workers call it concurrently.
 	OnYield func(hostName string, wait lock.Wait)
 
-	// OnPullsOverlap, if set, is called once per run when a subtask has to wait
-	// on a host with a free slot, because one that runs there pulls the same
-	// files. msg says so and what to do about it.
+	// OnPullsOverlap, if set, is called once per run when a subtask can't run
+	// beside another one on a host with several slots, because both pull the
+	// same files. msg says so and what to do about it.
 	OnPullsOverlap func(taskName, msg string)
 }
 
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() Config {
 	return Config{
-		MaxParallel: 0, // Unlimited (one per host)
+		MaxParallel: 0, // No limit (one per slot)
 		FailFast:    false,
 		Timeout:     0, // No timeout
 		OutputMode:  OutputProgress,

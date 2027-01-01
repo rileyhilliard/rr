@@ -27,6 +27,19 @@ func (s *schedule) nextToStart(host string, h hold) int {
 	return next
 }
 
+// nextUp returns the task that take would hand host for a lock that's held as h,
+// without taking it. ok is false when there's none now.
+func (s *schedule) nextUp(host string, h hold) (task TaskInfo, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.nextToStart(host, h)
+	if next < 0 {
+		return TaskInfo{}, false
+	}
+	return s.pending[next].TaskInfo, true
+}
+
 // leavesTaskToUnusedHost reports whether host has a lane free and leaves a task
 // to a host that has no worker. Nobody would start it there.
 func (s *schedule) leavesTaskToUnusedHost(host string) bool {
@@ -75,18 +88,35 @@ func (s *schedule) runsNothing(host string) bool {
 	return true
 }
 
+// pullsInEveryLane reports whether each lane of a host without a running task
+// still pulls files. Such a host can't start anything until one of them is done,
+// which can take minutes.
+func (s *schedule) pullsInEveryLane(host string) bool {
+	pulls := 0
+	for task, on := range s.pulling {
+		if on != host {
+			continue
+		}
+		if s.holdNeeded(task, host) == holdWhole {
+			return true
+		}
+		pulls++
+	}
+	return pulls >= s.lanesOn(host)
+}
+
 // leftToIdleHosts tells which pending tasks host has to leave alone so that
 // tasks spread over hosts before they double up. A host with nothing to do
 // takes its first task before host gets another one beside those it runs. That
-// goes for every host that's up and isn't held up, also one without a worker
-// yet.
+// goes for every host that's up, isn't held up and has a lane free, also one
+// without a worker yet.
 func (s *schedule) leftToIdleHosts(host string) func(*scheduledTask) bool {
 	none := func(*scheduledTask) bool { return false }
 	if s.runsNothing(host) {
 		return none
 	}
 	idle := slices.DeleteFunc(slices.Clone(s.hosts), func(other string) bool {
-		return s.heldUp[other] || !s.runsNothing(other) || !s.mayRunPending(other)
+		return s.heldUp[other] || !s.runsNothing(other) || s.pullsInEveryLane(other) || !s.mayRunPending(other)
 	})
 	idleCanRun := func(task *scheduledTask) bool {
 		return slices.ContainsFunc(idle, func(other string) bool { return s.canRun(task, other) })

@@ -26,7 +26,7 @@ func TestNextMove(t *testing.T) {
 		{"it's time to look at the line", busy, func(s *situation) { s.freeSlots, s.lineDue = 0, true }, askTheLine},
 		{"another run needs the host", busy, func(s *situation) { s.makeWay, s.lineDue = true, true }, waitForChange},
 		{"the run ended", busy, func(s *situation) { s.stopped, s.lineDue = true, true }, waitForChange},
-		{"a subtask waits for its setup", busy, func(s *situation) { s.holdsTask, s.subtaskEnded = true, true }, waitForChange},
+		{"a subtask ended and the next has to wait for the others", busy, func(s *situation) { s.outlook, s.subtaskEnded = mustWait, true }, waitForChange},
 		{"a slot is free for a moment", busy, func(s *situation) { s.outlook = mustWait }, waitForChange},
 		{"a slot is free for longer", busy, func(s *situation) { s.outlook, s.idleDue = mustWait, true }, dropIdleSlots},
 
@@ -38,9 +38,7 @@ func TestNextMove(t *testing.T) {
 		{"quiet: a subtask ended and there are slots to spare", quiet, func(s *situation) { s.freeSlots, s.subtaskEnded = 2, true }, askTheLine},
 		{"quiet: another run needs the host", quiet, func(s *situation) { s.freeSlots, s.makeWay = 3, true }, yieldHost},
 		{"quiet: another run needs the host, and no work", quiet, func(s *situation) { s.makeWay, s.outlook = true, mustWait }, giveUpLock},
-		{"quiet: the setup can run", quiet, func(s *situation) { s.holdsTask, s.outlook = true, mustWait }, startHeld},
-		{"quiet: the line goes before the setup", quiet, func(s *situation) { s.holdsTask, s.subtaskEnded = true, true }, askTheLine},
-		{"quiet: the run ended", quiet, func(s *situation) { s.stopped, s.holdsTask = true, true }, leaveRun},
+		{"quiet: the run ended", quiet, func(s *situation) { s.stopped = true }, leaveRun},
 		{"quiet: the lock is gone", quiet, func(s *situation) { s.lockGone = true }, giveUpLock},
 	}
 	for _, tt := range tests {
