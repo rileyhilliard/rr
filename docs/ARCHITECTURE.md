@@ -58,7 +58,7 @@ The rise of Tailscale and similar mesh VPNs has made remote development practica
 | Smart host selection      | P0       | Try hosts in order (LAN → VPN → local fallback)          |
 | File sync                 | P0       | rsync with configurable excludes and preserves           |
 | Command execution         | P0       | Run arbitrary commands on selected host                  |
-| Atomic locking            | P0       | Prevent concurrent runs with timeout and stale detection |
+| Atomic locking            | P0       | One run per host, or as many as it has slots, with timeout and stale detection |
 | Configuration file        | P0       | YAML config for hosts, sync rules, and tasks             |
 | Streaming output          | P0       | Real-time stdout/stderr with proper TTY handling         |
 | Exit code propagation     | P0       | Correct exit codes for scripting/CI integration          |
@@ -66,7 +66,7 @@ The rise of Tailscale and similar mesh VPNs has made remote development practica
 | Task definitions          | P1       | Named tasks with pre-configured commands                 |
 | Output formatters         | P1       | Pluggable formatters (generic, pytest, jest, go test, Playwright, node, bun) |
 | Shell completions         | P1       | Bash, zsh, fish completions                              |
-| Multi-host load balancing | P2       | First unlocked host in priority order, wait when all busy |
+| Multi-host load balancing | P2       | First idle host in priority order, then a free slot, wait when all busy |
 | Parallel task execution   | P2       | Run multiple tasks concurrently on different hosts       |
 
 ---
@@ -106,8 +106,8 @@ Setup & Status:
   doctor            Diagnose common issues
 
 Maintenance:
-  ps                Show which run holds each host and which are waiting (alias: locks)
-  unlock [host]     Release a stuck lock on a remote host (--all for every project host)
+  ps                Show which runs hold each host and which are waiting (alias: locks)
+  unlock [host]     Release a stuck lock on a remote host (--all for every project host, --slot for one run)
   prune             Remove synced directories nothing needs any more
   hook              Point coding agents from local commands to rr tasks
   logs              List run logs in ~/.rr/logs (logs clean to prune them)
@@ -527,6 +527,9 @@ hosts:
     # Optional: tools that must exist on this host (see rr provision)
     require: [nvidia-smi]
 
+    # Optional: how many runs or subtasks may use this host at once (default: 1)
+    slots: 2
+
 # ─────────────────────────────────────────────────────────────────────────────
 # DEFAULTS
 # Personal default settings
@@ -664,7 +667,7 @@ sync:
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LOCK
-# Prevent concurrent executions on shared hosts
+# Who may use a host: one run at a time, or as many as the host has slots
 # ─────────────────────────────────────────────────────────────────────────────
 
 lock:
@@ -717,6 +720,7 @@ tasks:
     run: python train.py
     env:
       WANDB_MODE: offline
+    exclusive: true  # has the host to itself, even if it has slots
 
   # Multi-step task
   ci:
@@ -890,10 +894,10 @@ flowchart TB
 
 **Core Engine**
 
-- **Host Selector**: Resolve which hosts the project may use, try each host's SSH aliases in order, with one login per connection, cache the connection, handle local fallback. Multi-host load balancing (try-lock each host, wait when all are busy) lives in `internal/cli/loadbalance.go`.
+- **Host Selector**: Resolve which hosts the project may use, try each host's SSH aliases in order, with one login per connection, cache the connection, handle local fallback. Multi-host load balancing (try-lock each host, idle ones first and then those with a free slot, wait when all are busy) lives in `internal/cli/loadbalance.go`.
 - **Sync Engine**: Build the rsync command with excludes/preserves and `.gitignore` filters, invalidate stale install dirs, write the `.rr-source` provenance marker, remove synced dirs nothing needs any more, show progress
 - **Command Executor**: Execute commands via SSH or locally, handle streaming output, run task steps
-- **Lock Manager**: Acquire/release the per-host lock, heartbeat while held, reclaim stale and dead-holder locks, handle timeout
+- **Lock Manager**: Acquire/release the per-host lock or a slot of it, heartbeat while held, reclaim stale and dead-holder locks, handle timeout
 - **Parallel Orchestrator**: Decide which host runs which subtask next, longest first, and share hosts with other runs (`internal/parallel`)
 
 **Output Layer**
@@ -910,7 +914,7 @@ flowchart TB
 **Setup & Diagnostics**
 
 - **SSH Key Manager**: Check for keys, generate if needed, run ssh-copy-id
-- **Doctor Checks**: Validate config, test connectivity to the project's hosts, check local rsync, check `require:` tools and remote rsync (`--requirements`), compare shell PATHs (`--path`), flag worktrees that share a remote dir. SSH key and agent checks are skipped when every host in scope is local. Checks are graded by whether a run would fail, and doctor exits 1 only on a failure
+- **Doctor Checks**: Validate config, test connectivity to the project's hosts, check local rsync, check `require:` tools and remote rsync (`--requirements`), compare shell PATHs (`--path`), flag worktrees that share a remote dir, and `slots` that `lock.enabled: false` turns off. SSH key and agent checks are skipped when every host in scope is local. Checks are graded by whether a run would fail, and doctor exits 1 only on a failure
 - **Requirements and provisioning**: `internal/require` checks `require:` tools on the remote (cached per host) before sync; `rr provision` installs missing ones with the installers in `internal/exec/provision.go`
 
 ### Package Dependencies
@@ -1074,13 +1078,13 @@ sequenceDiagram
 **Phase summary:**
 1. **Load Config** - Find and parse `.rr.yaml` (walking up from the cwd) and `~/.rr/config.yaml`, then decide the execution target once (`resolveExecTarget` in `internal/cli/target.go`). `--local` and local mode skip host selection and report a connect `complete` event with `details.reason` `local_flag` or `local_mode`; they need no hosts configured. With a local host in the global config they run on its connection (`host.LocalRunConnection`), so they lock it and skip sync as `in_place`; without one they run bare, with no lock and sync skipped as `local`
 2. **Select Host** - Dial the host's SSH aliases in order and log in to the first that works
-3. **Acquire Lock** - Take the per-host lock and start the 30s heartbeat
+3. **Acquire Lock** - Take the per-host lock, or one slot of a host that has several, and start the 30s heartbeat
 4. **Check Requirements** - Verify `require:` tools exist on the remote; fail with `DEPENDENCY_MISSING` and a pointer to `rr provision`
 5. **Sync Files** - `SyncWithOptions` deletes invalidated install dirs, writes `.rr-source` before and after it rsyncs the project root (before, so that another machine's cleanup never takes the directory for an unused one mid-sync), and runs a prune pass, reporting each through `SyncOptions` callbacks. Every caller (`rr run`, `rr sync`, parallel workers) gets all of these steps
 6. **Execute** - Rewrite local paths, `cd` into the matching subdirectory, run the command, stream output, capture exit code
 7. **Cleanup** - Pull files if requested, release lock, extract test results from the run log, emit the result
 
-Locking happens before sync so a run never rewrites files under another run's command. With more than one host and no `--host`/`--tag`, phases 2 and 3 are merged into `setupWorkflowLoadBalanced` (`internal/cli/loadbalance.go`): each host is connected and `lock.TryAcquire`d in priority order, the first free one wins, and only that host is synced. When every host is locked, the `local_fallback` mode decides: `always` runs locally (after waiting `lock.wait_timeout` if a holder is on this machine), otherwise rr joins each locked host's queue and cycles through them until `lock.wait_timeout`, then errors. When no host can be reached at all, a `local_fallback` other than `never` runs locally with reason `hosts_unreachable`. A local fallback is reported loudly (a connect `warn` event, `details.fallback` in the result, repeated warning in pretty mode), and then locked by `lockPhase` like any run on the local host. Both waits take the workflow's context: Ctrl+C or SIGTERM ends them with an `ErrInterrupted` error (`INTERRUPTED`, exit 130 via `errorExitCode` in `internal/cli/root.go`), and an interrupted wait never falls back.
+Locking happens before sync so a run never rewrites files under another run's command. With more than one host and no `--host`/`--tag`, phases 2 and 3 are merged into `setupWorkflowLoadBalanced` (`internal/cli/loadbalance.go`): each host is connected and `lock.TryAcquire`d in priority order, and the first idle one wins. If there's none, a second pass takes the first with a free slot, except for an exclusive run. Only the host that won is synced. When no host can take the run, the `local_fallback` mode decides: `always` runs locally (after waiting `lock.wait_timeout` if a holder is on this machine), otherwise rr joins each locked host's queue and cycles through them until `lock.wait_timeout`, then errors. When no host can be reached at all, a `local_fallback` other than `never` runs locally with reason `hosts_unreachable`. A local fallback is reported loudly (a connect `warn` event, `details.fallback` in the result, repeated warning in pretty mode), and then locked by `lockPhase` like any run on the local host. Both waits take the workflow's context: Ctrl+C or SIGTERM ends them with an `ErrInterrupted` error (`INTERRUPTED`, exit 130 via `errorExitCode` in `internal/cli/root.go`), and an interrupted wait never falls back.
 
 **Orphaned commands** (`pkg/sshutil/watcher.go`): sshd leaves a command without a PTY running when its connection goes away, and a dead rr can't signal it. So once a command's shell has reported its pid, `ExecStreamContext` puts it on the list of its connection's watcher, a `sh -c` script in a session of its own that reads the list from stdin. Every way out of `ExecStreamContext` takes the shell off again, including a cancelled command that's left to finish its cleanup. When stdin ends with shells still listed, the script finds the process groups under the ones that are still alive, sends them SIGTERM and, 3 seconds later, SIGKILL. Where the SSH server didn't give the shell a group of its own (Dropbear), it signals the processes instead. There's one watcher per connection, because parallel dependencies share a connection and sshd's `MaxSessions` counts it; if the host refuses a session, the watcher gives up its own. A `--tty` command doesn't need it (its PTY hangs up), and `ExecStream` (provisioning) isn't watched.
 
@@ -1152,7 +1156,7 @@ The same `DialAliases` path backs the monitor's connection pool, so failover beh
 
 ### Lock Management
 
-Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. Both commands report by exit code whether another run holds the lock or the host refused, so no second round trip can see a lock that has since been released. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: only one rr command runs on a host at a time, since rr jobs usually saturate the machine.
+Locking prevents concurrent runs on shared remotes. The lock is a directory on the remote host (atomic mkdir) containing metadata about the lock holder. Some `mkdir` implementations (uutils coreutils, Ubuntu 26's default) can tell two racing runs they both created the directory, so a run holds the lock only once it has also created `info.json` with the shell's noclobber redirect (`set -C`), which the shell does as an exclusive create. Both commands report by exit code whether another run holds the lock or the host refused, so no second round trip can see a lock that has since been released. A run whose `mkdir` succeeded but finds another run's `info.json` waits like any other. There is one lock per host, not per project: by default only one rr command runs on a host at a time, since rr jobs usually saturate the machine. A host with `slots` can be [shared](#hosts-with-slots). The rest of this section is about a run that takes the whole host.
 
 ```mermaid
 stateDiagram-v2
@@ -1196,7 +1200,7 @@ A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `
 
 ```
 /tmp/rr-locks/rr.lock/     # <lock.dir>/rr.lock, lock.dir defaults to /tmp/rr-locks
-├── info.json              # {"user", "hostname", "started", "pid", "command", "machine_token", "dir", "job_pgid", "job_started", "stopping"}
+├── info.json              # {"user", "hostname", "started", "pid", "command", "machine_token", "dir", "jobs", "job_pgid", "job_started", "stopping"}
 ├── key.<random>           # the holder may start commands while this is here
 ├── job.<random>           # one per command: its login shell's pid and when it started
 └── stopped.<pid>          # that shell was told to stop, or runs under --tty
@@ -1204,17 +1208,45 @@ A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `
 
 - **Staleness** is judged by `info.json`'s mtime against the host's own clock, so a client whose clock is off can't take a live lock. It falls back to the `started` field when `stat` fails. The holder's heartbeat touches the file every 30s and keeps trying after an SSH failure, so a lock goes stale (default 90s) when the holder is gone, frozen, or asleep. An SSH connection's sessions are limited (10 by default), so a dependency group runs at most 7 tasks at once to leave one for the heartbeat and one for the load samples.
 - **Dead-holder reclaim**: when `info.json` shows the lock came from this machine (matched by a per-machine token, not hostname alone) and its PID is no longer running, the lock is removed without waiting for the stale threshold, once none of its commands runs on the host.
-- **Jobs on record** (`pkg/sshutil/jobs.go`): the holder may be gone, or only asleep, while its command runs on. So each command an SSH run starts, each rsync server, and each command that changes the project directory for a sync writes a job file into the lock directory and then checks that the run's key is still there. A run that takes over removes the key first and then reads the job files, so a command is either found or doesn't start. All of it is part of the shell command that runs the job, so it costs no round trip. `CheckJobs` tells whether any job runs and `StopJobs` stops them (SIGTERM, SIGKILL after 3 seconds). A pid counts only if `ps` says its process is as old as the job file says. What a finished command left in the background isn't a job.
+- **Jobs on record** (`pkg/sshutil/jobs.go`): the holder may be gone, or only asleep, while its command runs on. So each command an SSH run starts, each rsync server, and each command that changes the project directory for a sync writes a job file into the lock directory and then checks that the run's key is still there. A run that takes over removes the key first and then reads the job files, so a command is either found or doesn't start. A command whose job file can't be written, on a full disk for example, doesn't start either, since nobody could tell then that it runs. All of it is part of the shell command that runs the job, so it costs no round trip. `CheckJobs` tells whether any job runs and `StopJobs` stops them (SIGTERM, SIGKILL after 3 seconds). A pid counts only if `ps` says its process is as old as the job file says. What a finished command left in the background isn't a job.
 - **Ctrl+C during a cleanup**: if the canceled command is still running when `rr` ends, `Release` leaves the lock in place with `stopping` set. It counts as an ended holder on every machine: the next run takes it once the command is done, or stops the command after 90 seconds (`leftoverLimit`).
 - **Losing the lock**: `Lock.Lost` tells a run that another one took over. A refused command returns `ErrLock`. The workflow sets `lock_lost` on the result and, for a failed command, `details.error`; a parallel worker leaves the run with `lock_lost`.
 - **Removal** (`removeLockHeldBy`): taking a stale or dead lock and releasing one's own go through one command on the host. It removes the lock only if `info.json` is still what the run read before and, for a stale lock, is still old. A guard file in the lock directory (`removing.1`, created with `set -C`) lets one run do this at a time (after a removal that died and left its guard, the next one uses `removing.2`), and the directory is renamed before it's deleted. With the check and the `rm` in separate commands, two runs that found the same stale lock could both end up with the host. rr 0.31.1 and older still work that way.
-- **Local jobs**: a local host's command runs in its own session, so it outlives a SIGKILLed rr. Once it starts, `LocalClient.SetOnStart` reports its pid (which is its process group) and `Lock.SetJobPGID` writes it to `info.json` as `job_pgid`, with the time as `job_started` so a reused pid isn't taken for the job. While that group is alive the holder counts as alive (`IsDeadLocalHolder`) and the lock is never stale (`HasLiveLocalJob`), however old the heartbeat. `rr monitor` applies the same rule.
-- **Waiting**: `Acquire` polls every 2s (`retryInterval`). `WithWaitFunc` reports the holder once, on the first failed attempt, which the workflow turns into the `lock` `waiting` event or the spinner label. `WithContext` makes the wait return `InterruptedError` (`ErrInterrupted`) when the context is done. Waiters queue (`queue.go`): each keeps a ticket file in `rr.queue/`, next to `rr.lock/`, named by the host's clock and refreshed on every poll, and only the run with the oldest live ticket tries the `mkdir`. A ticket that isn't refreshed for 20s is dropped. Its name also has the pid and a hash of the machine token, so runs on the same machine drop the ticket of a killed run right away. It holds the run's command and directory, which `rr ps` lists (`ListQueue` in `queue_info.go`). The queue sets the order only; `rr.lock/` still decides who holds the host, so a client that ignores the queue can cut in but can't share the host.
+- **Local jobs**: a local host's command runs in its own session, so it outlives a SIGKILLed rr. Once it starts, `LocalClient.SetOnStart` reports its pid (which is its process group) and `Lock.SetJobPGID` adds it to `jobs` in `info.json`, with the time so that a reused pid isn't taken for the job. Commands of a `depends` group run at the same time, and each is in the list. The last one is in `job_pgid` and `job_started` too, for an rr that doesn't know `jobs`. While one of those groups is alive the holder counts as alive (`IsDeadLocalHolder`) and the lock is never stale (`HasLiveLocalJob`), however old the heartbeat. `rr monitor` applies the same rule.
+- **Waiting**: `Acquire` polls every 2s (`retryInterval`). `WithWaitFunc` reports the holder once, on the first failed attempt, which the workflow turns into the `lock` `waiting` event or the spinner label. `WithContext` makes the wait return `InterruptedError` (`ErrInterrupted`) when the context is done. Waiters queue (`queue.go`): each keeps a ticket file in `rr.queue/`, next to `rr.lock/`, named by the host's clock and refreshed on every poll, and only the run with the oldest live ticket tries the `mkdir`. A ticket that isn't refreshed for 20s is dropped. Its name also has the pid and a hash of the machine token, so runs on the same machine drop the ticket of a killed run right away. It holds the run's command and directory, which `rr ps` lists (`ListQueue` in `queue_info.go`). The queue sets the order only; `rr.lock/` still decides who holds the host, so a client that ignores the queue can cut in but can't run beside the holder.
 - **Release**: `Release` runs once. Runs release when the command finishes and again when the workflow closes; a second removal could delete a lock another run took in between, and later `UpdateCommand`/`SetJobPGID` writes are skipped for the same reason. All three first read `info.json` and leave a lock that names another run alone, which happens when this machine slept past `lock.stale`.
 - **Non-blocking variant**: `lock.TryAcquire` returns `lock.ErrLocked` at once, also for a free lock that other runs are queued for. The load-balanced workflow uses it to move to the next host. Once every host is locked it retries with a ticket from `JoinQueue` on each (`WithTicket`).
-- **Yield** (`yield.go`): gives a held host to the runs of other directories that are queued for it, then takes it back. The resuming run writes its queue ticket before it lets go, so it's behind those runs and ahead of any that arrive later. Runs of its own directory are held back meanwhile, since they would sync over its files. It waits up to an hour to get the host back, whatever `lock.timeout` says. When nobody waits, the lock is never released.
-- **Parallel runs**: each host worker takes the lock with the blocking `Acquire` before it takes a subtask, holds it while there are subtasks for the host, and calls `Yield` between them. `UpdateCommand` runs as each subtask starts, so `rr ps`, `rr monitor` and lock errors show the current one. The wait ends when no pending subtask may run on the host, on `fail_fast`, or on Ctrl+C. While another host of the run is at work, the wait goes on past `lock.timeout` (`WithPatience`). A worker whose lock wait fails exits and runs nothing more on that host.
-- **Manual release**: `rr unlock [host]` (or `--all`) calls `lock.ForceRelease`, for a stale lock too: one whose command can't be stopped stays in the way.
+- **Yield** (`yield.go`): gives a held host to the runs of other directories that are queued for it, then takes it back. The resuming run writes its queue ticket before it lets go, so it's behind those runs and ahead of any that arrive later. Runs of its own directory are held back meanwhile, since they would sync over its files. It waits up to an hour to get the host back, whatever `lock.timeout` says. When nobody waits, the lock is never released. On a shared host it gives up its slots only if a waiting run needs them, and comes back with one.
+- **Parallel runs**: each host session takes the lock with the blocking `Acquire` before it takes a subtask, holds it while there are subtasks for the host, and calls `Yield` between them. On a shared host it takes more slots with `AddSlot` and gives them back with `DropSlot`. `UpdateCommand` runs as each subtask starts, so `rr ps`, `rr monitor` and lock errors show the current ones. The wait ends when no pending subtask may run on the host, on `fail_fast`, or on Ctrl+C. While another host of the run is at work, the wait goes on past `lock.timeout` (`WithPatience`). A session whose lock wait fails exits and runs nothing more on that host.
+- **Manual release**: `rr unlock [host]` (or `--all`) releases every run on the host, stale ones too: one whose command can't be stopped stays in the way. `--slot N` releases one run of a shared host.
+
+#### Hosts with slots
+
+A host whose config has `slots: N` (`Host.SlotCount`) can be shared by N runs. A run takes either one slot or, with `exclusive`, the whole host. Taking the whole host works as described above and leaves the same files, so an rr that doesn't know slots can share a host as long as every client has `slots: 1`. A shared lock uses the same directory with more in it:
+
+```
+/tmp/rr-locks/
+├── rr.lock/
+│   ├── info.json          # the group, for older rr versions. Every sharing run touches it
+│   ├── shared             # how many slots there are
+│   └── runs/<dir key>/    # one per run
+│       ├── info.json, key.*, job.*, stopped.*, removing.*   # as in rr.lock for a single run
+│       ├── dir            # the run's directory as the host resolves it
+│       ├── slot.<n>       # one per slot it has, empty
+│       └── retired        # there once another run has begun to take it over
+├── rr.mutex.<n>           # held for milliseconds while the above changes
+└── rr.queue/              # tickets
+```
+
+- **Joining** takes the same `slots` value as the run that opened the host, a free slot, and a directory that no active run uses, contains or is inside of. `<dir key>` is a hash of the directory as `pwd -P` resolves it on the host, so one directory can't be in `runs/` twice however it's spelled. The run directory is written elsewhere and moved in with one rename, so a run is either complete or not there.
+- **The mutex** keeps two commands from changing a shared lock at once. It's a file with the shell's pid, hard-linked into place, which fails if it exists. Everybody who takes it runs on the host, so a waiter checks whether the owner is alive and doesn't guess from its age. A guard left by a dead process is skipped for the next number, never deleted, and only after it's been read twice.
+- **Per run**: `Lock.Dir` is the run's own directory, so the heartbeat, the lost-lock check, `UpdateCommand` and the job records work on one run. The heartbeat touches the group's `info.json` as well.
+- **Taking over one run** has three steps: mark it `retired` under the mutex, stop its jobs outside it, and move it out under the mutex again. From the mark on it has lost the host, even if it wakes up. If its jobs can't be stopped it keeps its slots and its directory, and the next run tries again. If rr dies halfway, the next run carries on from the mark. The last run to go removes `rr.lock`.
+- **Who may go next** (`admission.go`, `demand.go`) is a pure function of what the host says about its lock and queue (`hoststate.go`, one round trip). Runs go in the order they came. A ticket's JSON says whether its run wants a slot, at which value, or the whole host. A shared run goes when every run ahead of it wants a slot at the same value too and there are more free slots than such runs. A ticket whose directory is in use is set aside: it keeps its place and nobody waits for it. That's what keeps an exclusive run from starving and a second run of one directory from blocking the others.
+- **Several hosts**: a run that needs an empty host counts on one of them, the one with the fewest runs, and its other tickets say `elsewhere`. Runs may still join those hosts.
+- **Older versions**: the group's `info.json` has pid 0, which never looks dead, and goes stale only when no sharing run is alive. So an older rr waits until all of them are gone. Its ticket has no `real_dir` and counts as needing the whole host. If all runs went stale it removes the lock without knowing about the jobs in `runs/`.
+- **Reading** (`usage.go`, `wait_text.go`): `rr ps`, `rr unlock`, `rr monitor` and the waiting messages go by the runs in `runs/` and never show the group's `info.json`. `Wait` has the reason a run can't have the host (`held`, `full`, `same_dir`, `slots_value`, `exclusive` or `line`) and every holder.
+- **The slot in the command** (`internal/exec/slot.go`): `Slot.Export` puts `RR_SLOT` and `RR_SLOTS` in front of each command, before its setup, and `Slot.Env` drops them from `env:`. The logged and recorded command stays as it was.
 
 ### Sync Details
 
@@ -1225,11 +1257,11 @@ A timeout is `ErrLock` (`LOCK_HELD`): another run has the host, and waiting or `
 3. **Provenance check**: the remote root holds a `.rr-source` marker (`internal/sync/marker.go`) with the source path, hostname, machine ID or clone ID, branch, HEAD and worktree of the last sync, plus what cleanup goes by: the remote dir's name, whether the project allows pruning, whether several checkouts share the dir, and when a run that didn't sync (`rr exec`) last used it. The machine ID (a hash of the hardware UUID on macOS, `/etc/machine-id` on Linux) identifies the machine, since macOS renames the hostname per network. On a machine without one, as in most slim containers, the marker gets a `clone_id` instead: a random ID kept in `<git-common-dir>/rr-clone-id`. It belongs to the clone because pruning trusts the clone's worktree list, and two containers that share a home directory can have different clones. A matching clone ID counts as the same machine; otherwise, and for older markers, the hostname decides. If it names a different tree or machine, sync emits a `source_mismatch` warning before overwriting. rsync is told to protect the marker so `--delete` never removes it.
 4. **rsync**: `BuildArgs` combines excludes, preserves (protected from `--delete`), extra `flags`, and, with `respect_gitignore`, explicit `+`/`-` filter rules translated from the top-level `.gitignore` so negations, and patterns anchored by a slash, behave like git's.
 5. **Marker write**: `.rr-source` is written right before rsync starts and again after it succeeds.
-6. **Cleanup**: with `sync.prune_worktrees` (default on), `Prune` (`internal/sync/prune.go`) looks at the dirs beside the project's own, if the host's `dir` ends in `${PROJECT}`. `remote_dirs.go` lists them with their markers in one round trip, `cleanup.go` decides which are garbage (`worktree_gone`, `source_gone`, `idle` after `defaults.prune_idle_days`, 14 by default) without touching the host, and `trash.go` moves each into `.rr-trash-<uid>` and deletes the trash in the background, so a big `node_modules` doesn't hold up the sync. When a rule can't tell, the dir stays. Dirs whose marker names another machine are left alone. `source_gone` and `idle` go by a marker from rr 0.30 or older only for an explicit `rr prune`. It runs only while the run holds the host's lock (`SyncOptions.HoldsLock`), since a marker can't tell that another run is using its dir. A failed pass is a warning and never fails the sync.
+6. **Cleanup**: with `sync.prune_worktrees` (default on), `Prune` (`internal/sync/prune.go`) looks at the dirs beside the project's own, if the host's `dir` ends in `${PROJECT}`. `remote_dirs.go` lists them with their markers in one round trip, `cleanup.go` decides which are garbage (`worktree_gone`, `source_gone`, `idle` after `defaults.prune_idle_days`, 14 by default) without touching the host, and `trash.go` moves each into `.rr-trash-<uid>` and deletes the trash in the background, so a big `node_modules` doesn't hold up the sync. When a rule can't tell, the dir stays. Dirs whose marker names another machine are left alone. `source_gone` and `idle` go by a marker from rr 0.30 or older only for an explicit `rr prune`. It runs only while the run holds the host's lock (`SyncOptions.HoldsLock`), since a marker can't tell that another run is using its dir. On a shared host the move to the trash happens under the host's mutex, after a check of the active runs' directories (`Lock.GuardRemoval`), and a dir in use is skipped. A run registers its directory before it syncs, so one that has just joined is covered. A failed pass is a warning and never fails the sync.
 
-**Worktree isolation** (`internal/config/expand.go`): in a linked git worktree, `${PROJECT}` expands to `<repo>@<worktree>` so each worktree syncs to its own remote dir instead of clobbering the main checkout. `sync.worktree_isolation: false` turns this off. `rr status` shows the remote dir per host, `rr doctor` warns when a worktree shares the main checkout's dir, and `rr prune [--dry-run] [--host]` runs the cleanup on every project host, taking each host's lock. It skips busy hosts, reports them and exits 1.
+**Worktree isolation** (`internal/config/expand.go`): in a linked git worktree, `${PROJECT}` expands to `<repo>@<worktree>` so each worktree syncs to its own remote dir instead of clobbering the main checkout. `sync.worktree_isolation: false` turns this off. `rr status` shows the remote dir per host, `rr doctor` warns when a worktree shares the main checkout's dir, and `rr prune [--dry-run] [--host]` runs the cleanup on every project host, taking each host exclusively. It skips busy hosts, reports them and exits 1.
 
-**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir, comparing contents (`--checksum`). Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. The run holds the host's lock until its pull ends (`pullThenRelease` in `internal/cli/workflow.go`), so a waiting run can't sync over the files being copied; Ctrl+C or SIGTERM stops the pull and exits 130. `rr pull` takes no lock. In a parallel run, `subtaskPuller` (`internal/cli/parallel_pull.go`) pulls each subtask's files through the orchestrator's `AfterTask` hook, while its host is still locked and before that host starts another subtask, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and pulls nothing once Ctrl+C has stopped the run. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
+**Pull** (`internal/sync/pull.go`): `rr pull <patterns>`, `--pull` on run/exec, and a task's `pull:` list rsync files back from the remote project dir, comparing contents (`--checksum`). Globs expand on the remote. Pulls after a command run whether it passed or failed, and a pull failure is reported without failing the run. The run holds the host's lock until its pull ends (`pullThenRelease` in `internal/cli/workflow.go`), so a waiting run can't sync over the files being copied; Ctrl+C or SIGTERM stops the pull and exits 130. `rr pull` takes no lock. In a parallel run, `subtaskPuller` (`internal/cli/parallel_pull.go`) pulls each subtask's files through the orchestrator's `AfterTask` hook, while its host is still locked and before that host starts a subtask whose `pull:` paths overlap, from the host and alias the subtask used, into `<dest>/<stem>/`, where `<stem>` is the subtask's log file name without `.log` (`logs.TaskLogPath`), so every pull directory is unique. It emits `pull` phase events with `details.task`, and pulls nothing once Ctrl+C has stopped the run. A run or subtask that ran in place (a local host, `--local`, a fallback) has its files on this machine already: `PullInPlace` (`internal/sync/pull_inplace.go`) copies them from the project dir with a local rsync, and a pull whose dest is the project dir is reported `skipped` with `reason: same_dir`.
 
 ### Tasks and Dependencies
 
@@ -1238,7 +1270,7 @@ Tasks from `.rr.yaml` are registered as Cobra commands at startup (`registerTask
 - **Single command or steps**: runs through the same `SetupWorkflow` as `rr run`, then `exec.ExecuteTask`, which runs the task's `setup:` first and doesn't run the task if that fails. `timeout` counts from there, and a task it stops exits 124. Steps stop on the first failure unless `on_fail: continue`. Extra CLI args are shell-quoted and either substituted into `{args}`/`{args:-default}` or appended; compound commands without a placeholder reject appended args.
 - **`depends:`**: `internal/deps` resolves the chain into sequential stages (a `{parallel: [...]}` item is one concurrent stage), detects cycles, and runs it. `--skip-deps` and `--from <task>` trim the plan.
 - **`parallel:`**: handed to `internal/parallel` (next section). Nested parallel references are flattened first.
-- **`shards: N`** (`sharded.go`, `internal/config/shards.go`): with no args, the task becomes N subtasks named `<task>-<i>-of-<N>` and goes through the parallel orchestrator. Each gets `--shard=i/N`, or its numbers in place of `{shard}` and `{shards}`. With args, `--local`, `--repeat` or `--shards 1` it runs as one command, and `--shards N` splits a run with args too. When no host can be reached, it runs whole through `RunTask`, so `local_fallback` applies. A sharded task inside a `parallel:` group is split the same way.
+- **`shards: N`** (`sharded.go`, `internal/config/shards.go`): with no args, the task becomes N subtasks named `<task>-<i>-of-<N>` and goes through the parallel orchestrator. Each gets `--shard=i/N`, or its numbers in place of `{shard}` and `{shards}`, which are filled in its `pull:` too. With args, `--local`, `--repeat` or `--shards 1` it runs as one command, and `--shards N` splits a run with args too. When no host can be reached, it runs whole through `RunTask`, so `local_fallback` applies. A sharded task inside a `parallel:` group is split the same way.
 
 Loading the config copies `defaults.hosts` into every task that has no `hosts:` of its own, parallel groups excepted (`applyDefaultHosts` in `internal/config/loader.go`), so the code that places tasks only reads the task's list.
 
@@ -1246,12 +1278,14 @@ Loading the config copies `defaults.hosts` into every task that has no `hosts:` 
 
 `parallel.Orchestrator` (`internal/parallel/orchestrator.go`) runs a parallel group's subtasks across hosts:
 
-- **Schedule** (`schedule.go`): one lock-protected struct owns every subtask's state (pending, running, or done) and which hosts can't run it and why. Workers `take` from it and give each task back with `finish`, `putBack` or `exclude`, so a task can't be lost or run twice. It does no I/O, which keeps every scheduling rule testable without hosts. A host gets subtasks pinned to it first, then ones with no recorded duration, then the longest. Among those, `planned` gives each pending subtask to the host that would be done with it first, going by `EstimateOn` and what each host is running, and the asking host takes the first one that falls to it. If none does, it takes the one that would be done last, so a host never idles for a faster one. Hosts that are down or waiting for their lock (`setHeldUp`) get nothing planned. `max_parallel` caps the subtasks running at once.
+- **Schedule** (`schedule.go`): one lock-protected struct owns every subtask's state (pending, running, or done) and which hosts can't run it and why. Workers `take` from it and give each task back with `finish`, `putBack` or `exclude`, so a task can't be lost or run twice. It does no I/O, which keeps every scheduling rule testable without hosts. A host gets subtasks pinned to it first, then ones with no recorded duration, then the longest. Among those, `planned` gives each pending subtask to the host that would be done with it first, going by `EstimateOn` and what each host is running, and the asking host takes the first one that falls to it. If none does, it takes the one that would be done last, so a host never idles for a faster one. Hosts that are down or waiting for their lock (`setHeldUp`) get nothing planned. `max_parallel` caps the subtasks running at once, over all hosts.
+- **Sessions and lanes**: a host has one session, which owns its connection, lock, sync, setup and heartbeat, and one lane per slot the run has there. A lane runs a subtask, pulls its files and reports back. A host without `slots` has one lane. There are at most 5 per host (`maxLanes` in `hold.go`), because they share one SSH connection, sshd allows 10 sessions on it by default, and rr needs up to 5 itself.
+- **Placement on hosts with slots** (`beside.go`, `hold.go`, `pull_overlap.go`): subtasks spread over hosts before a host gets a second one. A host's estimate counts from when its first lane is free. Subtasks whose `pull:` paths could overlap don't run together on a host. rr compares the text before the first wildcard, and a subtask keeps its paths until its pull is done. An exclusive subtask needs the host held whole. The session finishes the subtasks of its current kind, releases and locks again the other way. It never upgrades in place, because two runs that did would wait for each other forever.
 - **Durations** (`history.go`): subtasks that passed are averaged into `~/.rr/history/<project>.json`, per subtask (`task_seconds`) and per subtask and host (`host_seconds`), and the next run reads its estimates from there. A host with no samples uses the subtask's average. Runs with forwarded args neither read nor write them. A missing or unreadable file only costs the ordering.
-- **Host loop** (`host_loop.go`): a worker connects, waits for work, takes its host's lock, runs subtasks until there's none for it now, and releases the lock. If one turns up later (another host dropped it, a `max_parallel` slot opened), it locks again. A worker never holds a subtask while it waits for a lock. The wait ends when no pending subtask may run on that host.
-- **Yielding**: after each subtask, if the host still has work, `Lock.Yield` hands it to runs of other directories that are queued for it and takes it back after them. The worker has no subtask in hand meanwhile, so the other hosts can finish the run without it.
-- **Per-host setup**: before its first subtask a worker syncs through `SyncWithOptions` (so invalidation, provenance and prune notices match a single run, tagged with the host) and runs the group's `setup:` command, then the subtask's own. `setupResults` (`setup.go`) remembers each command's outcome, so shards share one run. It does both again after a yield only when the `.rr-source` marker shows that another run synced over the directory. A setup failure fails that host's subtasks.
-- **Subtask commands**: each subtask gets the single-task env and setup merge (`config.MergedTaskEnv`, `config.GetMergedSetupCommands`): host `env` < `defaults.env` < task `env`, with host `setup_commands` and `defaults.setup` run after the quoted `cd` into the project dir. Subtasks on the same host share that dir.
+- **Host loop** (`host_loop.go`): a session connects, waits for work, takes its host's lock, runs subtasks until there's none for it now, and releases the lock. If one turns up later (another host dropped it, a `max_parallel` slot opened), it locks again. A session never holds a subtask while it waits for a lock. The wait ends when no pending subtask may run on that host.
+- **Yielding**: after each subtask, if the host still has work, `Lock.Yield` hands it to runs of other directories that are queued for it and takes it back after them. The session has no subtask in hand meanwhile, so the other hosts can finish the run without it. On a shared host it first asks what the waiting runs need (`Lock.Demand`). For a slot, one lane gives its slot back. For an empty host, no lane starts another subtask, and the session yields when the last one is done. It takes an extra slot only while nobody waits.
+- **Per-host setup**: before its first subtask a session syncs through `SyncWithOptions` (so invalidation, provenance and prune notices match a single run, tagged with the host) and runs the group's `setup:` command, then the subtask's own. `setupResults` (`setup.go`) remembers each command's outcome, so shards share one run. A setup runs only while no lane does, since it changes the directory they test in. It does both again after a yield only when the `.rr-source` marker shows that another run synced over the directory. A setup failure fails that host's subtasks.
+- **Subtask commands**: each subtask gets the single-task env and setup merge (`config.MergedTaskEnv`, `config.GetMergedSetupCommands`): host `env` < `defaults.env` < task `env`, with host `setup_commands` and `defaults.setup` run after the quoted `cd` into the project dir. Subtasks on the same host share that dir, at the same time on a host with slots.
 - **Host pins**: a subtask with `hosts:` only runs on those hosts. `firstWorkers` starts a worker for a pinned host even when it falls outside the first `max_parallel` hosts. If none of its hosts is available, the subtask fails with the restriction named. `--host`/`--tag` that excludes every allowed host fails before the run starts.
 - **Failover**: a host that can't be reached, locked or synced is marked down in the schedule and leaves the run, and the task it had goes to the others. `OnRequeue` reports it with a `RequeueReason`, which becomes `details.reason` on the connect `warn` event. A host that's missing a tool only loses the subtasks that need it. `spareWorkers` starts hosts that had no worker yet when one is held up or drops out. A task fails only when no remaining host may run it, with the lock error if that's what stopped its host. After Ctrl+C, tasks that never started get an `ErrInterrupted` result. `fail_fast` cancels the rest on the first failure. It counts unstarted tasks as `skipped` unless rr already reported moving them to another host. Those tasks get a failed result.
 - **Local target**: with `--local` or local mode, `resolveTargetHosts` gives the orchestrator the local host as its one host, so subtasks run on it with its lock, as with `--host`. With no local host there are no hosts, and `runLocal` runs subtasks here one after another, with no lock.
@@ -1407,12 +1441,17 @@ rr/
 │   │   ├── info.go              # info.json holder metadata
 │   │   ├── queue.go, queue_info.go # Waiting runs' tickets, and reading them
 │   │   ├── yield.go             # Gives a held host to waiting runs and takes it back
+│   │   ├── hoststate.go         # Reads a host's lock and queue in one round trip
+│   │   ├── shared.go, mutex.go  # Takes and gives up slots, one change at a time
+│   │   ├── admission.go, demand.go # Whether a run may go now, and what the line needs (no I/O)
+│   │   ├── usage.go, wait_text.go # Who has a host, and why a run waits for it
 │   │   ├── machinetoken.go      # Per-machine token for dead-holder detection
 │   │   ├── pid_unix.go, pid_windows.go
 │   │   └── errors.go
 │   ├── parallel/                # Parallel task orchestration
-│   │   ├── orchestrator.go      # Runs the host workers and collects results
+│   │   ├── orchestrator.go      # Runs the host sessions and collects results
 │   │   ├── schedule.go          # Which subtask each host runs next (no I/O)
+│   │   ├── beside.go, hold.go, pull_overlap.go # What may run together on a host with slots
 │   │   ├── history.go           # Subtask durations from earlier runs
 │   │   ├── host_loop.go         # When a host connects, locks, takes tasks, yields and leaves
 │   │   ├── worker.go            # Per-host connect, lock, sync, setup, exec
@@ -1745,7 +1784,7 @@ flowchart TB
 **Per tick, per host: two SSH sessions on one connection.**
 
 1. **Latency probe** (`echo 1`) measures real network round-trip. Keeping it separate means the reported latency is network time, not collection time.
-2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock's heartbeat and `info.json`. The lock check is the final section of the same command rather than a separate round trip.
+2. **Batched metrics command** collects everything else in a single exec: CPU, load, memory, network counters, GPU, process list, disk usage, disk I/O counters, CPU temperature, system info, and the rr lock: the heartbeat and `info.json` of each run that has the host, with its slots. The lock check is the final section of the same command rather than a separate round trip.
 
 **Connection pool** (`pool.go`): connections stay open between refreshes. When a host has multiple SSH aliases, the pool tries them in order through `host.DialAliases` and keeps the first that works. That dial path is shared with `rr run`/`rr exec` host selection, so failover behaves identically in both. Collection rounds can overlap, so only one dial per host runs at a time and later rounds wait for it.
 
@@ -1771,13 +1810,13 @@ The design problem is that CPU percent, per-core usage, disk I/O and network thr
 
 `BuildSnapshotCommand` solves this without a second round trip: it emits a priming read of the delta sources, waits at least 1s on the remote, then emits exactly the sections `BuildMetricsCommand` produces. The parsers apply unchanged after dropping the prime prefix. Linux primes `/proc/stat`, `/proc/net/dev` and `/proc/diskstats`; macOS only primes `netstat -ibn`, since `top` takes its own two samples. On Linux the wait is a `sleep`; on macOS it's `top`'s sampling gap, which runs longer on a busy host, so both `netstat` reads carry a monotonic clock reading and rates divide by the measured time. Snapshot mode uses the same two-session shape as a tick (latency probe plus the batched command); the remote sleep is what buys the second sample, so the per-host timeout is extended by it.
 
-Output is a human-readable table by default (HOST, STATUS, CPU, RAM, GPU, DISK, LATENCY, LOCK) and a snake_case JSON document with `--json`. The command exits non-zero only when *every* host failed: a partially reachable fleet is still a useful answer.
+Output is a human-readable table by default (HOST, STATUS, CPU, RAM, GPU, DISK, LATENCY, LOCK) and a snake_case JSON document with `--json`. In the JSON, a host's `lock` describes the longest-running run, with every run in `runs` and the slots in `slots` and `slots_used`. For a shared host the LOCK column says how many slots are in use. The command exits non-zero only when *every* host failed: a partially reachable fleet is still a useful answer.
 
 ### Dashboard Layout
 
 The list view stacks host cards in a scrollable viewport with a header (host counts, refresh age, sort order, alert badge) and a footer with key hints. Pressing `Enter` opens the detail view for the selected host: full-size CPU/GPU/RAM/latency/network graphs, a per-core heat strip, a disk section, a process table, and system info.
 
-**Card contents (online host):** host name and connection alias, CPU with braille sparkline and load averages, GPU section when detected, latency sparkline, RAM sparkline, top processes by CPU, network rates, and a DISK line with root filesystem usage.
+**Card contents (online host):** host name and connection alias, CPU with braille sparkline and load averages, GPU section when detected, latency sparkline, RAM sparkline, top processes by CPU, network rates, and a DISK line with root filesystem usage. A shared host's card says how many slots are in use and lists its runs as far as they fit. The detail view has all of them.
 
 ### Responsive Behavior
 
@@ -1841,7 +1880,7 @@ The severity ramp is deliberately *not* the CLI's green/amber/red. Success/warni
 | Disk I/O rates | `/proc/diskstats` delta | not collected | |
 | Processes | `ps aux --sort=-%cpu` | `ps aux -r` | Top 16 collected; cards show 1-3, detail shows 10 |
 | System info | `/proc/uptime` + `uname -r` | `sysctl kern.boottime` + `uname -r` | Uptime, kernel, OS |
-| Lock status | `stat` and `cat` of `<lockdir>/info.json` | same | Final section of the batched command. Staleness goes by the file's mtime against the host's clock, as in locking, or by `started` when `stat` fails |
+| Lock status | `stat` and `cat` of `<lockdir>/info.json`, or of each `<lockdir>/runs/*/info.json` on a shared host | same | Final section of the batched command. Staleness goes by the file's mtime against the host's clock, as in locking, or by `started` when `stat` fails |
 
 **First-sample handling:** Linux CPU percent has no meaning without a previous `/proc/stat` reading. Rather than report a fake `0.0%`, the collector sets `FirstSample` and the UI renders a dim "warming up" until the second tick. The same flag surfaces in `--once --json` as `cpu.percent_unavailable`.
 
@@ -2158,7 +2197,7 @@ HOST MANAGEMENT
 
 MAINTENANCE
   ps                  Show who holds each host and who is waiting (--host; alias: locks)
-  unlock [host]       Release a stuck lock (--all for every project host)
+  unlock [host]       Release a stuck lock (--all for every project host, --slot for one run)
   prune               Remove synced dirs nothing needs any more (--dry-run, --host)
   hook                PreToolUse hook that points coding agents to rr tasks
   logs                List run log directories (logs clean applies retention)
@@ -2180,6 +2219,7 @@ RUN/EXEC FLAGS
       --tag string             Select host by tag
       --exclude-host strings   Leave a host out of this run (can be repeated)
       --local                  Force local execution (through the local host if one is configured)
+      --exclusive              Wait for an empty host and keep other runs off it (=false overrides the task)
       --cwd string             Remote subdirectory to run in (relative to project root)
       --probe-timeout string   SSH probe timeout
       --pull stringArray       Pull files from remote after the command

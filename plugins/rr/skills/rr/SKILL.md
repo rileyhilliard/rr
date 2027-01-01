@@ -26,7 +26,7 @@ rr setup               # Set up rr in this project: writes .rr.yaml, prints next
 rr provision           # Install missing tools on hosts
 rr doctor              # Diagnose issues
 rr ps                  # Who holds each host, and who is waiting
-rr unlock <host>       # Release a stuck lock
+rr unlock <host>       # Release a stuck lock (every run on the host; --slot N for one)
 rr monitor --json --for 10m  # Follow the hosts: CPU, RAM and who holds each, one JSON line every 5s
 ```
 
@@ -89,8 +89,8 @@ rr ships default sync excludes (`.git`, `.venv`, `node_modules`, caches, agent d
 | `rr status` | Host connectivity and which remote dir this tree syncs to |
 | `rr provision` | Install missing tools on hosts |
 | `rr doctor` | Diagnose issues |
-| `rr ps` | Show which run holds each host and which are waiting |
-| `rr unlock [host]` / `rr unlock --all` | Release stuck locks |
+| `rr ps` | Show which runs hold each host and which are waiting |
+| `rr unlock [host]` / `rr unlock --all` | Release stuck locks. `--slot N` releases one run on a host that several share |
 | `rr prune` | Remove synced directories nothing needs any more. Syncs do this by themselves for the host they use |
 | `rr hook` | Hook for Claude Code and Codex that stops local test commands a task covers (`replaces:`) |
 | `rr host list/add/remove` | Manage hosts |
@@ -104,6 +104,7 @@ rr ships default sync excludes (`.git`, `.venv`, `node_modules`, caches, agent d
 - `--host <name>` - Target specific host
 - `--tag <tag>` - Select host by tag
 - `--exclude-host <name>` - Leave a host out of this run (can be repeated)
+- `--exclusive` - Wait for an empty host and keep other runs off it, for benchmarks and the like. Only matters on a host with `slots`. `--exclusive=false` overrides the task's `exclusive: true`
 - `--local` - Run on this machine: through the `local: true` host (its lock, setup and `require`) if there is one, otherwise directly in your terminal
 - `--cwd <dir>` - (`run`/`exec`) Directory to run in, relative to the project root
 - `--tail N` - (`run`/`exec`/single-command tasks) Reprint the last N log lines after the result
@@ -213,7 +214,7 @@ Output is structured by default. No flags needed.
 - **Exit code**: the remote command's exit code (124 when the task's `timeout` stopped it). If rr itself fails before the command runs (config, SSH, lock, sync, missing tools), it exits 1 and writes a JSON error envelope (`{"success":false,"error":{"code":...,"message":...,"suggestion":...}}`, plus `cause` when there's an underlying error) to stderr instead of a result event. Stopped with Ctrl+C or SIGTERM while waiting for a lock, it exits 130 with `INTERRUPTED`; nothing ran, so don't retry on your own. A parallel run stopped halfway exits 130 too, with a result. A single command stopped while it runs (by `timeout 60 rr test`, say) exits 130 with no result event; `rr logs` lists its log under the task's name. `rr doctor` exits 1 when a check fails.
 - **Where it ran**: the `connect` event's `host` and `details.reason`. `local_flag` (`--local`) and `local_mode` are deliberate local runs; a `warn` with `hosts_unreachable` or `all_hosts_locked` is a fallback. With a `local: true` host configured, those runs report its name (e.g. `dev`) as `host`, not `local`, so branch on `details.reason`, never on `host == "local"`. Older rr binaries report `--local` as `hosts_unreachable`; treat that as `local_flag`.
 - **A host that stopped answering**: rr says so after 5 seconds (a `waiting` event with only a `message`), and after 20 it moves on to the next host. With no other host, the run fails with `SSH_TIMEOUT` and a message that names the host. Don't retry in a loop: the host is overloaded, and every try logs in again.
-- **Waiting on a lock**: a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) names the holder in `details.holders` as soon as rr starts waiting.
+- **Waiting on a lock**: a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) names the holder in `details.holders` as soon as rr starts waiting. On a host with `slots` it lists every run there, and `details.reason` says why this one can't join them (see [machine-interface.md](reference/machine-interface.md#waiting-for-a-lock)).
 - **Error codes**: branch on `error.code`. Missing required tools is `DEPENDENCY_MISSING` (older rr: `COMMAND_FAILED` with a message starting `Missing required tools`, so accept both); a mistyped host is `HOST_NOT_FOUND`; no `.rr.yaml` is `CONFIG_NOT_FOUND`, including in a worktree nested in the main checkout that lacks its own `.rr.yaml` (the message names the outer file rr skipped; copy or commit it in).
 
 ```json
@@ -237,6 +238,7 @@ Useful `details` keys on the result event:
 | `lock_lost` | Another run took the host over while this one was using it (this machine slept, or rr hung). Don't trust the outcome; run it again |
 | `path_rewrites` | Number of local paths rewritten to remote paths |
 | `remote_cwd` | Subdirectory the command ran in |
+| `slot`, `slots` | The run's slot, from 0, and how many the host had. Only on a host with more than one |
 
 Parallel tasks print nothing on stdout by default (only with `--stream` or `--verbose`). The result event has `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` (subtasks run per host), `log_dir`, and `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `rerun`, and `tests` with the parsed failures or an `output_tail`). Those counts are subtasks; `summary` has the tests, added up. Use `--stream` to see live output prefixed with `[host:task]`.
 
@@ -256,10 +258,11 @@ rr test --tail 50            # reprint the last 50 log lines after the result
 - **Zero tests isn't success.** Check `details.no_tests` after narrowing with `-k`, `-t`, `-run`, or paths.
 - **Don't poll the hosts.** A loop around `rr ps`, `rr status` or `rr monitor --once` logs in to every host each time, and enough of it hangs a host. After 20 of them in a minute rr refuses the next with `RATE_LIMITED`. To wait for a free host, start the run: it takes the first free one or queues. To see how a run went, read `timing` and `load` in its result. To follow hosts while something runs, use `rr monitor --json --interval 5s --for 10m`, which logs in once.
 - **Join small commands.** Each `rr run` or `rr exec` logs in again. For several commands in a row, use one: `rr exec "git status; ls dist"`.
-- **Locks are per host, shared across projects.** A run from another project on the same host blocks you. With several hosts, rr tries the next free one. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails. With `local_fallback: always` it runs locally instead: right away, or after that wait when one of the holders was started from this machine (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
+- **Locks are per host, shared across projects.** A run from another project on the same host blocks you, unless the host has free `slots`. With several hosts, rr takes the first idle one, then a free slot. If all are locked it waits up to `lock.wait_timeout` (5m) for one to free up, then fails. With `local_fallback: always` it runs locally instead: right away, or after that wait when one of the holders was started from this machine (never while a `local: true` host is locked). With one host it waits up to `lock.timeout` (5m). A parallel or sharded run lets waiting runs in after each subtask, so you wait for one subtask, not the whole suite.
 - **`rr unlock` with no host only works when one host is configured.** With several, the host picker only appears in `--pretty` mode; otherwise pass a name (`rr unlock mini`) or `--all`.
 - **A `local: true` host runs in your checkout.** It's a host in rotation (locked, selected in order), but it doesn't sync: the run sees your working tree as it is, and its output files land there. `--local`, local mode and fallback runs go through it too, with its lock, setup and `require` checks. Projects with no `hosts:` list include it automatically. If rr is killed, the job it started keeps the lock until it exits.
-- **Parallel subtasks on the same host share one remote directory.** Have each write reports to its own path (`reports/unit.xml`, not `reports/junit.xml` for all). Pulled files land locally in `<dest>/<subtask>_<index>/`, named like the subtask's log file (`test:unit` first in the list lands in `test-unit_0/`).
+- **Runs on a host with `slots` overlap.** They share its CPU, memory, ports and databases. Use `$RR_SLOT` (from 0, unique on the host) in a port, database or temp directory name, and `$RR_SLOTS` to divide the cores. Two runs from the same checkout still take turns, and so do worktrees with `sync.worktree_isolation: false`. To test in parallel, work in separate git worktrees. See [config.md](reference/config.md#host-slots).
+- **Parallel subtasks on the same host share one remote directory.** With `slots` they run in it at the same time. Have each write reports to its own path (`reports/unit.xml`, not `reports/junit.xml` for all). Pulled files land locally in `<dest>/<subtask>_<index>/`, named like the subtask's log file (`test:unit` first in the list lands in `test-unit_0/`).
 - **Custom `sync.exclude` replaces the defaults.** Include `.git`, `node_modules`, `.venv` yourself.
 - **Relative paths follow your cwd** for `run`/`exec` (see Where Commands Run). If a path fails, read `details.hint`.
 
@@ -321,7 +324,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 ## How It Works
 
 1. **Host selection**: Tries hosts in order; for each host, tries its SSH aliases in order and logs in once. The next alias gets its turn when one fails or shows nothing for half a second. A `local: true` host is this machine and needs no SSH. `--local` skips this and needs no hosts configured; it uses the local host when there is one
-2. **Locking**: Takes a lock on the host; if it's locked, tries the next host
+2. **Locking**: Takes a lock on the host; if it's locked, tries the next host. If none is idle, takes a free slot on a host with `slots`
 3. **Requirements**: Verifies required tools exist (if configured)
 4. **File sync**: rsync with exclude/preserve patterns (skipped for a `local: true` host, which runs in the project dir)
 5. **Execution**: Runs the command with configured env and setup commands, then releases the lock
@@ -335,7 +338,7 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 | `SSH_HOST_KEY` | Host not in `~/.ssh/known_hosts` yet: verify the fingerprint, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit` |
 | "command not found" | Add `setup_commands` or `shell: "zsh -l -c"` to the host; check `require` |
 | Sync slow | Add large dirs to `sync.exclude` |
-| `LOCK_HELD` / lock timeout | See who holds it with `rr ps`. Run it again later. Use `rr unlock <host>` only when that holder is gone; never `--all`, which frees live runs too |
+| `LOCK_HELD` / lock timeout | See who holds it with `rr ps`. Run it again later. Use `rr unlock <host>` only when that holder is gone; never `--all`, which frees live runs too. On a host with `slots`, `rr unlock <host>` frees every run there, so add `--slot N` with the dead run's slot from `rr ps` |
 | `LOCK_FAILED` | The host can't create or write the lock. No other run holds it, so don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir` |
 | Unknown task flag error | Put task args after `--` |
 
