@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -15,12 +16,18 @@ import (
 	"github.com/rileyhilliard/rr/internal/ui"
 )
 
-// writePsText prints one line per host, then its waiting runs in order.
+// writePsText prints one line per host, then the runs that share it, then those
+// that wait for it in order.
 func writePsText(w io.Writer, answers []PsHost) error {
 	var text strings.Builder
 	for i := range answers {
 		answer := &answers[i]
 		text.WriteString(psHostLine(answer) + "\n")
+		if answer.isShared() {
+			for j := range answer.Holders {
+				text.WriteString("    " + psHolderLine(&answer.Holders[j]) + "\n")
+			}
+		}
 		for j := range answer.Waiting {
 			text.WriteString("    " + psWaitingLine(&answer.Waiting[j]) + "\n")
 		}
@@ -39,12 +46,52 @@ func psHostLine(answer *PsHost) string {
 		return fmt.Sprintf("%s %s: unreachable: %s", colorize(ui.SymbolUnreachable, ui.ColorError), answer.Name, shortCause(answer.cause))
 	case answer.Status == psFree:
 		return fmt.Sprintf("%s %s: free", colorize(ui.SymbolPending, ui.ColorSuccess), answer.Name)
+	case answer.isShared():
+		return fmt.Sprintf("%s %s: busy, %d of %d slots used", colorize(ui.SymbolProgress, ui.ColorWarning), answer.Name,
+			answer.slotsUsed(), *answer.Slots)
 	case answer.Holder == nil:
 		return fmt.Sprintf("%s %s: busy, but its lock doesn't say who holds it", colorize(ui.SymbolProgress, ui.ColorWarning), answer.Name)
 	default:
 		return fmt.Sprintf("%s %s: busy%s: %s", colorize(ui.SymbolProgress, ui.ColorWarning), answer.Name,
 			psAge(answer.Holder), describePsRun(answer.Holder))
 	}
+}
+
+// isShared reports whether the host's slots are given out one by one, and not
+// all to one run.
+func (h *PsHost) isShared() bool {
+	return len(h.Holders) > 0 && h.Slots != nil && *h.Slots > 1
+}
+
+func (h *PsHost) slotsUsed() int {
+	used := 0
+	for i := range h.Holders {
+		used += len(h.Holders[i].Slots)
+	}
+	return used
+}
+
+// psHolderLine is the line in --pretty of a run that shares a host.
+func psHolderLine(run *PsHolder) string {
+	return fmt.Sprintf("%s%s: %s", slotNames(run.Slots), psAge(&run.PsRun), describePsRun(&run.PsRun))
+}
+
+// slotNames is a run's slots as in "slot 2" or "slots 0, 3".
+func slotNames(slots []int) string {
+	word := "slots"
+	if len(slots) == 1 {
+		word = "slot"
+	}
+	return word + " " + joinNumbers(slots)
+}
+
+// joinNumbers lists numbers as in "0, 3".
+func joinNumbers(numbers []int) string {
+	texts := make([]string, len(numbers))
+	for i, n := range numbers {
+		texts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(texts, ", ")
 }
 
 // psWaitingLine is a waiting run's line in --pretty.
@@ -69,6 +116,9 @@ const psCommandWidth = 80
 
 // describePsRun says what a run is, who started it and where it works.
 func describePsRun(run *PsRun) string {
+	if *run == (PsRun{}) {
+		return "a run that doesn't say whose it is"
+	}
 	what := "a run"
 	if run.Command != "" {
 		what = "'" + truncateCell(printableLine(run.Command), psCommandWidth) + "'"

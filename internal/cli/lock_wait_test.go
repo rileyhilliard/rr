@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,7 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
 )
 
@@ -61,6 +64,107 @@ func TestRun_LockWaitReportsHolder(t *testing.T) {
 	assert.Equal(t, "rr test (other run)", holder["command"])
 	assert.Equal(t, true, holder["same_machine"])
 	assert.Equal(t, float64(os.Getpid()), holder["pid"])
+}
+
+// waitingOn is a run that has the host someone waits for, on another machine.
+func waitingOn(command, user string, slots ...int) lock.Holding {
+	info := &lock.LockInfo{User: user, Hostname: "far-away", PID: 7, Command: command, Dir: "~/rr/" + user, MachineToken: "another"}
+	return lock.Holding{Info: info, Slots: slots}
+}
+
+// The details of a waiting event, by what the run waits for. The ones of a host
+// without slots are what they were before there were any.
+func TestLockWaitNotice_EventDetails(t *testing.T) {
+	sam := map[string]any{"host": "box", "user": "sam", "pid": 7.0, "command": "pytest", "same_machine": false}
+	with := func(holder map[string]any, slots ...any) map[string]any {
+		holder = maps.Clone(holder)
+		holder["slots"] = slots
+		return holder
+	}
+	kim := map[string]any{"host": "box", "user": "kim", "pid": 7.0, "command": "make", "same_machine": false}
+	runs := []lock.Holding{waitingOn("pytest", "sam", 0, 2), waitingOn("make", "kim", 1)}
+	const pytest, both = "'pytest' held by sam@far-away (pid 7)", "'pytest' held by sam@far-away (pid 7) and 'make' held by kim@far-away (pid 7)"
+	tests := []struct {
+		name string
+		wait lock.Wait
+		want map[string]any
+	}{
+		{"one run has it, no slots", lock.Wait{Reason: lock.WaitHeld, Holders: []lock.Holding{waitingOn("pytest", "sam")}, Slots: 1, Wants: 1}, map[string]any{
+			"message": "Waiting up to 5m0s for the lock on box: " + pytest, "holders": []any{sam},
+		}},
+		{"nobody knows who has it, no slots", lock.Wait{Reason: lock.WaitHeld, Slots: 1, Wants: 1}, map[string]any{
+			"message": "Waiting up to 5m0s for the lock on box: holder unknown", "holders": []any{map[string]any{"host": "box"}},
+		}},
+		{"an exclusive run has it", lock.Wait{Reason: lock.WaitHeld, Holders: []lock.Holding{waitingOn("pytest", "sam")}, Slots: 1, Wants: 3}, map[string]any{
+			"message": "Waiting up to 5m0s for the lock on box: " + pytest, "holders": []any{with(sam, 0.0)}, "reason": "held", "slots": 1.0,
+		}},
+		{"full", lock.Wait{Reason: lock.WaitFull, Holders: runs, Slots: 3, Wants: 3}, map[string]any{
+			"message": "Waiting up to 5m0s for a free slot on box, which has all 3 in use: " + both,
+			"holders": []any{with(sam, 0.0, 2.0), with(kim, 1.0)}, "reason": "full", "slots": 3.0,
+		}},
+		{"its directory is in use", lock.Wait{Reason: lock.WaitSameDir, Holders: runs, Slots: 4, Wants: 4, Conflict: runs[1].Info}, map[string]any{
+			"message": "Waiting up to 5m0s for its directory on box, because another run is using ~/rr/kim: 'make' held by kim@far-away (pid 7). Worktrees share it",
+			"holders": []any{with(sam, 0.0, 2.0), with(kim, 1.0)}, "reason": "same_dir", "slots": 4.0,
+		}},
+		{"another slots value", lock.Wait{Reason: lock.WaitSlotsValue, Holders: runs, Slots: 3, Wants: 2}, map[string]any{
+			"message": "Waiting up to 5m0s for box to be empty, because it's shared at slots: 3 and this run has slots: 2: " + both,
+			"holders": []any{with(sam, 0.0, 2.0), with(kim, 1.0)}, "reason": "slots_value", "slots": 3.0,
+		}},
+		{"it needs the whole host", lock.Wait{Reason: lock.WaitExclusive, Holders: runs[1:], Slots: 3, Wants: 1}, map[string]any{
+			"message": "Waiting up to 5m0s for box to be empty, because this run needs all of it and others share its 3 slots: 'make' held by kim@far-away (pid 7)",
+			"holders": []any{with(kim, 1.0)}, "reason": "exclusive", "slots": 3.0,
+		}},
+		{"a run on a shared host can't be read", lock.Wait{Reason: lock.WaitFull, Holders: []lock.Holding{{Slots: []int{0, 1}}}, Slots: 2, Wants: 2}, map[string]any{
+			"message": "Waiting up to 5m0s for a free slot on box, which has all 2 in use: holder unknown",
+			"holders": []any{map[string]any{"host": "box", "slots": []any{0.0, 1.0}}}, "reason": "full", "slots": 2.0,
+		}},
+		{"in line for a free host", lock.Wait{Reason: lock.WaitInLine, Wants: 3}, map[string]any{
+			"message": "Waiting up to 5m0s for its turn on box, because another run is ahead in line",
+			"holders": []any{}, "reason": "line", "slots": 0.0,
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			notice := lockWaitNotice{host: "box", wait: tt.wait, timeout: 5 * time.Minute, whySharedDir: "Worktrees share it"}
+			waiting := phaseEvents(t, captureStderr(t, notice.emit), "lock", "waiting")
+			require.Len(t, waiting, 1)
+			assert.Equal(t, "box", waiting[0].Host)
+			for _, holder := range waiting[0].Details["holders"].([]any) {
+				delete(holder.(map[string]any), "age_s") // it goes on counting
+			}
+			tt.want["wait_timeout_s"] = 300.0
+			assert.Equal(t, tt.want, waiting[0].Details)
+		})
+	}
+}
+
+// Only the project and the host's config say why two checkouts use one
+// directory.
+func TestNewLockWaitNotice_ExplainsASharedDirectory(t *testing.T) {
+	isolated := false
+	ctx := &WorkflowContext{
+		Conn:     &host.Connection{Name: "box", Host: config.Host{Dir: "~/rr/${PROJECT}"}},
+		Resolved: &config.ResolvedConfig{Project: &config.Config{Sync: config.SyncConfig{WorktreeIsolation: &isolated}}},
+	}
+	inUse := lock.Wait{Reason: lock.WaitSameDir, Slots: 4, Wants: 4, Conflict: waitingOn("make", "kim").Info}
+	assert.Equal(t, "Waiting up to 1m0s for its directory on box, because another run is using ~/rr/kim: 'make' held by kim@far-away (pid 7). "+
+		"Worktrees share that directory because sync.worktree_isolation is false", newLockWaitNotice(ctx, inUse, time.Minute).message())
+
+	ctx.Resolved.Project.Sync.WorktreeIsolation = nil
+	assert.Equal(t, "Waiting up to 1m0s for its directory on box, because another run is using ~/rr/kim: 'make' held by kim@far-away (pid 7)",
+		newLockWaitNotice(ctx, inUse, time.Minute).message())
+}
+
+// A run that lets others have a shared host names all of them.
+func TestLockYieldedEvent_SharedHost(t *testing.T) {
+	withStructuredOutput(t)
+	wait := lock.Wait{Reason: lock.WaitFull, Holders: []lock.Holding{waitingOn("pytest", "sam", 0), waitingOn("make", "kim", 1)}, Slots: 2, Wants: 2}
+	yielded := phaseEvents(t, captureStderr(t, func() { lockYieldedEvent("box", wait) }), "lock", "yielded")
+	require.Len(t, yielded, 1)
+	assert.Equal(t, "full", yielded[0].Details["reason"])
+	assert.Equal(t, 2.0, yielded[0].Details["slots"])
+	assert.Len(t, yielded[0].Details["holders"], 2)
 }
 
 // recordJobProbe returns a command that waits for job_pgid to appear in the

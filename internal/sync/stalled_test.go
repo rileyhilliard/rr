@@ -41,7 +41,8 @@ func TestHungHostEndsShortCommands(t *testing.T) {
 		"create the directory": ensureRemoteDir,
 		"write the marker":     func(c *host.Connection) error { return writeSourceMarker(c, t.TempDir(), true, false) },
 		"move a directory to the trash": func(c *host.Connection) error {
-			return moveToTrash(c, "~/rr", "app", "old")
+			_, err := moveToTrash(c, "~/rr", "app", "old", nil)
+			return err
 		},
 		"list the directories": func(c *host.Connection) error { _, _, err := listRemoteDirs(c, "~/rr"); return err },
 	} {

@@ -52,7 +52,9 @@ func withMutex(cfg config.LockConfig, script string) string {
 // mutex. It can prepare files in $scratch, which are deleted however the command
 // ends.
 func withMutexAfter(cfg config.LockConfig, prepare, script string) string {
-	return fmt.Sprintf(`base=%[1]q; mutex_id=%[2]s.$$; scratch="$base/rr.scratch.$mutex_id"
+	// A login shell can be set to refuse to write over a file (noclobber).
+	return fmt.Sprintf(`set +C
+base=%[1]q; mutex_id=%[2]s.$$; scratch="$base/rr.scratch.$mutex_id"
 mutex_wait=%[3]d; mutex_grace=%[4]d; mutex_tolerance=%[5]d; mutex_busy=%[6]d; mutex_failed=%[7]d
 %[8]s
 trap mutex_release EXIT
@@ -84,8 +86,10 @@ exit $?`,
 //
 // mutex_release frees the mutex. When there were left-behind guards below its
 // own it deletes them first. To keep everyone out meanwhile, it puts a link to
-// its own guard in place of number 1, and removes that last.
-var mutexFunctions = `mutex_guard=; mutex_me="$$ $mutex_id"; mutex_mine="$base/rr.mutex.new.$mutex_id"
+// its own guard in place of number 1, and removes that last. Only a holder may do
+// that: below the guard of a command that's stopped before it looked again, number
+// 1 can be someone else's, so that command takes away no more than its own.
+var mutexFunctions = `mutex_guard=; mutex_held=; mutex_me="$$ $mutex_id"; mutex_mine="$base/rr.mutex.new.$mutex_id"
 mutex_running() {
 	case "$1" in (''|*[!0-9]*) return;; esac
 	mutex_ps=$(LC_ALL=C ps -o stat= -o etime= -p "$1" 2>/dev/null)
@@ -138,7 +142,7 @@ mutex_lock() {
 		mutex_guard="$base/rr.mutex.$mutex_number"
 		if ln "$mutex_mine" "$mutex_guard" 2>/dev/null; then
 			rm -f "$mutex_mine"
-			mutex_below_left_behind && return
+			if mutex_below_left_behind; then mutex_held=1; return; fi
 			rm -f "$mutex_guard"
 		elif [ ! -e "$mutex_guard" ]; then
 			mutex_check_links
@@ -151,7 +155,7 @@ mutex_lock() {
 mutex_release() {
 	trap '' HUP INT TERM PIPE
 	if [ "$mutex_guard" ] && [ "$(cat "$mutex_guard" 2>/dev/null)" = "$mutex_me" ]; then
-		if [ "$mutex_number" -gt 1 ]; then mutex_delete_left_behind; fi
+		if [ "$mutex_held" ] && [ "$mutex_number" -gt 1 ]; then mutex_delete_left_behind; fi
 		rm -f "$mutex_guard"
 	fi
 	rm -f "$mutex_mine"

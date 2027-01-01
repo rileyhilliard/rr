@@ -103,11 +103,10 @@ func serveStatusHost(conn net.Conn, cfg *ssh.ServerConfig, name string) {
 			if ssh.Unmarshal(req.Payload, &payload) != nil {
 				return
 			}
-			var code uint32
-			if name == "free" && strings.HasPrefix(payload.Command, "test -d ") {
-				code = 1
+			if name != "free" && strings.Contains(payload.Command, "print_lock") {
+				_, _ = ch.Write([]byte("whole 1 i\n")) // a lock that doesn't say whose it is
 			}
-			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
+			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 			_ = ch.Close()
 			break
 		}

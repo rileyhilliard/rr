@@ -222,30 +222,32 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 		{
 			name:  "nobody has ever used the host",
 			setup: func(*testing.T, string) {},
-			want:  `{"name":"dev","status":"free","waiting":[]}`,
+			want:  `{"name":"dev","status":"free","holders":[],"slots":1,"free_slots":1,"waiting":[]}`,
 		},
 		{
 			name: "held from another machine",
 			setup: func(t *testing.T, lockBase string) {
 				writeHolder(t, lockBase, `{`+holderElsewhere+`,"dir":"~/rr/app","started":"`+ago(192*time.Second)+`"}`)
 			},
-			want: `{"name":"dev","status":"busy","waiting":[],
-				"holder":{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":192,"same_machine":false}}`,
+			want: `{"name":"dev","status":"busy","waiting":[],"slots":1,"free_slots":0,
+				"holder":{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":192,"same_machine":false},
+				"holders":[{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":192,"same_machine":false,"slots":[0]}]}`,
 		},
 		{
 			name: "a lock from an older rr has no dir",
 			setup: func(t *testing.T, lockBase string) {
 				writeHolder(t, lockBase, `{`+holderElsewhere+`,"started":"`+ago(5*time.Second)+`"}`)
 			},
-			want: `{"name":"dev","status":"busy","waiting":[],
-				"holder":{"user":"sam","hostname":"desk","command":"rr test","pid":41,"age_s":5,"same_machine":false}}`,
+			want: `{"name":"dev","status":"busy","waiting":[],"slots":1,"free_slots":0,
+				"holder":{"user":"sam","hostname":"desk","command":"rr test","pid":41,"age_s":5,"same_machine":false},
+				"holders":[{"user":"sam","hostname":"desk","command":"rr test","pid":41,"age_s":5,"same_machine":false,"slots":[0]}]}`,
 		},
 		{
 			name: "a lock without a readable holder is still held",
 			setup: func(t *testing.T, lockBase string) {
 				require.NoError(t, os.MkdirAll(filepath.Join(lockBase, "rr.lock"), 0o755))
 			},
-			want: `{"name":"dev","status":"busy","waiting":[]}`,
+			want: `{"name":"dev","status":"busy","holders":[],"slots":1,"free_slots":0,"waiting":[]}`,
 		},
 		{
 			name: "a stale lock is free",
@@ -254,7 +256,7 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 				lastHeartbeat := time.Now().Add(-11 * time.Minute)
 				require.NoError(t, os.Chtimes(infoFile, lastHeartbeat, lastHeartbeat))
 			},
-			want: `{"name":"dev","status":"free","waiting":[]}`,
+			want: `{"name":"dev","status":"free","holders":[],"slots":1,"free_slots":1,"waiting":[]}`,
 		},
 		{
 			name: "a lock held by a dead process here is free",
@@ -268,7 +270,7 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 				require.NoError(t, err)
 				writeHolder(t, lockBase, string(content))
 			},
-			want: `{"name":"dev","status":"free","waiting":[]}`,
+			want: `{"name":"dev","status":"free","holders":[],"slots":1,"free_slots":1,"waiting":[]}`,
 		},
 		{
 			name: "waiting runs are listed next first",
@@ -280,19 +282,20 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 					`{"user":"ada","hostname":"mini","command":"rr lint","dir":"~/rr/web","pid":11,"since":"`+ago(90*time.Second)+`"}`)
 				addTicket(t, lockBase, 60*time.Second, "12-bbbbbbbb", "") // an older rr writes no content
 			},
-			want: `{"name":"dev","status":"busy",
+			want: `{"name":"dev","status":"busy","slots":1,"free_slots":0,
 				"holder":{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":300,"same_machine":false},
+				"holders":[{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":300,"same_machine":false,"slots":[0]}],
 				"waiting":[
-					{"user":"ada","hostname":"mini","command":"rr lint","dir":"~/rr/web","pid":11,"age_s":90,"same_machine":false,"resuming":false},
-					{"pid":12,"age_s":60,"same_machine":false,"resuming":false},
-					{"user":"kim","hostname":"tower","command":"rr verify","dir":"~/rr/api","pid":13,"age_s":30,"same_machine":false,"resuming":true}]}`,
+					{"user":"ada","hostname":"mini","command":"rr lint","dir":"~/rr/web","pid":11,"age_s":90,"same_machine":false,"resuming":false,"exclusive":true},
+					{"pid":12,"age_s":60,"same_machine":false,"resuming":false,"exclusive":true},
+					{"user":"kim","hostname":"tower","command":"rr verify","dir":"~/rr/api","pid":13,"age_s":30,"same_machine":false,"resuming":true,"exclusive":true}]}`,
 		},
 		{
 			name: "runs can wait for a host that is free right now",
 			setup: func(t *testing.T, lockBase string) {
 				addTicket(t, lockBase, 2*time.Second, "12-bbbbbbbb", "")
 			},
-			want: `{"name":"dev","status":"free","waiting":[{"pid":12,"age_s":2,"same_machine":false,"resuming":false}]}`,
+			want: `{"name":"dev","status":"free","holders":[],"slots":1,"free_slots":0,"waiting":[{"pid":12,"age_s":2,"same_machine":false,"resuming":false,"exclusive":true}]}`,
 		},
 	}
 
@@ -315,6 +318,128 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 			assert.Equal(t, before, filesUnder(t, lockBase), "rr ps changes nothing on the host")
 		})
 	}
+}
+
+// slotsProject is psProject with slots for this machine.
+func slotsProject(t *testing.T, slots int) (lockBase string) {
+	t.Helper()
+	lockBase = psProject(t, "hosts: [dev]")
+	global := strings.Replace(psGlobalConfig, "local: true", fmt.Sprintf("local: true\n    slots: %d", slots), 1)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".rr", "config.yaml"), []byte(global), 0o644))
+	return lockBase
+}
+
+// slotHolder is a run on another machine that shares a host.
+type slotHolder struct {
+	pid   int
+	dir   string
+	since time.Duration
+	slots []int
+}
+
+// shareHost makes a lock that these runs share, as rr keeps it on a host.
+func shareHost(t *testing.T, lockBase string, capacity int, runs ...slotHolder) {
+	t.Helper()
+	const user = `"user":"sam","hostname":"desk","machine_token":"00000000000000000000000000000000"`
+	infoFile := writeHolder(t, lockBase, fmt.Sprintf(
+		`{%s,"pid":0,"command":"shared by several rr runs","started":%q,"shared":%d}`, user, ago(24*time.Hour), capacity))
+	lockDir := filepath.Dir(infoFile)
+	files := map[string]string{"shared": fmt.Sprintln(capacity)}
+	for _, run := range runs {
+		name := fmt.Sprintf("runs/%032x/", run.pid)
+		files[name+"dir"] = run.dir + "\n"
+		files[name+"info.json"] = fmt.Sprintf(`{%s,"pid":%d,"command":"run %d","dir":%q,"started":%q}`, user, run.pid, run.pid, run.dir, ago(run.since))
+		for _, slot := range run.slots {
+			files[fmt.Sprintf("%sslot.%d", name, slot)] = ""
+		}
+	}
+	for name, content := range files {
+		file := filepath.Join(lockDir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+	}
+}
+
+func TestPs_HostWithSlots(t *testing.T) {
+	older := slotHolder{pid: 41, dir: "/srv/rr/a", since: 300 * time.Second, slots: []int{1}}
+	newer := slotHolder{pid: 42, dir: "/srv/rr/b", since: 60 * time.Second, slots: []int{0, 2}}
+	const olderJSON = `"user":"sam","hostname":"desk","command":"run 41","dir":"/srv/rr/a","pid":41,"age_s":300,"same_machine":false`
+	const newerJSON = `"user":"sam","hostname":"desk","command":"run 42","dir":"/srv/rr/b","pid":42,"age_s":60,"same_machine":false`
+	const bothJSON = `"status":"busy","holder":{` + olderJSON + `},"holders":[{` + olderJSON + `,"slots":[1]},{` + newerJSON + `,"slots":[0,2]}]`
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, lockBase string)
+		want  string
+	}{
+		{
+			name:  "free",
+			setup: func(*testing.T, string) {},
+			want:  `{"name":"dev","status":"free","holders":[],"slots":4,"free_slots":4,"waiting":[]}`,
+		},
+		{
+			name: "one run has all of it",
+			setup: func(t *testing.T, lockBase string) {
+				writeHolder(t, lockBase, `{"user":"sam","hostname":"desk","command":"bench","pid":41}`)
+			},
+			want: `{"name":"dev","status":"busy","slots":1,"free_slots":0,"waiting":[],
+				"holder":{"user":"sam","hostname":"desk","command":"bench","pid":41,"same_machine":false},
+				"holders":[{"user":"sam","hostname":"desk","command":"bench","pid":41,"same_machine":false,"slots":[0]}]}`,
+		},
+		{
+			name:  "two runs share it",
+			setup: func(t *testing.T, lockBase string) { shareHost(t, lockBase, 4, newer, older) },
+			want:  `{"name":"dev",` + bothJSON + `,"slots":4,"free_slots":1,"waiting":[]}`,
+		},
+		{
+			name:  "two runs share it at another value",
+			setup: func(t *testing.T, lockBase string) { shareHost(t, lockBase, 8, newer, older) },
+			want:  `{"name":"dev",` + bothJSON + `,"slots":8,"free_slots":0,"waiting":[]}`,
+		},
+		{
+			name: "an exclusive run waits for two that share it",
+			setup: func(t *testing.T, lockBase string) {
+				shareHost(t, lockBase, 4, newer, older)
+				addTicket(t, lockBase, 30*time.Second, "13-aaaaaaaa-w644870f4", `{"command":"bench","pid":13,"real_dir":"/srv/rr/c","since":"`+ago(30*time.Second)+`"}`)
+				addTicket(t, lockBase, 10*time.Second, "14-aaaaaaaa-w045ad805", `{"command":"test","pid":14,"real_dir":"/srv/rr/d","slots":4,"since":"`+ago(10*time.Second)+`"}`)
+			},
+			want: `{"name":"dev",` + bothJSON + `,"slots":4,"free_slots":0,"waiting":[
+				{"command":"bench","pid":13,"age_s":30,"same_machine":false,"resuming":false,"exclusive":true},
+				{"command":"test","pid":14,"age_s":10,"same_machine":false,"resuming":false,"exclusive":false}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lockBase := slotsProject(t, 4)
+			tt.setup(t, lockBase)
+			got := runPsProcess(t, "ps")
+			require.Equal(t, 0, got.code, got.stderr)
+			var want map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tt.want), &want))
+			hosts := psHostsJSON(t, got.stdout)
+			require.Len(t, hosts, 1)
+			settleAges(hosts[0], want)
+			assert.Equal(t, want, hosts[0])
+		})
+	}
+}
+
+// A lock that can't be read keeps every run out, so the host isn't free.
+func TestPs_UnreadableLock(t *testing.T) {
+	lockBase := slotsProject(t, 4)
+	lockDir := filepath.Join(lockBase, "rr.lock")
+	require.NoError(t, os.MkdirAll(lockBase, 0o755))
+	require.NoError(t, os.WriteFile(lockDir, nil, 0o644))
+
+	got := runPsProcess(t, "ps")
+	require.Equal(t, 0, got.code, got.stderr)
+	hosts := psHostsJSON(t, got.stdout)
+	require.Len(t, hosts, 1)
+	assert.Contains(t, hosts[0]["error"], lockDir+" is not a directory")
+	delete(hosts[0], "error")
+	assert.Equal(t, map[string]any{
+		"name": "dev", "status": "busy", "holders": []any{}, "waiting": []any{}, "slots": 4.0, "free_slots": 0.0,
+	}, hosts[0])
 }
 
 // Real runs, so what the lock package writes is what rr ps reads.
@@ -355,8 +480,11 @@ func TestPs_UnreadableQueueKeepsTheHolder(t *testing.T) {
 	assert.Contains(t, hosts[0]["error"], queueDir)
 	delete(hosts[0], "error")
 	assert.Equal(t, map[string]any{
-		"name": "dev", "status": "busy", "waiting": []any{},
+		"name": "dev", "status": "busy", "waiting": []any{}, "slots": 1.0, "free_slots": 0.0,
 		"holder": map[string]any{"user": "sam", "hostname": "desk", "command": "rr test", "pid": 41.0, "same_machine": false},
+		"holders": []any{map[string]any{
+			"user": "sam", "hostname": "desk", "command": "rr test", "pid": 41.0, "same_machine": false, "slots": []any{0.0},
+		}},
 	}, hosts[0])
 
 	pretty := runPsProcess(t, "ps", "--pretty")
@@ -476,6 +604,9 @@ func TestPs_NoHostAnswers(t *testing.T) {
 		assert.Equal(t, "unreachable", h["status"])
 		assert.Contains(t, h["error"], "connection refused")
 		assert.Equal(t, []any{}, h["waiting"])
+		assert.Equal(t, []any{}, h["holders"])
+		assert.NotContains(t, h, "slots")
+		assert.NotContains(t, h, "free_slots")
 	}
 
 	pretty := runPsProcess(t, "ps", "--pretty")
@@ -627,8 +758,8 @@ func askWithin(t *testing.T, limit time.Duration, hosts map[string]config.Host, 
 	select {
 	case answers := <-asked:
 		byName := make(map[string]PsHost, len(answers))
-		for _, a := range answers {
-			byName[a.Name] = a
+		for i := range answers {
+			byName[answers[i].Name] = answers[i]
 		}
 		return byName
 	case <-time.After(limit):
@@ -657,6 +788,7 @@ func TestPs_DroppedConnectionIsNotAFreeHost(t *testing.T) {
 
 func TestWritePsText(t *testing.T) {
 	seconds := func(n int64) *int64 { return &n }
+	number := func(n int) *int { return &n }
 	answers := []PsHost{
 		{Name: "gpu", Status: "busy",
 			Holder: &PsRun{User: "sam", Hostname: "desk", Command: "rr test", Dir: "~/rr/app", PID: 41, AgeS: seconds(192), SameMachine: true},
@@ -667,6 +799,15 @@ func TestWritePsText(t *testing.T) {
 		{Name: "mini", Status: "free"},
 		{Name: "old", Status: "busy"},
 		{Name: "long", Status: "busy", Holder: &PsRun{Command: strings.Repeat("x", 100), PID: 7, AgeS: seconds(3725)}},
+		{Name: "shared", Status: "busy", Slots: number(4),
+			Holder: &PsRun{User: "sam", Hostname: "desk", Command: "rr test", Dir: "/srv/a", PID: 41, AgeS: seconds(192)},
+			Holders: []PsHolder{
+				{PsRun: PsRun{User: "sam", Hostname: "desk", Command: "rr test", Dir: "/srv/a", PID: 41, AgeS: seconds(192)}, Slots: []int{0, 2}},
+				{Slots: []int{1}},
+			},
+			Waiting: []PsWaitingRun{{PsRun: PsRun{Command: "rr bench", PID: 12, AgeS: seconds(4)}, Exclusive: true}}},
+		{Name: "whole", Status: "busy", Slots: number(1), Holder: &PsRun{Command: "rr bench", PID: 7},
+			Holders: []PsHolder{{PsRun: PsRun{Command: "rr bench", PID: 7}, Slots: []int{0}}}},
 		{Name: "bare", Status: "unreachable", cause: errors.New(errors.ErrConfig, "Host 'bare' needs an address", "Add one.")},
 	}
 
@@ -679,6 +820,11 @@ func TestWritePsText(t *testing.T) {
 ◇ mini: free
 ◆ old: busy, but its lock doesn't say who holds it
 ◆ long: busy for 1h2m5s: '`+strings.Repeat("x", 79)+`…' (pid 7)
+◆ shared: busy, 3 of 4 slots used
+    slots 0, 2 for 3m12s: 'rr test' by sam@desk (pid 41) in /srv/a
+    slot 1: a run that doesn't say whose it is
+    waiting for 4s: 'rr bench' (pid 12)
+◆ whole: busy: 'rr bench' (pid 7)
 ◌ bare: unreachable: Host 'bare' needs an address
 `, out.String())
 }

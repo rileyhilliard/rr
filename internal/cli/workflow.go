@@ -636,7 +636,9 @@ func resolveSyncConfig(ctx *WorkflowContext) config.SyncConfig {
 // syncToHost syncs the project to the run's host with opts, and reports a host
 // the run lost meanwhile.
 func syncToHost(ctx *WorkflowContext, progress io.Writer, opts *rrsync.SyncOptions) error {
-	opts.HoldsLock = ctx.Lock != nil
+	if ctx.Lock != nil {
+		opts.HoldsLock, opts.GuardRemoval = true, ctx.Lock.GuardRemoval
+	}
 	return ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, resolveSyncConfig(ctx), progress, opts))
 }
 
@@ -706,7 +708,7 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 			slowHostNotice("lock", hostName, lockSpinner),
 			lock.WithWaitFunc(func(wait lock.Wait) {
 				waiting = time.Now()
-				lockSpinner.SetLabel(lockWaitMessage(hostName, wait, lockCfg.Timeout))
+				lockSpinner.SetLabel(newLockWaitNotice(ctx, wait, lockCfg.Timeout).message())
 			}))...)
 		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {
@@ -729,7 +731,7 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 		slowHostNotice("lock", hostName, nil),
 		lock.WithWaitFunc(func(wait lock.Wait) {
 			waiting = time.Now()
-			lockWaitingEvent(hostName, wait, lockCfg.Timeout)
+			newLockWaitNotice(ctx, wait, lockCfg.Timeout).emit()
 		}))...)
 	ctx.durations.AddLock(lockStart, waiting)
 	if err != nil {
@@ -741,22 +743,6 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	recordLocalJob(ctx)
 	lockCompleteEvent(hostName, time.Since(lockStart), ctx.slotDetails())
 	return nil
-}
-
-// lockWaitingEvent emits the lock/waiting event: the run can't have hostName
-// yet and waits up to timeout for it.
-func lockWaitingEvent(hostName string, wait lock.Wait, timeout time.Duration) {
-	WritePhaseEvent(PhaseEvent{
-		Type:   "phase",
-		Phase:  "lock",
-		Status: "waiting",
-		Host:   hostName,
-		Details: map[string]interface{}{
-			"message":        lockWaitMessage(hostName, wait, timeout),
-			"holders":        holderDetails([]hostAttempt{{hostName: hostName, lockInfo: wait.Holder()}}),
-			"wait_timeout_s": timeout.Seconds(),
-		},
-	})
 }
 
 // lockWarnings stays silent when Close retries a release after the result.
@@ -816,32 +802,6 @@ func hostSlowEvent(phase, hostName string) {
 		Host:    hostName,
 		Details: map[string]interface{}{"message": msg},
 	})
-}
-
-// lockYieldedEvent emits the lock/yielded event: this run let runs that were
-// waiting for hostName have it between two subtasks, and carries on there
-// after them.
-func lockYieldedEvent(hostName string, wait lock.Wait) {
-	WritePhaseEvent(PhaseEvent{
-		Type:   "phase",
-		Phase:  "lock",
-		Status: "yielded",
-		Host:   hostName,
-		Details: map[string]interface{}{
-			"message": fmt.Sprintf("Other runs were waiting for %s, so they go first. This run carries on there after them.", hostName),
-			"holders": holderDetails([]hostAttempt{{hostName: hostName, lockInfo: wait.Holder()}}),
-		},
-	})
-}
-
-// lockWaitMessage says whose lock on hostName a run is waiting for, and for
-// how long it will wait.
-func lockWaitMessage(hostName string, wait lock.Wait, timeout time.Duration) string {
-	desc := "holder unknown"
-	if holder := wait.Holder(); holder != nil {
-		desc = holder.Describe()
-	}
-	return fmt.Sprintf("Waiting up to %s for the lock on %s: %s", timeout, hostName, desc)
 }
 
 // recordLocalJob makes a local host record the process group of the job it

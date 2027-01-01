@@ -64,8 +64,9 @@ func silentFor(staleAfter time.Duration) string {
 //
 // claim_removal, which needs no mutex, creates the guard file that whoever
 // removes the directory $1 has to have, as removeLockHeldBy does, and waits for
-// another removal for up to $2 seconds. Older versions don't know the mutex but
-// they do know this guard.
+// another removal for up to $2 seconds. It says on stderr what it waited for: the
+// mutex is the only thing a command can wait for without a word. Older versions
+// don't know the mutex but they do know this guard.
 //
 // being_removed prints something while an older rr may be about to take the lock
 // away because nobody touched it for long. Such an rr makes its guard first and
@@ -91,7 +92,7 @@ overlaps() {
 	return 1
 }
 free_slot() {
-	taken=$(find "$lock/runs" -name 'slot.*') || exit "$busy"
+	taken=$(find "$lock/runs" -name 'slot.*') || { echo "cannot tell which slots in $lock/runs are taken" >&2; exit "$busy"; }
 	slot=0
 	while [ "$slot" -lt "$1" ]; do
 		case "$taken
@@ -118,7 +119,7 @@ claim_removal() {
 		[ -d "$1" ] || exit "$held"
 		tries=$((tries + 1))
 		if [ "$tries" -gt "$2" ]; then
-			if [ -e "$guard" ]; then exit "$busy"; fi
+			if [ -e "$guard" ]; then echo "another run is removing $1, as $guard says" >&2; exit "$busy"; fi
 			echo "cannot create $guard" >&2
 			exit "$failed"
 		fi

@@ -2,6 +2,7 @@ package exec
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,6 +53,21 @@ func TestExecuteLocal_WorkingDirectory(t *testing.T) {
 	assert.Equal(t, 0, exitCode)
 	// pwd output should contain the temp dir
 	assert.Contains(t, strings.TrimSpace(stdout.String()), filepath.Base(tempDir))
+}
+
+// A command that goes by $PWD gets the directory as it was named, like in a shell
+// that changed to it, and not where a symlink in it leads.
+func TestExecuteLocal_PWDKeepsASymlink(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(target, link))
+
+	var stdout, stderr bytes.Buffer
+	exitCode, err := ExecuteLocal(`printf %s "$PWD"`, link, &stdout, &stderr)
+
+	require.NoError(t, err)
+	assert.Equal(t, 0, exitCode)
+	assert.Equal(t, link, stdout.String())
 }
 
 func TestExecuteLocal_StderrOutput(t *testing.T) {
