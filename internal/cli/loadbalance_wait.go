@@ -34,6 +34,7 @@ type hostWait struct {
 	tickets  []*lock.Ticket // the run's place in line on each of hosts
 	attempts []hostAttempt  // every host the run tried, for its result
 	spinner  *ui.Spinner    // nil in structured output
+	label    waitLabel      // what the spinner says
 	emptying int            // index of the host it counts on to become empty (see countOnOneHost), or noHost
 }
 
@@ -54,7 +55,7 @@ func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg con
 	}
 	w.deadline = waitStart.Add(w.timeout)
 	w.tickets = joinQueues(ctx, lockedHosts, lockCfg, command)
-	w.spinner = startHostWait(w.notices(), holders, w.timeout)
+	w.announce(holders)
 	var chosen *host.Connection
 	defer func() {
 		ctx.durations.Queue += time.Since(waitStart)
@@ -157,7 +158,7 @@ func (w *hostWait) askHost(i int) (*lock.Lock, error) {
 		lock.WithExclusive(w.ctx.exclusive), w.ctx.slowCandidate(a.hostName, w.spinner))
 	held := a.noteHolders(err)
 	if w.spinner != nil {
-		w.spinner.SetLabel(waitMessage(w.notices(), w.timeout))
+		w.showReason()
 	}
 	if err == nil {
 		return lck, nil
@@ -212,15 +213,22 @@ func joinQueues(ctx *WorkflowContext, hosts []hostAttempt, cfg config.LockConfig
 	return tickets
 }
 
-// startHostWait reports the wait once all hosts have had a chance to queue us.
-func startHostWait(notices []lockWaitNotice, holders []lockHolderDetail, waitTimeout time.Duration) *ui.Spinner {
+// announce reports the wait once all hosts have had a chance to queue us. holders
+// are the runs that have them.
+func (w *hostWait) announce(holders []lockHolderDetail) {
 	if !PrettyMode() {
-		hostsWaitingEvent(notices, holders, waitTimeout)
-		return nil
+		hostsWaitingEvent(w.notices(), holders, w.timeout)
+		return
 	}
-	spinner := ui.NewSpinner(waitMessage(notices, waitTimeout))
-	spinner.Start()
-	return spinner
+	w.spinner = ui.NewSpinner("")
+	w.showReason()
+	w.spinner.Start()
+}
+
+// showReason makes the spinner say what the run waits for now.
+func (w *hostWait) showReason() {
+	notices := w.notices()
+	w.label.show(w.spinner, waitMessage(notices, w.timeout), shortWait(notices, w.timeout))
 }
 
 // finishHostWait leaves every queue before closing the connections it needs.

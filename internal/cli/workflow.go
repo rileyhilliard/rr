@@ -619,8 +619,8 @@ func prettySyncOptions(idleAfter time.Duration) *rrsync.SyncOptions {
 	}
 }
 
-// printSpinnerNotice prints a muted notice that arrives while the sync
-// spinner is drawing, clearing the spinner's line first.
+// printSpinnerNotice prints a muted notice that arrives while a spinner is
+// drawing, clearing the spinner's line first.
 func printSpinnerNotice(msg string) {
 	fmt.Print("\r\033[K")
 	fmt.Println(lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(msg))
@@ -709,7 +709,8 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 			slowHostNotice("lock", hostName, lockSpinner),
 			lock.WithWaitFunc(func(wait lock.Wait) {
 				waiting = time.Now()
-				lockSpinner.SetLabel(newLockWaitNotice(ctx, wait, lockCfg.Timeout).message())
+				notice := newLockWaitNotice(ctx, wait, lockCfg.Timeout)
+				new(waitLabel).show(lockSpinner, notice.message(), shortWait([]lockWaitNotice{notice}, notice.timeout))
 			}))...)
 		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {
