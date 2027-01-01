@@ -194,7 +194,7 @@ func TestYield_ListedAsResuming(t *testing.T) {
 	runs[1].Since = time.Time{}
 	assert.Equal(t, QueuedRun{
 		User: currentUser(), Hostname: held.Info.Hostname, Command: "gate",
-		Dir: repoDir, PID: os.Getpid(), Resuming: true,
+		Dir: repoDir, RealDir: repoDir, PID: os.Getpid(), Resuming: true,
 	}, runs[1])
 }
 

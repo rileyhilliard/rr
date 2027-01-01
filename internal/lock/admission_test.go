@@ -205,6 +205,43 @@ func mayGo(s *hostState, t ticketState) bool {
 	return len(first) == 0 || first[0].name >= t.name
 }
 
+// contenders returns the tickets, in line order, whose runs would take the lock
+// if it were free and nobody was ahead of them, by the rules of rr 0.32. The
+// first one is next.
+//
+// A run waiting for its first turn is held back while another run of its exact
+// directory is resuming. Nobody waits for a held-back run, or the queue would
+// stop. The exception is a ticket without a directory, from an even older rr
+// that waits for every ticket ahead of it: behind a held-back one it can't move,
+// so it isn't waited for either.
+func contenders(live []ticketPlace) []ticketPlace {
+	resuming := resumingDirs(live)
+	ready := make([]ticketPlace, 0, len(live))
+	heldBackAhead := false
+	for _, place := range live {
+		switch {
+		case !place.resuming && resuming[place.dirHash]:
+			heldBackAhead = true
+		case place.dirHash == "" && heldBackAhead:
+		default:
+			ready = append(ready, place)
+		}
+	}
+	return ready
+}
+
+// resumingDirs returns the hashes of the directories that have a run waiting to
+// take the host back.
+func resumingDirs(live []ticketPlace) map[string]bool {
+	dirs := make(map[string]bool)
+	for _, place := range live {
+		if place.resuming {
+			dirs[place.dirHash] = true
+		}
+	}
+	return dirs
+}
+
 func placesOf(tickets []ticketState) []ticketPlace {
 	var places []ticketPlace
 	for i := range tickets {
@@ -591,7 +628,7 @@ func (sim *lineSim) othersNeed(r *simRun) bool {
 	if r.ticket.run.RealDir != "" {
 		return sim.host.demand(requestOf(r.ticket)) == DemandHost
 	}
-	// What rr 0.32 does (see joinToResume).
+	// What rr 0.32 does when it yields.
 	places := append(placesOf(sim.host.tickets), ticketPlace{resuming: true, dirHash: r.ticket.dirHash})
 	return slices.ContainsFunc(contenders(places), func(p ticketPlace) bool { return p.dirHash != r.ticket.dirHash })
 }

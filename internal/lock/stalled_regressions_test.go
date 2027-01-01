@@ -126,7 +126,7 @@ func TestFailedLockCommandRemovesItsOwnLock(t *testing.T) {
 // A yield can stall before the run even gets to wait for the lock again.
 func TestStalled_YieldStopsOnCancel(t *testing.T) {
 	for name, matches := range map[string]func(string) bool{
-		"reading the queue":  func(cmd string) bool { return strings.HasPrefix(cmd, "q=") },
+		"reading the queue":  readsState,
 		"releasing the lock": removesLock,
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -367,13 +367,37 @@ func TestParseLockInfo_MissingFields(t *testing.T) {
 // Mock-based tests for SSH-dependent functionality
 // ============================================================================
 
+// readsState reports whether cmd is the one that reads the lock and the queue.
+func readsState(cmd string) bool { return strings.Contains(cmd, "\nprint_lock\n") }
+
+// lockReadingClient is a mock host that can also say what its lock looks like,
+// in the words of readStateCommand. It knows no queue and no file times.
+type lockReadingClient struct{ *sshtesting.MockClient }
+
+func (c lockReadingClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if !readsState(cmd) {
+		return c.MockClient.Exec(cmd)
+	}
+	if _, _, _, err := c.MockClient.Exec("true"); err != nil {
+		return nil, nil, -1, err // the connection is closed
+	}
+	said := fmt.Sprintf("dir %x\n", "/home/mock")
+	_, after, _ := strings.Cut(cmd, `lock="`)
+	lockDir, _, _ := strings.Cut(after, `"`)
+	if c.GetFS().IsDir(lockDir) {
+		info, _ := c.GetFS().ReadFile(lockDir + "/info.json") // nothing when it's missing
+		said += fmt.Sprintf("whole -1 i%x\n", info)
+	}
+	return []byte(said), nil, 0, nil
+}
+
 // newMockConnection creates a host.Connection with a mock SSH client.
 func newMockConnection(hostName string) (*host.Connection, *sshtesting.MockClient) {
 	mock := sshtesting.NewMockClient(hostName)
 	conn := &host.Connection{
 		Name:   hostName,
 		Alias:  hostName,
-		Client: mock,
+		Client: lockReadingClient{mock},
 	}
 	return conn, mock
 }

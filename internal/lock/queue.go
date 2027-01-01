@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +30,8 @@ const ticketTTL = 20 * time.Second
 // Ticket is a waiting run's place in line for a host's lock: a file in
 // rr.queue/, next to rr.lock/, holding the run's QueuedRun as JSON. Its name
 // is <epoch>-<pid>-<rand><machine>-<w|r><dirhash>, so names sort by arrival and
-// one ls says whose turn it is (see contenders). machine is a hash of the run's
+// one ls tells an older rr whose turn it is (see hostState.admit for the rules
+// now). machine is a hash of the run's
 // machine token, left out without one. w waits for a first turn, r takes the
 // host back after a Yield.
 //
@@ -42,7 +42,8 @@ type Ticket struct {
 	conn    *host.Connection
 	dir     string
 	name    string // "" when the host didn't accept the ticket
-	content string // the QueuedRun JSON, kept to restore a ticket that's gone
+	run     QueuedRun
+	content string // run as JSON. Every refresh makes the host's file say this again
 }
 
 // JoinQueue puts this run at the back of the line for conn's lock, with
@@ -52,22 +53,27 @@ type Ticket struct {
 // place and its run competes for the lock without waiting its turn. That goes
 // for a host that doesn't answer before ctx ends, too.
 //
-// WithExclusive and WithSlowFunc work as in Acquire. WithContext is ignored:
-// ctx decides when to stop.
+// WithExclusive and WithSlowFunc work as in Acquire, and the caller passes the
+// same WithExclusive to TryAcquire. WithContext is ignored: ctx decides when to
+// stop.
 func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig, command string, opts ...AcquireOption) *Ticket {
-	options := &acquireOptions{}
-	for _, opt := range opts {
-		opt(options)
-	}
+	options := newAcquireOptions(opts)
 	a := &asker{conn: conn, ctx: ctx, slow: options.slowFunc}
-	return a.joinQueue(cfg, newQueuedRun(command, runDir(conn), false), 0)
+	b := newBid(conn, &LockInfo{Command: command, Dir: runDir(conn)}, options)
+	if _, err := a.look(cfg, b); err != nil {
+		debugf("couldn't look at %s before joining its queue: %v", conn.Name, err)
+		if b.shares() { // the ticket has to name the directory, and TryAcquire will say what's wrong
+			return &Ticket{conn: conn, dir: queueDir(cfg)}
+		}
+	}
+	return a.joinQueue(cfg, b.queuedRun(false), 0)
 }
 
 // joinQueue writes a ticket for run. after is the epoch of a ticket this one
 // must sort behind even if both are from the same second, or 0.
 func (a *asker) joinQueue(cfg config.LockConfig, run QueuedRun, after int64) *Ticket {
 	conn := a.conn
-	t := &Ticket{conn: conn, dir: queueDir(cfg)}
+	t := &Ticket{conn: conn, dir: queueDir(cfg), run: run}
 	if a.ctx.Err() != nil {
 		return t
 	}
@@ -101,8 +107,21 @@ mkdir -p "$q" && { printf '%%s\n' "$content" > "$q/$n" || { rm -f "$q/$n"; false
 // it gets there first. A run that needs an empty host and waits on several counts
 // on one of them: on the others, new runs may go on sharing a host that's
 // shared already. A new ticket counts on its host. The host hears of a change
-// the next time the ticket is refreshed.
-func (t *Ticket) CountOn(on bool) {}
+// the next time the ticket is refreshed, which TryAcquire does. Don't call it
+// during one. It does nothing on a nil ticket.
+func (t *Ticket) CountOn(on bool) {
+	if t == nil || t.run.Elsewhere == !on {
+		return
+	}
+	run := t.run
+	run.Elsewhere = !on
+	content, err := json.Marshal(run)
+	if err != nil {
+		debugf("couldn't change the ticket on %s: %v", t.conn.Name, err)
+		return
+	}
+	t.run, t.content = run, string(content)
+}
 
 // ticketNameTail is a ticket's name without the epoch, which the host adds.
 func ticketNameTail(run QueuedRun) string {
@@ -147,40 +166,18 @@ func (t *Ticket) leave(a *asker) {
 	t.name = ""
 }
 
-// resuming reports whether the ticket takes a host back after a Yield.
-func (t *Ticket) resuming() bool {
+// place is the ticket's name, which is its place in line. It's "" without one.
+func (t *Ticket) place() string {
 	if t == nil {
-		return false
+		return ""
 	}
-	place, _ := parseTicketName(t.name)
-	return place.resuming
+	return t.name
 }
 
-// mustWait reports whether a run should leave the lock alone because another
-// could take it first, or because a run of its own directory is coming back
-// to the host. It refreshes t on the way. A nil ticket is a run that hasn't
-// joined, so everyone in the queue is ahead of it.
-func (a *asker) mustWait(cfg config.LockConfig, t *Ticket) bool {
-	conn := a.conn
-	live, err := a.liveTickets(cfg, t)
-	if err != nil {
-		debugf("couldn't read the queue on %s: %v", conn.Name, err)
-		return false // the lock attempt that follows reports a dead connection
-	}
-
-	if !t.resuming() && resumingDirs(live)[dirHash(runDir(conn))] {
-		debugf("another run of this directory is coming back to %s", conn.Name)
-		return true
-	}
-	if t != nil && t.name == "" {
-		return false // no place in line to wait for
-	}
-	first := contenders(live)
-	if len(first) == 0 || (t != nil && first[0].name >= t.name) {
-		return false
-	}
-	debugf("ticket %s is ahead of us on %s", first[0].name, conn.Name)
-	return true
+// resuming reports whether the ticket takes a host back after a Yield.
+func (t *Ticket) resuming() bool {
+	place, _ := parseTicketName(t.place())
+	return place.resuming
 }
 
 // ticketPlace is what a ticket's name says about its run.
@@ -219,94 +216,15 @@ func parseTicketName(name string) (place ticketPlace, ok bool) {
 	return place, true
 }
 
-// contenders returns the tickets, in line order, whose runs would take the
-// lock if it were free and nobody was ahead of them. The first one is next.
-//
-// A run waiting for its first turn is held back while another run of its
-// directory is resuming, so that run finds its files as it left them. Nobody
-// waits for a held-back run, or the queue would stop: the resuming run is
-// often behind it.
-//
-// A ticket without a directory is from an rr that waits for every ticket
-// ahead of it, held back or not. Behind a held-back one it can't move, so
-// waiting for it would leave all three waiting on each other.
-func contenders(live []ticketPlace) []ticketPlace {
-	resuming := resumingDirs(live)
-	ready := make([]ticketPlace, 0, len(live))
-	heldBackAhead := false
-	for _, place := range live {
-		switch {
-		case !place.resuming && resuming[place.dirHash]:
-			heldBackAhead = true
-		case place.dirHash == "" && heldBackAhead:
-		default:
-			ready = append(ready, place)
-		}
-	}
-	return ready
-}
-
-// resumingDirs returns the hashes of the directories that have a run waiting
-// to take the host back.
-func resumingDirs(live []ticketPlace) map[string]bool {
-	dirs := make(map[string]bool)
-	for _, place := range live {
-		if place.resuming {
-			dirs[place.dirHash] = true
-		}
-	}
-	return dirs
-}
-
-// liveTickets refreshes own (if it has a place) and returns the live tickets
-// in line order, deleting expired ones, all in one round trip. Tickets of runs
-// on this machine that were killed don't have to expire first.
-func (a *asker) liveTickets(cfg config.LockConfig, own *Ticket) ([]ticketPlace, error) {
-	cmd := fmt.Sprintf("q=%q\n", queueDir(cfg))
-	if own != nil && own.name != "" {
-		// Our ticket can be gone if another run expired it (this machine
-		// slept). It comes back in its old place, with its content.
-		cmd += "content=" + util.ShellQuote(own.content) + "\n" + fmt.Sprintf("own=%q\n", own.name) +
-			`if [ -s "$q/$own" ]; then touch "$q/$own"; else mkdir -p "$q" && printf '%s\n' "$content" > "$q/$own"; fi` + "\n"
-	}
-	cmd += eachTicket(`printf '%s\n' "$n"`, `rm -f "$q/$n"`)
-	answer, err := a.ask(cmd)
-	if err != nil {
-		return nil, err
-	}
-
-	var live []ticketPlace
-	var ended []string
-	for _, name := range strings.Split(string(answer.Stdout), "\n") {
-		place, ok := parseTicketName(name)
-		switch {
-		case !ok:
-		case place.ended:
-			ended = append(ended, `"$q"/`+util.ShellQuote(name))
-		default:
-			live = append(live, place)
-		}
-	}
-	if len(ended) > 0 {
-		answer, err := a.ask(fmt.Sprintf("q=%q; rm -f %s", queueDir(cfg), strings.Join(ended, " ")))
-		if err != nil || answer.ExitCode != 0 {
-			debugf("couldn't remove the tickets of dead runs on %s: exitCode=%d, stderr=%q, err=%v",
-				a.conn.Name, answer.ExitCode, string(answer.Stderr), err)
-			if a.noAnswer != nil {
-				return nil, a.noAnswer
-			}
-		}
-	}
-	sort.Slice(live, func(i, j int) bool { return live[i].name < live[j].name })
-	return live, nil
-}
-
 // eachTicket is a shell loop over the queue dir $q that runs onLive or
 // onExpired for each file, with its name in $n. It has to work in dash, bash
 // and zsh, with GNU and BSD tools.
 //
 // A ticket from the future is one written before the host's clock was set
 // back, so it's as dead as an old one: a live one is touched every poll.
+//
+// It always succeeds. A file that can't be removed, or that's in the place of
+// the queue, says nothing about the rest of the command.
 func eachTicket(onLive, onExpired string) string {
 	return fmt.Sprintf(`now=$(date +%%s)
 LC_ALL=C ls "$q" 2>/dev/null | while IFS= read -r n; do
@@ -314,7 +232,7 @@ LC_ALL=C ls "$q" 2>/dev/null | while IFS= read -r n; do
   case "$m" in (''|*[!0-9]*) m=0;; esac
   age=$((now - m))
   if [ "$age" -gt %[1]d ] || [ "$age" -lt -%[1]d ]; then %[3]s; else %[2]s; fi
-done`, int(ticketTTL.Seconds()), onLive, onExpired)
+done || true`, int(ticketTTL.Seconds()), onLive, onExpired)
 }
 
 // Exit codes of a claim that resumeGuard stepped in on.
@@ -327,8 +245,8 @@ const (
 // if another run of dir is waiting to resume, it removes the lock again and
 // exits with gaveLockBack, or with cantGiveLockBack if the removal fails.
 //
-// mustWait already checked the queue, but a round trip earlier, and the
-// holder may have yielded in between. A resuming run writes its ticket before
+// The run already checked the queue (see hostState.admit), but a round trip
+// earlier, and the holder may have yielded in between. A resuming run writes its ticket before
 // it lets go of the lock, so once we hold the lock the ticket is there to
 // see. It has to come after the claim, not after the mkdir: until info.json
 // is written the dir may be another run's (see claimLock).

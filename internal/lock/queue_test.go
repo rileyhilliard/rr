@@ -176,10 +176,19 @@ func TestAcquire_WorksWithoutAQueue(t *testing.T) {
 	require.NoError(t, held.Release())
 }
 
+// pollWith tries for the free lock with ticket, as a waiting run does on each
+// poll, and gives it up again.
+func pollWith(t *testing.T, conn *host.Connection, cfg config.LockConfig, ticket *Ticket) {
+	t.Helper()
+	held, err := TryAcquire(conn, cfg, "poll", WithTicket(ticket))
+	require.NoError(t, err)
+	require.NoError(t, held.Release())
+}
+
 // A run whose ticket expired while its machine slept gets its old place back
 // on the next poll, ahead of runs that joined later, and still says who it
 // is. The same goes for a ticket that lost its content, or its whole dir.
-func TestMustWait_RestoresLostTicket(t *testing.T) {
+func TestTicket_LostOneIsRestored(t *testing.T) {
 	tests := []struct {
 		name string
 		lose func(t *testing.T, path string)
@@ -198,7 +207,7 @@ func TestMustWait_RestoresLostTicket(t *testing.T) {
 			require.NotEmpty(t, before)
 
 			tt.lose(t, path)
-			assert.False(t, background(conn).mustWait(cfg, ticket))
+			pollWith(t, conn, cfg, ticket)
 
 			after, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -209,14 +218,14 @@ func TestMustWait_RestoresLostTicket(t *testing.T) {
 }
 
 // Polling keeps a waiting run's ticket alive.
-func TestMustWait_RefreshesTicket(t *testing.T) {
+func TestTicket_PollingRefreshesIt(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
 	ticket := JoinQueue(t.Context(), conn, cfg, "make test")
 	path := filepath.Join(queueDir(cfg), ticket.name)
 	old := time.Now().Add(-ticketTTL + 5*time.Second)
 	require.NoError(t, os.Chtimes(path, old, old))
 
-	assert.False(t, background(conn).mustWait(cfg, ticket))
+	pollWith(t, conn, cfg, ticket)
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -265,6 +274,7 @@ func TestJoinQueue_TicketSaysWhoWaitsAndWhere(t *testing.T) {
 		"hostname": hostname,
 		"command":  "rr test",
 		"dir":      "/srv/rr/repo",
+		"real_dir": "/srv/rr/repo",
 		"pid":      float64(os.Getpid()),
 	}, content)
 }
