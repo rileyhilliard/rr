@@ -237,7 +237,7 @@ Depends on: phase 2
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | a | M | internal/cli/loadbalance.go, internal/cli/loadbalance_wait.go, internal/cli/loadbalance_slots_unix_test.go, internal/cli/loadbalance_test.go, internal/cli/loadbalance_wait_test.go, internal/cli/workflow.go, internal/cli/lock_wait.go | plans/rfc-host-slots.md, internal/lock/usage.go, internal/lock/queue.go | | opus | merged | deliver/host-slots-3a | its tests pass |
 | b | L | internal/parallel/, internal/cli/parallel.go, internal/cli/parallel_pull.go, internal/cli/parallel_test.go, internal/cli/parallel_slots_unix_test.go | plans/rfc-host-slots.md, internal/parallel/schedule.go, internal/parallel/host_loop.go, internal/lock/slots.go | | opus | merged | deliver/host-slots-3b | its tests pass |
-| c | M | tests/integration/ | plans/rfc-host-slots.md, tests/integration/README.md, tests/integration/parallel_yield_test.go | | opus | running | deliver/host-slots-3c | its tests pass |
+| c | M | tests/integration/ | plans/rfc-host-slots.md, tests/integration/README.md, tests/integration/parallel_yield_test.go | | opus | merged | deliver/host-slots-3c | its tests pass |
 
 #### Lane a brief
 
@@ -319,6 +319,8 @@ Depends on: phase 3
 - 2a's follow-up (f43d66d) and 3b (67c7eff) merged. 3b's choices: with locking off a host runs one subtask at a time; `Demand` is asked before a freed slot is used again and every 5s; stops go in turns of 700ms; a host's `exec_s` counts overlap once.
 - Decided: `slots: 0` stays silent in `rr host list` and `rr ps`, as other invalid host settings do there; `rr run` and `rr doctor` report it.
 - The stress test for kills flaked when a kill left `removing.<n>`, which blocks for a minute, as it did before slots. The test now shortens that.
+- 3c merged (ec2d3d3). It deleted two mocked integration tests that the new host read can't answer. Choosing between two hosts isn't in the integration tests: it needs a second SSH server, and the pool tests in internal/cli cover it.
+- The full gate passed at 15f4ccd. Final review, split in three: 7 blocks and 14 follow-ups. All go to fix lanes, except that `--tag` keeps picking one host (documented).
 
 ## Follow-ups
 
