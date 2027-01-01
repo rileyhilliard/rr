@@ -129,6 +129,8 @@ func TestAdmit(t *testing.T) {
 		{"free, wants it idle", freeHost(), with(newcomer(x, 4), idleOnly), mayGo},
 		{"one run has it", wholeHost(), newcomer(x, 4), WaitHeld},
 		{"shared, wants it idle", sharedHost([]string{y}), with(newcomer(x, 4), idleOnly), WaitHeld},
+		{"shared and full, wants it idle", sharedHost(full), with(newcomer(x, 4), idleOnly), WaitFull},
+		{"shared with its directory in use, wants it idle", sharedHost([]string{x}), with(newcomer(x, 4), idleOnly), WaitSameDir},
 
 		{"shared with free slots", sharedHost([]string{y}), newcomer(x, 4), mayGo},
 		{"shared, last slot", sharedHost(full[:3]), newcomer(x, 4), mayGo},
