@@ -321,6 +321,8 @@ Depends on: phase 3
 - The stress test for kills flaked when a kill left `removing.<n>`, which blocks for a minute, as it did before slots. The test now shortens that.
 - 3c merged (ec2d3d3). It deleted two mocked integration tests that the new host read can't answer. Choosing between two hosts isn't in the integration tests: it needs a second SSH server, and the pool tests in internal/cli cover it.
 - The full gate passed at 15f4ccd. Final review, split in three: 7 blocks and 14 follow-ups. All go to fix lanes, except that `--tag` keeps picking one host (documented).
+- The three review fix lanes are merged (938bd45, 0726541, and the CLI lane). Their diffs were read by the orchestrator instead of a fix review by an agent; the second QA run works on that build (rr-dev4).
+- First QA run (rr-dev3, about 450 runs): no slot or directory used twice, nothing failed from running at once. Its seven findings go to three lanes: logins and logs, waiting texts and events, sync/config/listings. Decided: a host with N slots gets N times the login allowance, at most 5 times; keep_runs leaves logs alone for an hour; a sync after another checkout used the directory compares checksums.
 
 ## Follow-ups
 
