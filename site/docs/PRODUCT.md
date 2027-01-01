@@ -38,7 +38,7 @@ Each section answers one visitor question.
    - The **Monitor stage** (see Design): a recreation of `rr monitor` replaying a real parallel test run across three hosts, with the `rr test` transcript beneath it.
 2. **"Why would I need this?"** The README problem in three concrete lines: agents in separate worktrees on one laptop fail tests over CPU, ports and test databases.
 3. **"What if two agents hit it at once?"** The **Queue board**, a host table where you can press "Add agent" (up to 4 agents on 3 hosts). This is the real `findAvailableHost` behavior (`internal/cli/loadbalance.go`):
-   - A new agent takes the next unlocked host in `hosts:` order.
+   - A new agent takes the next unlocked host in `hosts:` order. The board shows hosts with one slot, the default.
    - When every host is locked, it shows the real wait message (`waitMessage`, "All hosts locked; waiting up to 5m") and the `lock`/`waiting` JSON event.
    - When a run finishes, the agent that has waited longest gets that host (it checks every 2s, `roundRobinWait`).
    - This is a table, not lanes, so it doesn't repeat Steamfield's `RrDemo`.
