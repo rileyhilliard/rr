@@ -120,7 +120,7 @@ A single run with several hosts passes over a host whose lock it can't take in t
 
 rr limits how often it logs in to a host from this machine, over all rr processes, so that a loop can't overload it:
 
-- After 20 logins to a host within a minute, the next ones wait their turn, one every 3 seconds. The command then runs as usual. rr says so once per host, with a `connect` `waiting` event:
+- After 20 logins to a host within a minute, the next ones log in one every 3 seconds, in the order they came. A host with `slots` gets 20 for each slot, up to 100, and a shorter gap to match. The command then runs as usual. rr says so once per host, with a `connect` `waiting` event:
 
   ```json
   {"type":"phase","phase":"connect","status":"waiting","host":"mini-lan","details":{"message":"Waiting 3s before logging in to mini-lan: rr has logged in 20 times in the last minute. To run several commands on a host, join them in one 'rr run', which logs in once."}}
