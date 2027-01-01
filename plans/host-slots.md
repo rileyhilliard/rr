@@ -236,7 +236,7 @@ Depends on: phase 2
 | Lane | Size | Owns files | Reads | Tests | Model | Status | Branch | Done when |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | a | M | internal/cli/loadbalance.go, internal/cli/loadbalance_wait.go, internal/cli/loadbalance_slots_unix_test.go, internal/cli/loadbalance_test.go, internal/cli/loadbalance_wait_test.go, internal/cli/workflow.go, internal/cli/lock_wait.go | plans/rfc-host-slots.md, internal/lock/usage.go, internal/lock/queue.go | | opus | merged | deliver/host-slots-3a | its tests pass |
-| b | L | internal/parallel/, internal/cli/parallel.go, internal/cli/parallel_pull.go, internal/cli/parallel_test.go, internal/cli/parallel_slots_unix_test.go | plans/rfc-host-slots.md, internal/parallel/schedule.go, internal/parallel/host_loop.go, internal/lock/slots.go | | opus | running | deliver/host-slots-3b | its tests pass |
+| b | L | internal/parallel/, internal/cli/parallel.go, internal/cli/parallel_pull.go, internal/cli/parallel_test.go, internal/cli/parallel_slots_unix_test.go | plans/rfc-host-slots.md, internal/parallel/schedule.go, internal/parallel/host_loop.go, internal/lock/slots.go | | opus | merged | deliver/host-slots-3b | its tests pass |
 | c | M | tests/integration/ | plans/rfc-host-slots.md, tests/integration/README.md, tests/integration/parallel_yield_test.go | | opus | running | deliver/host-slots-3c | its tests pass |
 
 #### Lane a brief
