@@ -209,12 +209,15 @@ func putRsyncOnPath(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// wholeHost is the RemovalGuard of a run that has the host to itself.
+func wholeHost(_, script string, _ int) string { return script }
+
 // The prune after a sync only warns when it fails, but not about a lost host.
 func TestSync_LostHostWhilePruning(t *testing.T) {
 	f := newPruneHost(t)
 	putRsyncOnPath(t)
 	f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), listScript}
-	err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{HoldsLock: true})
+	err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{GuardRemoval: wholeHost})
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 }
 
@@ -227,11 +230,12 @@ func TestSync_PrunesOnlyWithTheLock(t *testing.T) {
 			gone := f.goneWorktree(t, "gone")
 			putRsyncOnPath(t)
 			var pruned []PrunedDir
+			opts := &SyncOptions{Pruned: func(p PrunedDir) { pruned = append(pruned, p) }}
+			if holdsLock {
+				opts.GuardRemoval = wholeHost
+			}
 
-			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{
-				HoldsLock: holdsLock,
-				Pruned:    func(p PrunedDir) { pruned = append(pruned, p) },
-			})
+			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, opts)
 
 			require.NoError(t, err)
 			if !holdsLock {
@@ -240,6 +244,126 @@ func TestSync_PrunesOnlyWithTheLock(t *testing.T) {
 				return
 			}
 			assert.Equal(t, []PrunedDir{{Dir: f.parent + "/" + gone, Reason: PruneWorktreeGone}}, pruned)
+			waitForEmptyTrash(t, f.parent)
+		})
+	}
+}
+
+// Another run can sync to a directory after it was listed and be done with it
+// before its turn comes. Nobody uses it then, but it isn't garbage any more.
+func TestPrune_KeepsADirectorySyncedMeanwhile(t *testing.T) {
+	deleted := filepath.Join(t.TempDir(), "deleted")
+	old := SourceMarker{SourcePath: deleted, MachineID: util.MachineID(), SyncedAt: time.Now().Add(-time.Hour)}
+	old.Hostname, _ = os.Hostname()
+	for name, before := range map[string]*SourceMarker{"it had a marker": &old, "it had none": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newPruneHost(t)
+			first, second := f.goneWorktree(t, "a"), f.goneWorktree(t, "b")
+			reused := filepath.Join(f.parent, second)
+			if before != nil {
+				writeMarkerFile(t, filepath.Join(f.parent, first), *before)
+				writeMarkerFile(t, reused, *before)
+			}
+			syncNow := func(_, script string, _ int) string { // as soon as the first one goes
+				fresh := old
+				fresh.SyncedAt = time.Now()
+				writeMarkerFile(t, reused, fresh)
+				return script
+			}
+
+			pruned, _, err := f.prune(t, PruneOptions{Requested: true, GuardRemoval: syncNow})
+
+			require.NoError(t, err)
+			require.Len(t, pruned, 1)
+			assert.Equal(t, f.parent+"/"+first, pruned[0].Dir)
+			assert.FileExists(t, filepath.Join(reused, sourceMarkerFile))
+		})
+	}
+}
+
+// A marker that can't be read by the time the directory's turn comes may be a new
+// one.
+func TestPrune_KeepsADirectoryWhoseMarkerCannotBeRead(t *testing.T) {
+	old := SourceMarker{SourcePath: filepath.Join(t.TempDir(), "deleted"), MachineID: util.MachineID(), SyncedAt: time.Now().Add(-time.Hour)}
+	old.Hostname, _ = os.Hostname()
+	for _, had := range []bool{true, false} {
+		t.Run(fmt.Sprintf("it had one before: %v", had), func(t *testing.T) {
+			f := newPruneHost(t)
+			dir := filepath.Join(f.parent, f.goneWorktree(t, "a"))
+			if had {
+				writeMarkerFile(t, dir, old)
+			}
+			closeIt := func(_, script string, _ int) string {
+				writeMarkerFile(t, dir, old)
+				require.NoError(t, os.Chmod(filepath.Join(dir, sourceMarkerFile), 0))
+				return script
+			}
+			pruned, _, err := f.prune(t, PruneOptions{Requested: true, GuardRemoval: closeIt})
+			require.NoError(t, err)
+			assert.Empty(t, pruned)
+			assert.DirExists(t, dir)
+		})
+	}
+}
+
+// rr writes small markers. A huge one is somebody else's file, and the directory
+// stays.
+func TestPrune_HugeMarker(t *testing.T) {
+	f := newPruneHost(t)
+	dir := filepath.Join(f.parent, f.goneWorktree(t, "a"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, sourceMarkerFile), []byte(`{"source_path": "`+strings.Repeat("x", 2<<20)+`"}`), 0o644))
+	padded := filepath.Join(f.parent, f.goneWorktree(t, "b"))
+	old := SourceMarker{SourcePath: filepath.Join(t.TempDir(), "deleted"), MachineID: util.MachineID(), SyncedAt: time.Now().Add(-time.Hour)}
+	old.Hostname, _ = os.Hostname()
+	data, err := json.Marshal(old)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(padded, sourceMarkerFile), append(data, strings.Repeat(" ", 2<<20)...), 0o644))
+
+	pruned, _, err := f.prune(t, PruneOptions{Requested: true})
+	require.NoError(t, err)
+	require.Len(t, pruned, 1)
+	assert.Equal(t, padded, pruned[0].Dir)
+	assert.DirExists(t, dir)
+}
+
+// On a host that several runs share, a sync passes over the directories of the
+// others: that's neither a removal nor a problem.
+func TestSync_LeavesDirectoriesOfOtherRuns(t *testing.T) {
+	tests := []struct {
+		name  string
+		guard string // runs before the script; %[1]s is the directory and %[2]d says it's in use
+		left  bool   // whether the directory is still there
+	}{
+		{"another run uses it", `case %[1]s in (*@b) exit %[2]d;; esac`, true},
+		{"another run just removed it", `case %[1]s in (*@b) rmdir %[1]s;; esac; : %[2]d`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPruneHost(t)
+			putRsyncOnPath(t)
+			first, others, last := f.goneWorktree(t, "a"), f.goneWorktree(t, "b"), f.goneWorktree(t, "c")
+			var pruned []PrunedDir
+			var warnings []SyncWarning
+
+			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{
+				GuardRemoval: func(target, script string, inUse int) string {
+					return fmt.Sprintf(tt.guard, target, inUse) + "\n" + script
+				},
+				Pruned: func(p PrunedDir) { pruned = append(pruned, p) },
+				Warn:   func(w SyncWarning) { warnings = append(warnings, w) },
+			})
+
+			require.NoError(t, err)
+			assert.Empty(t, warnings)
+			assert.Equal(t, []PrunedDir{
+				{Dir: f.parent + "/" + first, Reason: PruneWorktreeGone},
+				{Dir: f.parent + "/" + last, Reason: PruneWorktreeGone},
+			}, pruned)
+			left := []string{trashName(), config.ProjectName()}
+			if tt.left {
+				left = append(left, others)
+			}
+			assert.ElementsMatch(t, left, dirNames(t, f.parent))
 			waitForEmptyTrash(t, f.parent)
 		})
 	}
@@ -291,6 +415,10 @@ func TestListRemoteDirs(t *testing.T) {
 
 		dirs, trash, err := listRemoteDirs(conn, parent)
 		require.NoError(t, err)
+		for i := range dirs {
+			assert.Equal(t, dirs[i].marker != nil || dirs[i].name == "nul", dirs[i].markerText != "", dirs[i].name)
+			dirs[i].markerText = ""
+		}
 		assert.ElementsMatch(t, []syncedDir{
 			{name: "plain"},
 			{name: "with marker", marker: &marker},

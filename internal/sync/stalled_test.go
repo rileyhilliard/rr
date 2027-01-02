@@ -39,9 +39,10 @@ func TestHungHostEndsShortCommands(t *testing.T) {
 			return err
 		},
 		"create the directory": ensureRemoteDir,
-		"write the marker":     func(c *host.Connection) error { return writeSourceMarker(c, t.TempDir(), true, false) },
+		"write the marker":     func(c *host.Connection) error { return writeSourceMarker(c, t.TempDir(), true, destination{}) },
 		"move a directory to the trash": func(c *host.Connection) error {
-			return moveToTrash(c, "~/rr", "app", "old")
+			_, err := moveToTrash(c, "~/rr", "app", syncedDir{name: "old"}, nil)
+			return err
 		},
 		"list the directories": func(c *host.Connection) error { _, _, err := listRemoteDirs(c, "~/rr"); return err },
 	} {
@@ -108,7 +109,7 @@ func TestPruneAfterSync_KeepsASlowHostAndReportsAHungOne(t *testing.T) {
 
 func TestPruneDirs_AsksAHungHostOnce(t *testing.T) {
 	defer host.SetAliveChecksForTesting(time.Millisecond, 20*time.Millisecond)()
-	garbage := []PrunedDir{{Dir: "~/rr/a"}, {Dir: "~/rr/b"}}
+	garbage := []garbageDir{{listed: syncedDir{name: "a"}}, {listed: syncedDir{name: "b"}}}
 
 	_, err := pruneDirs(&host.Connection{Name: "mini", Client: hungClient{}}, "~/rr", "app", garbage, PruneOptions{})
 

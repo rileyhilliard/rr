@@ -17,6 +17,7 @@ order: 10
 - [Host resolution order](#host-resolution-order)
 - [Sync](#sync)
 - [Lock](#lock)
+- [Running several things on one host](#running-several-things-on-one-host)
 - [Tasks](#tasks)
 - [Requirements](#requirements)
 - [Output](#output)
@@ -88,11 +89,11 @@ logs:
 | `defaults.rewrite_paths` | bool | `true` | Rewrite local absolute paths in commands and task args to their remote equivalents before running. |
 | `defaults.prune_idle_days` | int | `14` | Remove a synced directory from a host after this many days without a sync or `rr exec`. `0` keeps them. See [Remote cleanup](#remote-cleanup). |
 | `logs.dir` | string | `~/.rr/logs` | Where run logs are written (single runs and parallel tasks). |
-| `logs.keep_runs` | int | `10` | Keep this many recent runs per task. `0` disables count-based cleanup. |
+| `logs.keep_runs` | int | `10` | Keep this many recent runs per task name, over all projects, and every run that ended less than an hour ago. `0` disables count-based cleanup. |
 | `logs.keep_days` | int | `0` | Delete logs older than this many days. `0` disables it. |
 | `logs.max_size_mb` | int | `0` | Delete the oldest logs to keep the finished ones under this total size. `0` disables it. |
 
-Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`, that holds only what a run leaves there: a single run's `output.log`, or a parallel run's `summary.json` and the logs it lists. `rr` can't tell your own folder apart if it has such a name and is empty or holds just an `output.log`, so give `logs.dir` a directory of its own. The log of a run that's still going is never deleted. Cleanup leaves other folders and symlinks alone, and also a log directory you put a file of your own in.
+Log cleanup runs after each run, in this order: `max_size_mb`, then `keep_days`, then `keep_runs`. `rr logs` lists log directories and `rr logs clean` applies the policy on demand (`--all` deletes every log directory, `--older 7d` deletes by age). A log directory is any directory in `logs.dir` named `<task>-YYYYMMDD-HHMMSS`, optionally ending in `.N`, that holds only what a run leaves there: a single run's `output.log`, or a parallel run's `summary.json` and the logs it lists. `rr` can't tell your own folder apart if it has such a name and is empty or holds just an `output.log`, so give `logs.dir` a directory of its own. The log of a run that's still going is never deleted. One that ended less than an hour ago can only go because of `max_size_mb`, `--all` or `--older`, so the `log_file` in a result is still there when you read it. Cleanup leaves other folders and symlinks alone, and also a log directory you put a file of your own in.
 
 ### Host fields
 
@@ -124,6 +125,7 @@ hosts:
 | `shell` | string | no | Shell for `rr run` and `rr exec`, ending in a flag (e.g., `zsh -l -c`). Default is `$SHELL -c`. Tasks and `--repeat` don't use it, see [How commands are built](#how-commands-are-built). |
 | `setup_commands` | list | no | Commands to run before each command (e.g., `source ~/.nvm/nvm.sh`). |
 | `require` | list | no | Tools that must exist on this host (verified before running commands). |
+| `slots` | int | no | How many runs, or subtasks of a parallel one, may use this host at once. Default `1`, at most `1000`. Has to be a whole number. See [Running several things on one host](#running-several-things-on-one-host). |
 
 ### SSH connection strings
 
@@ -159,9 +161,9 @@ hosts:
 It's a host like any other:
 
 - **Selection**: it's tried in host order (the project's `hosts:` list, or alphabetical), and `--host dev` and `--tag fast` pick it.
-- **Locking**: it takes the same lock as a remote host, at `<lock.dir>/rr.lock` on this machine, so two `rr` runs don't both land on it. `rr unlock dev` releases it. When it's the only candidate (the project's only host, or picked with `--host` or `--tag`) and it's busy, `rr` waits up to `lock.timeout` (default 5m), as for any single host. When it's one of several hosts and they're all busy, `rr` cycles through them for up to `lock.wait_timeout` (default 5m), then fails. Projects only queue behind each other here when they use the same `lock.dir`, so leave it at the default (or set the same value) in every project that runs on this machine.
-- **A killed `rr` doesn't free it early**: the lock records the process group of the job it's running (`job_pgid` in `info.json`). If `rr` is SIGKILLed, the job keeps running in your checkout, and the lock stays held, and never goes stale, until that job exits. After that, the dead `rr`'s lock is cleared at once, as on any host.
-- **Parallel tasks**: it gets one worker, like each remote host, and takes subtasks from the shared queue.
+- **Locking**: it takes the same lock as a remote host, at `<lock.dir>/rr.lock` on this machine, so two `rr` runs don't both land on it unless it has [`slots`](#running-several-things-on-one-host). `rr unlock dev` releases it. When it's the only candidate (the project's only host, or picked with `--host` or `--tag`) and it's busy, `rr` waits up to `lock.timeout` (default 5m), as for any single host. When it's one of several hosts and they're all busy, `rr` cycles through them for up to `lock.wait_timeout` (default 5m), then fails. Projects only queue behind each other here when they use the same `lock.dir`, so leave it at the default (or set the same value) in every project that runs on this machine.
+- **A killed `rr` doesn't free it early**: the lock records the process group of each job it's running (`jobs` in `info.json`). If `rr` is SIGKILLed, the jobs keep running in your checkout, and the lock stays held, and never goes stale, until the last one exits. After that, the dead `rr`'s lock is cleared at once, as on any host.
+- **Parallel tasks**: it takes subtasks from the shared queue like each remote host, one at a time unless it has `slots`.
 - **Commands**: they're built as for a remote host: `setup_commands` for every command, `shell` for `rr run` and `rr exec`, the host's `env` for tasks (`rr run` doesn't apply host `env` on any host), and the `require:` checks. Like an SSH session, a command starts in your home directory, then `cd`s into the project.
 - **`rr status`, `rr doctor`, `rr monitor`**: it shows as reachable without an SSH probe, doctor's `--path`/`--requirements` checks run on this machine, and the monitor reads its metrics and lock locally.
 
@@ -175,7 +177,7 @@ What's different:
 
 Only one host can be `local`, and it can't be named `local`: that name is what structured output reports for a bare local run (below). Local hosts aren't supported on Windows, since commands run through `/bin/sh`; run `rr` from WSL instead.
 
-Add one with `rr host add --local --name dev` (`--tag` and `--env` work as for a remote host; it can't be combined with `--ssh` or `--dir`). The interactive `rr host add` and `rr init` also offer "This machine" when no host is local yet.
+Add one with `rr host add --local --name dev` (`--tag`, `--env` and `--slots` work as for a remote host; it can't be combined with `--ssh` or `--dir`). The interactive `rr host add` and `rr init` also offer "This machine" when no host is local yet.
 
 **Adding one to an existing setup:** a project without a `hosts:` list uses every global host, in alphabetical order. Adding a local host therefore puts this machine into the rotation of every such project, and first if its name sorts first. Give those projects a `hosts:` list, or pick a name that sorts after your remotes, if you don't want that.
 
@@ -340,7 +342,7 @@ defaults:
 
 ### How commands are built
 
-Every task command, single or parallel, local or remote, runs as one shell command chained with `&&`:
+Every task command, single or parallel, local or remote, runs as one shell command chained with `&&`, with [`RR_SLOT` and `RR_SLOTS`](#give-each-run-its-own-ports-databases-and-files) exported in front of it:
 
 1. `cd` into the project directory (remote runs only).
 2. Each setup command: host `setup_commands`, then `defaults.setup`.
@@ -374,7 +376,7 @@ When you run a command, `rr` determines which host(s) to use in this order:
 
 Exception (local mode): if `.rr.yaml` sets `local_fallback` to `on-unreachable` or `always` and names no `host`/`hosts`, or `local_fallback` is on and no hosts are configured at all, commands run locally without trying any remote host (on the [local host](#local-host) when the global config has one). `--host` or `--tag` overrides local mode. Local-mode runs report `details.reason: "local_mode"` on their connect event (and `details.local_reason` on the result), and `--local` runs report `local_flag`; neither needs any hosts configured.
 
-**Important:** The order of hosts in your `hosts:` list determines priority. The first host is tried first. If it's busy or unreachable, `rr` moves to the next host in the list. This gives you explicit control over which machines are preferred.
+**Important:** The order of hosts in your `hosts:` list determines priority. The first host is tried first. If it's busy or unreachable, `rr` moves to the next host in the list. A free [slot](#running-several-things-on-one-host) on a host that someone uses comes second to a host nobody uses. This gives you explicit control over which machines are preferred.
 
 ```yaml
 # .rr.yaml
@@ -483,7 +485,7 @@ sync:
 | `respect_gitignore` | bool | `true` | Apply the `.gitignore` in the project root (the directory holding `.rr.yaml`) as extra exclude rules. As in git, a pattern with a slash before its end (`docs/build/`) matches only from the root, and one without (`build/`) matches at any depth. Nested `.gitignore` files are not read. Explicit `exclude`/`preserve` patterns take precedence. |
 | `flags` | list | `[]` | Extra flags passed to rsync when syncing. Pulls don't use them, since a `--delete` here would delete local files. |
 | `invalidations` | list | see below | Lockfiles that, when changed, delete remote install directories so they get reinstalled. |
-| `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). |
+| `worktree_isolation` | bool | `true` | Give each linked git worktree its own remote directory (`${PROJECT}` becomes `repo@worktree`). When it's off, or `dir` has no `${PROJECT}`, checkouts replace each other's files there. A sync that follows one from another checkout compares every file's checksum, because two checkouts can have different files of the same size and time. That takes longer than a normal sync. |
 | `prune_worktrees` | bool | `true` | After a sync, remove the remote directories nothing needs any more. See [Remote cleanup](#remote-cleanup). |
 
 `rr sync`, `rr pull` and the sync of a run give up when the host doesn't answer for about a minute. For that `rr` passes `ConnectTimeout`, `ServerAliveInterval` and `ServerAliveCountMax` to rsync's `ssh`, and they win over the ones in your `~/.ssh/config`.
@@ -583,7 +585,7 @@ defaults:
   prune_idle_days: 30
 ```
 
-A sync cleans up only while it holds the host's lock, so not with `lock.enabled: false`.
+A sync cleans up only while it holds the host's lock, so not with `lock.enabled: false`. On a host with [`slots`](#running-several-things-on-one-host) it leaves the directories that other runs are using.
 
 `prune_worktrees: false` in `.rr.yaml` turns cleanup off after this project's syncs and keeps other projects' syncs away from its directories.
 
@@ -601,11 +603,11 @@ rr prune                 # every project host
 rr prune --host m4-mini  # one host
 ```
 
-It takes each host's lock while it works. A host that's running something is left alone and reported as `busy`, and the command exits 1.
+It takes each host for itself while it works, whatever its `slots`. A host that's running something is left alone and reported as `busy`, and the command exits 1.
 
 ## Lock
 
-Distributed locking prevents multiple `rr` instances from running on the same host simultaneously.
+The lock decides who may use a host: one run at a time, or as many as the host has [`slots`](#running-several-things-on-one-host).
 
 ```yaml
 lock:
@@ -632,12 +634,13 @@ lock:
 3. If another instance holds the lock, `rr` waits up to `timeout`, retrying every 2 seconds. It reports the holder once when the wait starts (a `lock` `waiting` event, or the spinner text with `--pretty`). Ctrl+C or SIGTERM stops the wait: nothing runs, and `rr` exits 130 with `INTERRUPTED`
 4. If the holder's heartbeat is older than `stale`, by the host's clock, the lock is considered abandoned and taken over with a warning. If the holder's command still runs on the host, it's stopped first (SIGTERM, then SIGKILL after 3 seconds)
 5. If the holder is an `rr` process on this machine that is no longer running, the lock is taken without waiting for `stale`, as soon as nothing it started runs on the host any more. On a [local host](#local-host), the lock also records the job's process group, and it stays held (and never goes stale) while that job is still running
-6. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. `rr pull` on its own doesn't take the lock
-7. A parallel or sharded run holds a host only while it has something to run there, and lets waiting runs in after each subtask. See [Sharing hosts between runs](#sharing-hosts-between-runs)
+6. On a host with `slots`, each run has its own place in the lock, with its own heartbeat. When one of them dies or goes stale, only that run is taken over, and the others keep going
+7. The lock is released when the command finishes, or, with `pull:` or `--pull`, once the files have been pulled. `rr pull` on its own doesn't take the lock
+8. A parallel or sharded run holds a host only while it has something to run there, and lets waiting runs in after each subtask. See [Sharing hosts between runs](#sharing-hosts-between-runs)
 
 Waiting runs queue: when the lock frees, the run that has waited longest gets it, and a run that just arrived goes to the back. With several hosts, a run queues on each busy one and leaves the others once it gets one. A killed run loses its place at once for other runs on its machine, and after 20 seconds for the rest. rr 0.30 and older don't queue, so they can still get in early on a host you share with them.
 
-`rr ps` shows who holds each host and which runs are waiting for it, in order. It only reads, so it's safe to run at any time. `rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock.
+`rr ps` shows who holds each host and which runs are waiting for it, in order. It only reads, so it's safe to run at any time. `rr unlock [host]` (or `rr unlock --all`) force-releases a stuck lock, for every run that has the host. `--slot N` releases only the run in that slot.
 
 ### When a run loses its lock
 
@@ -645,7 +648,7 @@ A laptop that sleeps for longer than `stale` stops sending heartbeats, so anothe
 
 - It emits a `lock` `warn` event, and the result has `lock_lost: true`. A parallel run lists the subtasks this happened to in `lock_lost_tasks`, including ones that passed.
 - If the command failed, `details.error` is `LOCK_HELD`, because the other run most likely stopped it. Run it again.
-- In a parallel run, the host takes no more subtasks, and the ones it hasn't started move to the remaining hosts. The subtask that was running there keeps its result: it can still pass, and if it fails, its error is `LOCK_HELD`.
+- In a parallel run, the host starts nothing more until the run has the lock again, for which it waits in line like any other. Meanwhile the remaining hosts can take its subtasks. The ones that were running there keep their result: they can still pass, and if one fails, its error is `LOCK_HELD`.
 
 `rr unlock` on a host that's in use has the same effect, except that it doesn't stop the command that's running there.
 
@@ -658,19 +661,20 @@ A parallel or sharded run doesn't keep a host for its whole length:
 - After each subtask, rr checks whether a run from another directory is waiting for that host. If so, that run goes first, and this one gets in line behind it for its next subtask. A short test run waits for the subtask that's in progress, not for the rest of a long suite.
 - While it waits, the run's other hosts carry on with its remaining subtasks. rr syncs the host again only if another run replaced the project's files there in the meantime.
 - A host with nothing left to run is released right away, even if other hosts are still busy.
+- On a host with [`slots`](#running-several-things-on-one-host), a waiting run often just takes a free one. If there's none, this run gives one back after a subtask, and lets go of the whole host only for a run that needs it empty.
 
-When a run lets others in, it emits a `lock` `yielded` event with their details in `holders`. `--pretty` prints a line instead. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host.
+When a run lets go of a host for others, it emits a `lock` `yielded` event. Its `holders` are the runs that have the host by then, and the one that goes next if it hasn't started yet. That one comes last and has no `held_slots`. `--pretty` prints a line instead. A run that gives back one of its slots and keeps another emits nothing, because it goes on there. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host, even if the host has free slots.
 
-A single command holds its host until it ends. If a suite takes minutes and blocks others, split it with [`shards`](#sharded-task).
+A single command holds its host, or its slot, until it ends. If a suite takes minutes and blocks others, split it with [`shards`](#sharded-task).
 
 ### Load balancing with multiple hosts
 
 When multiple hosts are configured, `rr` distributes work automatically:
 
-1. Tries each host with a non-blocking lock check
-2. If a host is locked, immediately tries the next host
+1. Tries each host with a non-blocking lock check, and takes the first one that nobody uses
+2. If there's none, takes the first host with a free [slot](#running-several-things-on-one-host). An exclusive run skips this step
 3. Locks held by dead processes on this machine are reclaimed automatically
-4. If all hosts are locked, what happens depends on `local_fallback`:
+4. If no host can take the run, what happens depends on `local_fallback`:
    - `always`: runs locally right away with a loud warning (and `details.fallback` in structured output). If any lock holder is on this same machine (likely your own other run), it first waits up to `wait_timeout` for a host to free up.
    - `never` / `on-unreachable`: waits up to `wait_timeout`, cycling through the hosts, then fails with the lock holders listed. The wait emits a `connect` `waiting` event naming the holders, and Ctrl+C stops it with `INTERRUPTED` (exit 130) without falling back
    - If this machine's [local host](#local-host) is locked, whether or not it's one of the hosts tried, `rr` waits and fails as with `never`, whatever `local_fallback` says
@@ -691,7 +695,221 @@ lock:
   enabled: false
 ```
 
-Syncs don't [clean up the host](#remote-cleanup) then, because rr can't tell whether another run is using a directory. Run `rr prune` when nothing else uses the host.
+Syncs don't [clean up the host](#remote-cleanup) then, because rr can't tell whether another run is using a directory. Run `rr prune` when nothing else uses the host. A host's `slots` have no effect either, since the lock is what hands them out.
+
+## Running several things on one host
+
+A host takes one run at a time by default. With `slots`, it takes several:
+
+```yaml
+# ~/.rr/config.yaml
+hosts:
+  runner:
+    ssh: [runner.example.com]
+    dir: ~/rr/${PROJECT}
+    slots: 4        # Up to 4 runs or subtasks at once. Default 1
+```
+
+The usual reason is several coding agents, each in its own git worktree, that wait in line on a machine with cores and memory to spare. Each worktree already syncs to its own directory on the host, so with `slots` their runs can go at the same time. Subtasks and shards of one run use free slots too.
+
+Before you set `slots`, update rr on every machine that uses the host. An older rr doesn't know about slots:
+
+- It needs the host empty, so it waits for every run that shares it, and no new run passes it while it waits.
+- If every run on a shared host has stopped sending heartbeats (each laptop is asleep, say), an older rr takes the host without stopping the commands they left running. Its own command then runs next to them.
+
+`slots` only gives out places on a host. Runs that share one still share its CPU, memory, ports and databases.
+
+To turn it on for a project that has always had its hosts to itself:
+
+1. Check that two runs of it can overlap. Give each its own [ports, databases and files](#give-each-run-its-own-ports-databases-and-files), and [each shard its own output paths](#parallel-and-sharded-tasks).
+2. Move installs out of `defaults.setup` and a host's `setup_commands`, into the [`setup`](#setup-phase-once-per-host) of each task. Those two run before every command, so two shards would install into the same directory at once. A task's `setup` runs once per host.
+3. Mark what can't share a host [`exclusive`](#take-the-whole-host).
+4. [Choose a number](#choose-the-number-of-slots) and set `slots` to it on every machine that uses the host.
+5. Start two runs at once from two git worktrees, and compare their times and failures with a run alone.
+
+### When slots help
+
+rr takes an idle host first, so runs share one only when every host they can use is busy. The choice is between sharing a host and waiting for it.
+
+They help when one run leaves most of the machine idle: a suite that waits for a browser, a database or the network, one that uses a few cores, or the short filtered runs that agents start while they work. In our tests, two browser suites at once each took 7% longer than alone, and a short run beside a long one didn't have to wait minutes for it to end.
+
+They help little when one run already uses every core, as Vitest, `go test` and `pytest -n auto` do. Two of those at once each took 45 to 90% longer. Both are done a bit sooner than one after the other, but the first one is done much later, and tests with tight timeouts can start to fail. [Divide the cores](#divide-the-cores) between them, or mark such a suite [`exclusive`](#take-the-whole-host) with `exclusive_with_args: false`, so that only the short runs share.
+
+### Choose the number of slots
+
+Run the suite once with nothing else on the host, and read `details.load` in the result. `cpu_avg_pct`, `cpu_peak_pct` and `mem_peak_pct` are percentages of the whole machine. (A run of less than about 10 seconds has no `load`.) Memory is the harder limit: a host that runs out of it kills processes or stops answering. Leave some of both free for the peaks.
+
+Two things don't show in `mem_peak_pct`. A container or a systemd slice can have a memory limit of its own below what the machine has. At systemd's `MemoryHigh` nothing is killed, and everything in the slice slows down until it seems to hang. On Linux, `systemctl show user-$(id -u).slice -p MemoryHigh -p MemoryMax` shows the limits of your login. And where `/tmp` is a tmpfs, the files in it take memory too.
+
+Suites that each fit can still be too much together. Two copies of a suite that peaks at 60% of the memory bring a host to a standstill, and every other run on it too. So measure each heavy suite before you let it share, and make the ones that take more than half of the memory [exclusive](#take-the-whole-host).
+
+Start with `slots: 2`, watch `rr monitor` while two runs overlap, and raise it if there's room.
+
+Use the same number on every machine that shares the host. Runs with different numbers [wait for each other](#who-waits-for-whom).
+
+`slots` also raises the limit on SSH logins. rr logs in to a host 20 times a minute from one machine before it [spreads logins out](troubleshooting.md#waiting-3s-before-logging-in-to-x). With `slots` it's 20 for each slot, up to 100.
+
+### Give each run its own ports, databases and files
+
+rr sets two variables for every command it runs, before any setup command:
+
+| Variable | Value |
+|----------|-------|
+| `RR_SLOT` | The slot this run or subtask has, from 0. Nothing else on the host has the same one at the same time, in any project |
+| `RR_SLOTS` | How many slots the host has: its `slots`, or 1 when the run has the host to itself |
+
+They're there on every host, with or without `slots`, so a task can rely on them. They win over an `env:` entry of the same name.
+
+**For ports, let the system pick one if you can.** A server that listens on port 0 gets a free port, and testcontainers and most test frameworks do that by themselves. It works for any number of runs, also next to processes that rr knows nothing about. Use `RR_SLOT` where something has to know the name or number before the process starts: a port in a config file, a database that stays between runs, a cache directory.
+
+
+```yaml
+tasks:
+  # A port that has to be known up front: 5400 in slot 0, 5401 in slot 1
+  test-web:
+    run: npx vitest run {args}
+    env:
+      PORT: "$((5400 + RR_SLOT))"
+
+  # A database: app_test_0, app_test_1
+  test-api:
+    run: createdb "app_test_$RR_SLOT" 2>/dev/null; uv run pytest {args}
+    env:
+      DATABASE_URL: "postgres://localhost/app_test_$RR_SLOT"
+
+  # A temp directory
+  test-cli:
+    run: mkdir -p "/tmp/app-$RR_SLOT" && TMPDIR="/tmp/app-$RR_SLOT" go test ./cmd/... {args}
+```
+
+- **Create what belongs to one slot in `run`, not in `setup`.** `setup` runs once per host and run, not once per slot, so keep it to what all slots share, such as installing dependencies. It can run while other runs are testing. If it has to prepare every slot, `RR_SLOTS` says how many there are. In a parallel run that's always the host's `slots`, even when the first subtask there is exclusive.
+- **A fixed port can make a test pass that should fail.** When the second server can't get the port, its tests talk to the first one, which runs another checkout's code. Make the server fail the run when its port is taken. In Playwright that's `reuseExistingServer: false`.
+- **Look for what tools share behind your back.** `npx` and `bunx` can unpack a package into a directory that every run of the user shares, and some dev servers open a second port for debugging. Install such a tool as a dependency, and mark the task `exclusive` if it still clashes.
+- **A slot keeps what its last run left.** The next run in slot 1 finds the same database and temp directory, so clean up at the start of a run.
+- **Tasks in a `parallel` group under `depends` share one slot**, because the whole chain is one run. Give each one an offset, such as `$((5400 + RR_SLOT * 10))` and `$((5401 + RR_SLOT * 10))`.
+- **Without a lock the numbers mean nothing.** With `lock.enabled: false`, or for a local run without a [local host](#local-host), they're always 0 and 1.
+
+### Divide the cores
+
+`RR_SLOTS` lets a runner that would use every core take its share:
+
+```yaml
+tasks:
+  test:
+    run: pytest -n $(( $(nproc) / RR_SLOTS )) {args}
+```
+
+On macOS, `sysctl -n hw.ncpu` takes the place of `nproc`. Vitest and Jest have `--maxWorkers` for this, and Go has `-p`.
+
+It goes by how many slots there are, not how many are in use, so a run that's alone on a host with 4 slots still gets a quarter of the cores. In an [exclusive](#take-the-whole-host) run `RR_SLOTS` is 1, and the same command uses all of them.
+
+### Take the whole host
+
+Mark a task that can't share, such as a benchmark or a suite with a fixed port:
+
+```yaml
+tasks:
+  bench:
+    run: go test -bench=. ./...
+    exclusive: true
+```
+
+`--exclusive` does it for one run, and `--exclusive=false` overrides the config:
+
+```bash
+rr run --exclusive "go test -bench=. ./..."
+rr bench --exclusive=false
+```
+
+**A suite that's too heavy to share, and light enough in parts.** `exclusive_with_args: false` keeps the whole suite alone and lets a run with arguments share, since arguments usually pick a few tests:
+
+```yaml
+tasks:
+  test-api:
+    run: pytest {args:-tests} -n $(( $(nproc) / RR_SLOTS ))
+    exclusive: true
+    exclusive_with_args: false
+```
+
+| Command | On a host with `slots: 2` |
+|---------|------|
+| `rr test-api` | has the host alone, with every core |
+| `rr test-api tests/test_users.py` | takes one slot, with half of them |
+
+- rr can't tell a path from an option, so `rr test-api -- -x` shares too, although it runs everything. So does an empty argument. Add `--exclusive` for those.
+- Arguments that don't pick tests don't count on a task with [`shard_with_args: true`](#sharded-task), unless you add `--shards 1`.
+- A run with `depends` ignores its arguments, so it stays exclusive.
+- In a parallel task with `forward_args`, it goes by what reaches each subtask. The stricter of a subtask's own setting and its group's counts.
+
+Mark the suites that need most of the memory this way. A short run waits for an exclusive suite like any other, so leave a long suite that doesn't need the whole host without `exclusive`.
+
+About every exclusive run:
+
+- It waits until the host is empty, and keeps others off it until it ends.
+- New runs don't pass it while it waits, so some slots stay idle until the host is empty. With several hosts, that goes for only one of them. Runs can still join the others.
+- On a parallel or sharded task, `exclusive` goes for each subtask. They then run one at a time on each host.
+- One exclusive task in a `depends` chain makes the whole run exclusive, unless `--skip-deps` or `--from` leaves that task out.
+- On a host with one slot it changes nothing.
+
+`rr tasks` and a task's `--help` say when it's exclusive. So does `--dry-run`, which parallel and sharded tasks have.
+
+### Who waits for whom
+
+A free slot isn't always enough. These runs take turns, however many slots are free:
+
+| Runs | Why |
+|------|-----|
+| Two runs that use the same directory on the host, or one inside the other's. Upper and lower case count as the same | A sync would change files while the other run is testing them |
+| Runs from machines with different `slots` for the host, `slots: 1` included | The first run on an empty host sets the number, and the others wait until it's empty again |
+| A run of an rr without slots, and any other run | It needs the host to itself |
+| An exclusive run, and any other run | The same |
+| Runs that log in to the host as different users | They can't write to each other's lock |
+
+Runs use the same directory when:
+
+- they come from the same checkout. `rr exec` and `rr sync` count too, since they work in that directory
+- they come from worktrees of a project with `sync.worktree_isolation: false`
+- two clones of a repo, or two machines, sync to the same `dir`
+- the host's `dir` has no `${PROJECT}`, so every project lands in one place
+
+To let them overlap, give each its own directory: leave `worktree_isolation` on and use `${PROJECT}` in `dir`. On a [local host](#local-host) every checkout is its own directory already, also when one is inside the other, like a worktree in `.claude/worktrees`.
+
+Runs go in the order they arrived, except that a run that waits for its directory can be passed by runs from other directories. With several hosts, rr prefers one that nobody uses over a free slot on a busy one. `--tag` is the exception: rr takes the first host with that tag that it can connect to, and waits for it if it's busy, even when another one with the tag is free. The message for a waiting run says which of these it waits for, and who has the host. When another run is ahead in line, it names that run and says if it needs the host to itself. `rr ps --pretty` marks such a run with "needs an empty host".
+
+Slots belong to the lock, so projects with different `lock.dir` values don't count each other's runs. Use the same `lock.dir` everywhere, or the default.
+
+### Parallel and sharded tasks
+
+The subtasks of a parallel, sharded or `--repeat` run spread over the hosts first, and then fill the free slots, at most 5 on one host. `max_parallel` limits them over all hosts together. Other runs that wait for a slot get one as soon as a subtask ends. `setup` runs while no subtask of the run is going on that host. So subtasks that each need a [`setup` of their own](#setup-phase-once-per-host) start one after another there.
+
+**This changes existing tasks.** Shards on a host used to run one after another. With `slots` above 1 they overlap, in the same directory, without a change to the project. A tool that empties its output directory when it starts then deletes the files of another shard. Playwright does that twice: the blob reporter empties `blob-report`, and every run empties `test-results`. Give each shard its own:
+
+```yaml
+tasks:
+  e2e:
+    run: PLAYWRIGHT_BLOB_OUTPUT_DIR=blob-report/{shard} npx playwright test --reporter=blob --output=test-results/{shard} --shard={shard}/{shards} {args}
+    shards: 8
+    pull:
+      - blob-report/{shard}/
+```
+
+A command with `{shard}` in it has to say the whole split itself, so this one spells out `--shard`. Use `RR_SLOT` in place of `{shard}` for files you don't need afterwards. If a suite can't be made to overlap, `exclusive: true` brings back one shard at a time per host.
+
+**Pulled files.** rr won't run two subtasks at once on a host when their `pull:` paths could be the same files, since it could fetch a report that's half written. It warns when that held a subtask back. `{shard}` and `{shards}` work in a `pull:`, in `src` and `dest`, so each shard can have a path of its own. Put `{shard}` before the first wildcard, because rr only compares the paths up to there: `reports/{shard}/*.xml` lets shards overlap, and `reports/*-{shard}.xml` doesn't.
+
+rr follows the symlinks that are in your project when the run starts. A path that goes through a link to an absolute path, has a wildcard that matches a link to somewhere else, or has `..` in it, counts as one that could be any file. rr doesn't look for links that exist only on the host, or for hard links. It also can't see a file that two subtasks write and neither pulls. Name it after the shard or the slot.
+
+`--repeat` runs the same command many times in one directory, so its repeats overlap too. Add `--exclusive` if the command can't run beside itself. A task's `pull:` isn't fetched with `--repeat`. Repeats of a task that has one take turns on a host, so that they don't overwrite each other's files.
+
+### See who has a host
+
+`rr ps` lists every run on a host with its slots, how many a new run from your directory could take, and who waits. `rr monitor` shows the slots in use and each run's command. The result of a run has `slot` and `slots` in its details when the host has more than one.
+
+```bash
+rr ps --host runner
+rr unlock runner --slot 2   # release one run
+rr unlock runner            # release every run on the host
+```
 
 ## Tasks
 
@@ -762,7 +980,9 @@ tasks:
 | `require` | list | no | Tools that must exist for this task. |
 | `pull` | list | no | Files to download from the remote after the task runs (see [Pulling files back](#pulling-files-back)). On a parallel task itself it has no effect and warns; set it on the subtasks. |
 | `fail_fast` | bool | no | Stop all tasks on first failure (parallel/depends tasks). |
-| `max_parallel` | int | no | Limit concurrent tasks (parallel and sharded tasks only). |
+| `max_parallel` | int | no | Limit concurrent tasks, over all hosts together (parallel and sharded tasks, and a `run` or `steps` task with `--repeat`). |
+| `exclusive` | bool | no | The task needs its host to itself. Only matters on hosts with `slots` above 1. See [Take the whole host](#take-the-whole-host). |
+| `exclusive_with_args` | bool | no | `false` lets an exclusive task share its host when it's run with arguments. Default: `true`. Needs `exclusive: true`. |
 | `shards` | int | no | Split a run of the whole task into this many commands over the hosts. See [Sharded task](#sharded-task). |
 | `shard_with_args` | bool | no | Split runs with arguments too. Without it, arguments keep the run whole. Needs `shards`. |
 | `timeout` | duration | no | How long the task may run, counted from when its command starts (waiting for a lock and syncing don't count). A `run`, `steps` or `depends` task that hits it is stopped along with everything running under it, background processes included, frees the host and exits 124, with the reason in `details.error`. Per subtask on parallel tasks and `--repeat`, total on `depends` tasks; a subtask's or dependency's own `timeout` applies too, so the shorter one wins. On a local host or under `--tty`, a process that moved to a session of its own can outlive it. With `--local` on a machine that has no local host configured, only the command's shell is killed. |
@@ -770,7 +990,7 @@ tasks:
 | `forward_args` | bool | no | Parallel tasks only: forward extra CLI args to each subtask. |
 | `replaces` | list | no | Local commands this task stands in for, used by `rr hook`. See [Commands a task replaces](#commands-a-task-replaces). |
 
-**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--exclude-host`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`, nor used on a task with `depends`: rr refuses the combination.
+**CLI flags for non-parallel tasks:** `--host`, `--tag`, `--exclude-host`, `--local`, `--probe-timeout`, `--repeat N` (run the task N times in parallel across hosts, for flake detection; with arguments, as in `rr test --repeat 20 src/cart.test.ts`, it repeats that filtered run), `--exclusive` ([take the whole host](#take-the-whole-host)), and `--tail N` (print the last N lines of the run log after the result). Tasks with `depends` also get `--skip-deps` and `--from`. A `--repeat` above 1 can't be combined with `--tail` or `--probe-timeout`, nor on `rr run` with `--pull` or `--pull-dest`, nor used on a task with `depends`: rr refuses the combination.
 
 **`--tty`** gives the command a terminal, so a `sudo` password prompt, an `apt` confirmation, or a REPL works the way it does over `ssh -t`. It's on `rr run`, `rr exec`, and non-parallel tasks, and it's for a person at an interactive shell: rr refuses it when stdin or stdout isn't a terminal, so agents and scripts should leave it off. Each command (each step, for a `steps:` task) gets the terminal only while it runs. Connecting, sync, and the summary happen as usual, and Ctrl+C reaches the remote command. A PTY merges stdout and stderr, so a `--tty` run skips the failure hints that read stderr. The run log still records the output, so `rr logs`, `--tail`, and test summaries keep working. rr refuses `--tty` with `--repeat`, on a parallel task, on a task with `depends` (unless `--skip-deps`), on a [local host](#local-host), and on Windows (use WSL). `--local` with no local host configured runs the command in your terminal directly, with no run log.
 
@@ -800,7 +1020,7 @@ Run with: `rr test`
 
 **How subtasks are shared out:**
 
-1. Every free host takes one subtask, runs it, and comes back for the next, so a fast host ends up running more of them. A host runs one subtask at a time.
+1. Every free host takes one subtask, runs it, and comes back for the next, so a fast host ends up running more of them. A host runs one subtask at a time, or several if it has [`slots`](#parallel-and-sharded-tasks).
 2. A host takes subtasks pinned to it with `hosts:` first, since other hosts can do the rest.
 3. After that, the longest goes first, so a slow subtask doesn't start last and hold up the run. rr knows the times from earlier runs. A subtask it hasn't timed yet counts as long. If hosts differ in speed, each leaves a subtask to a host that would be done with it sooner and takes another one. It doesn't wait for that host, though: when every subtask left would be done sooner elsewhere, it takes the one that would be done last.
 4. A host is locked and synced when it takes its first subtask. It's released when there's nothing left for it, and in between it [lets waiting runs in](#sharing-hosts-between-runs).
@@ -827,7 +1047,7 @@ tasks:
 - `rr test` runs the whole suite as 6 commands, `npx vitest run --shard=1/6` to `--shard=6/6`, on whichever hosts are free.
 - `rr test src/cart.test.ts` runs that one command on one host. A filtered run is usually too small to be worth splitting. If the arguments you pass don't filter, such as `--browser=firefox`, set `shard_with_args: true` and the task splits with them too. For a few files, use `--shards 1` then.
 
-Vitest, Jest, Playwright and Bun understand `--shard=i/N`, and rr adds it where `{args}` is, or at the end. For any other runner, put the numbers in yourself with `{shard}` (from 1) and `{shards}`:
+Vitest, Jest, Playwright and Bun understand `--shard=i/N`, and rr adds it where `{args}` is, or at the end. For any other runner, put the numbers in yourself with `{shard}` (from 1) and `{shards}`. rr then leaves `--shard` out. Both work in the task's `pull:` too:
 
 ```yaml
 tasks:
@@ -846,15 +1066,16 @@ Vitest, Jest, Bun and Node split by test file, and so does Playwright unless `fu
 
 npm passes options to a script only after a `--`, so write `npm test -- {args}`. rr refuses a sharded `npm test` without it, because every shard would run the whole suite.
 
-Use more shards than you have hosts, about twice as many, so that a fast host takes more of them and one slow shard doesn't hold up the run. Every shard pays the runner's startup time, so if that's most of a shard, use fewer.
+Use more shards than you have hosts (or slots, on hosts that have several), about twice as many, so that a fast host takes more of them and one slow shard doesn't hold up the run. Every shard pays the runner's startup time, so if that's most of a shard, use fewer.
 
 | Flag | Description |
 |------|-------------|
 | `--shards N` | Split into N shards, with or without arguments. `--shards 1` runs the suite whole on one host |
 | `--dry-run` | Show the commands without running anything, for a run with arguments too |
 | `--stream`, `--fail-fast`, `--max-parallel N`, `--no-logs` | As for a parallel task. They only apply to a run that's split |
+| `--exclusive` | [Take whole hosts](#take-the-whole-host), so that shards on a host don't overlap. Works for a run that isn't split too |
 
-The shards share the task's `hosts`, `env`, `require`, `timeout` and `pull`; `timeout` counts per shard. A `setup` runs once per host before its first shard. They're named `test-1-of-6` and so on in the results and logs. Shards on the same host run one after another in the same directory, so a file each one writes (a coverage or junit report) needs `{shard}` in its name.
+The shards share the task's `hosts`, `env`, `require`, `timeout` and `pull`; `timeout` counts per shard. A `setup` runs once per host before its first shard. They're named `test-1-of-6` and so on in the results and logs. Shards on the same host run in the same directory, one after another or, on a host with [`slots`](#parallel-and-sharded-tasks), at the same time. So a file or directory each one writes (a coverage or junit report) needs `{shard}` in its name.
 
 A sharded task works as a subtask of a parallel task too: its shards join the other subtasks. With `--local`, or when no host can be reached and `local_fallback` applies, the suite runs whole on this machine. A task with `depends` or `steps` can't have shards.
 
@@ -870,7 +1091,7 @@ tasks:
     shards: 6
 ```
 
-It runs once per host before the shards, and once before a run with arguments, so make it quick when there's nothing to do. `npm ci` always starts over, hence the check for the file it writes last. `pnpm install --frozen-lockfile`, `bun install --frozen-lockfile` and `uv sync` return at once by themselves. When a lockfile changes, rr [deletes the old install](#lockfile-invalidations), so the setup runs again in full.
+It runs once per host before the shards, and once before a run with arguments, so make it quick when there's nothing to do. It doesn't run once per slot, so create [what belongs to one slot](#give-each-run-its-own-ports-databases-and-files) in `run`. `npm ci` always starts over, hence the check for the file it writes last. `pnpm install --frozen-lockfile`, `bun install --frozen-lockfile` and `uv sync` return at once by themselves. When a lockfile changes, rr [deletes the old install](#lockfile-invalidations), so the setup runs again in full.
 
 A parallel task's `setup` runs before its subtasks:
 
@@ -892,7 +1113,7 @@ tasks:
 ```
 
 Setup behavior:
-- Runs once per host, after file sync but before the task's command. If a host runs 3 subtasks or shards, setup runs once (not 3 times). Subtasks with the same `setup` and `env` share one run.
+- Runs once per host, after file sync but before the task's command. If a host runs 3 subtasks or shards, setup runs once (not 3 times). Subtasks with the same `setup` and `env` share one run. On a host with [`slots`](#parallel-and-sharded-tasks), a subtask with another one waits until the subtasks there are done. To let them overlap, move the installs to the parallel task's `setup`, or give them all the same `setup` and set what differs in `run` instead of `env`.
 - A parallel task's `setup` runs before the ones of its subtasks.
 - A task's own `setup` gets the task's `env`. In a run that isn't split, it counts toward the task's `timeout`.
 - If it fails, nothing that needs it runs on that host. The result has the reason: `details.error` for a single run, `error` under `failures` for a parallel one.
@@ -903,7 +1124,7 @@ Setup behavior:
 
 Each subtask runs with the same environment a single task gets: host `env`, then `defaults.env`, then the subtask's own `env`, with later entries winning. Host `setup_commands` and `defaults.setup` run before the subtask's command, after the `cd` into the project directory.
 
-Subtasks that land on the same host run in the same remote directory. If two of them write the same file (a junit report, a coverage file), the later one overwrites the earlier one, so give each subtask its own output path.
+Subtasks that land on the same host run in the same remote directory. If two of them write the same file (a junit report, a coverage file), the later one overwrites the earlier one, and on a host with [`slots`](#parallel-and-sharded-tasks) they can write it at the same time. Give each subtask its own output path.
 
 #### Forwarding args to subtasks
 
@@ -990,7 +1211,8 @@ Circular references are detected during config validation.
 | `--verbose` | Full output shown when each task completes |
 | `--quiet` | Summary only, no per-task output |
 | `--fail-fast` | Stop all tasks on first failure (overrides config) |
-| `--max-parallel N` | Limit concurrent tasks (overrides config) |
+| `--max-parallel N` | Limit concurrent tasks, over all hosts together (overrides config) |
+| `--exclusive` | [Take whole hosts](#take-the-whole-host), one subtask at a time on each. `--exclusive=false` overrides the config |
 | `--dry-run` | Show execution plan without running |
 | `--local` | Force local execution (ignore remote hosts) |
 | `--no-logs` | Don't save output to log files |
@@ -1153,15 +1375,15 @@ tasks:
         dest: ./reports/        # to a specific local directory
 ```
 
-Sources are paths or globs relative to the host's `dir`. `dest` defaults to the current directory and is created if missing. A failed pull is reported but doesn't change the task's exit code. Ctrl+C or SIGTERM during the pull stops it, releases the lock and exits 130. Files are compared by checksum, so one that changed without a new size or modification time is still copied. After a run that ran on this machine (a [local host](#local-host), `--local`, or a fallback), the files are copied from the project directory instead, and the pull is reported skipped when `dest` is the project directory. For ad-hoc commands, use `rr run --pull <pattern> [--pull-dest <dir>]`, or `rr pull <pattern>` on its own.
+Sources are paths or globs relative to the host's `dir`. When a glob matches files with the same name in different directories, such as `results/*/junit.xml`, only one of them is kept: pull the directory (`results/`) to get them all. `dest` defaults to the current directory and is created if missing. A failed pull is reported but doesn't change the task's exit code. Ctrl+C or SIGTERM during the pull stops it, releases the lock and exits 130. Files are compared by checksum, so one that changed without a new size or modification time is still copied. After a run that ran on this machine (a [local host](#local-host), `--local`, or a fallback), the files are copied from the project directory instead, and the pull is reported skipped when `dest` is the project directory. For ad-hoc commands, use `rr run --pull <pattern> [--pull-dest <dir>]`, or `rr pull <pattern>` on its own.
 
 **Subtasks of a parallel task** pull too, with three differences:
 
-- Each subtask's files are pulled as soon as it ends, pass or fail, before the host runs anything else.
+- Each subtask's files are pulled as soon as it ends, pass or fail, before the host starts another subtask that could write to the same paths. On a host with `slots`, subtasks with overlapping `pull:` paths [don't run at the same time](#parallel-and-sharded-tasks).
 - Each subtask's files land in `<dest>/<name>_<index>/` (`./<name>_<index>/` when `dest` is unset), the same stem as the subtask's log file: the name with `/ \ : * ? " < > |` replaced by `-`, then the subtask's position in the flattened `parallel:` list, starting at 0. `test:unit` listed first lands in `test-unit_0/`. The index makes every directory unique, so shards with the same output paths, or a subtask listed twice, don't overwrite each other locally.
 - Nothing more is pulled after Ctrl+C. If it stops a pull that's in progress, rr exits 130 without a result event, even when every subtask passed.
 
-Subtasks that run on the same host share one remote directory, and files left by an earlier subtask are still there for the next. Have each write to its own path, such as a junit file named after the subtask. `pull:` on the parallel task itself does nothing and produces a config warning.
+Subtasks that run on the same host share one remote directory, and files left by an earlier subtask are still there for the next. Have each write to its own path, such as a junit file named after the subtask. On a sharded task, `{shard}` and `{shards}` work in `src` and `dest`: `pull: ["report-{shard}.xml"]`. `pull:` on the parallel task itself does nothing and produces a config warning.
 
 ### Host-restricted tasks
 
@@ -1348,7 +1570,7 @@ Output is controlled by CLI flags. The old `output:` config section was never re
 | `--no-phases` | Suppress intermediate phase events (connect, sync, exec). The final result event is still emitted. |
 | `--machine`, `-m` | No-op, kept for compatibility (JSON is already the default). |
 
-The result event's `details` can include `summary` (test counts), `timing` (where the time went), `load` (how busy the host was), `rerun` (the command that runs only the failed files), `message`, `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
+The result event's `details` can include `summary` (test counts), `timing` (where the time went), `load` (how busy the host was), `rerun` (the command that runs only the failed files), `message`, `error` (why the task was stopped or never started), `failures` (name, `file:line`, message), `no_tests`, `piped_exit_code`, `fallback`, `local_reason`, `log_file`, `hint`, `remote_cwd`, `path_rewrites`, `slot` and `slots` (on a host with more than one), and `broken_pipe` (whatever read rr's output stopped reading). Parallel and sharded runs also have `total`, `passed`, `failed`, `skipped` (when nonzero), `hosts` and `no_tests_tasks`, and `log_dir` in place of `log_file`.
 
 ### Test output parsing
 
@@ -1491,6 +1713,13 @@ These environment variables affect `rr` behavior:
 | `RR_NO_UPDATE_CHECK` | Set to `1` to disable automatic update checks. |
 | `RR_DEBUG` | Set to any value to print debug logs (lock acquisition and similar internals). |
 
+rr sets these for the commands it runs on a host:
+
+| Variable | Description |
+|----------|-------------|
+| `RR_SLOT` | The slot of the host this run or subtask has, from 0. |
+| `RR_SLOTS` | How many slots the host has, 1 when the run has it to itself. See [Running several things on one host](#give-each-run-its-own-ports-databases-and-files). |
+
 **Example: non-interactive setup in CI**
 
 ```bash
@@ -1525,6 +1754,10 @@ Fields that accept durations use Go's duration format:
 | "host 'X' needs a 'dir'" | Add `dir:` to the host in global config |
 | "host 'X' can't set both 'local: true' and 'ssh'" | A local host runs on this machine. Remove `ssh:`, or remove `local: true` for a remote host |
 | "host 'X' is local, so it runs in the project directory and can't set 'dir'" | Remove `dir:` from the local host |
+| "'hosts[X]' slots is 0, but it needs to be a whole number from 1 to 1000" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
+| "host 'X' has slots: 2 and a '..' in its dir (...)" | Write `dir` without `..`. After a symlink it can mean two different directories, and then two runs could use the same one at once |
+| "task 'X' has exclusive_with_args but isn't exclusive" | Add `exclusive: true`. Without it the task shares its host anyway |
+| "'tasks[X]' exclusive is 2, but it needs to be true or false" | `exclusive` takes the whole host or none of it. To let fewer runs share a host, lower its `slots` |
 | "only one host can be local" | Keep `local: true` on one host |
 | "a host can't be named 'local'" | `local` is reserved for rr's local fallback. Rename the host (for example `dev`) and update any `hosts:` lists that use it |
 | "host 'X' sets 'local: true', which isn't supported on Windows" | Local hosts run commands through `/bin/sh`. Use a remote host, or run rr from WSL |

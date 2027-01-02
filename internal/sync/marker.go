@@ -50,6 +50,11 @@ type SourceMarker struct {
 	// directory. The rest of the marker describes only the last of them, so
 	// what became of that one doesn't settle whether the directory is needed.
 	Shared bool `json:"shared,omitempty"`
+	// Mixed means that files of another tree may still be here: a sync that was
+	// to replace them has started and not finished. See destination. Nil means that an
+	// rr from before the field wrote the marker. It names its own tree even when it
+	// took a file of another one for equal, so then they may be here too.
+	Mixed *bool `json:"mixed,omitempty"`
 	// UsedAt is when a run that didn't sync last used the directory. See MarkUsed.
 	UsedAt time.Time `json:"used_at,omitzero"`
 }
@@ -85,10 +90,11 @@ type SyncOptions struct {
 	// Pruned receives each remote directory removed after a sync because
 	// nothing needs it any more (nil to ignore).
 	Pruned func(PrunedDir)
-	// HoldsLock says this run has the host's lock. Without it there's no prune
-	// after the sync, because another run may be using a directory that looks
+	// GuardRemoval is PruneOptions.GuardRemoval for the prune after the sync. It
+	// comes from the host's lock. Nil means that this run doesn't have that, and
+	// then there's no prune: another run may be using a directory that looks
 	// unneeded (see Prune).
-	HoldsLock bool
+	GuardRemoval RemovalGuard
 	// PruneIdleAfter is PruneOptions.IdleAfter for the prune after the sync.
 	PruneIdleAfter time.Duration
 }
@@ -163,33 +169,43 @@ func markerRemotePath(conn *host.Connection) string {
 	return remoteDir + "/" + sourceMarkerFile
 }
 
-// checkSourceMarker warns when the remote dir was last synced from a
-// different local tree or machine - the observable version of what used to
-// be a silent clobber. It reports whether more than one tree syncs there, which
-// is also the answer when the marker can't be read.
-func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) (shared bool) {
+// destination is what a remote directory's marker says about the directory.
+type destination struct {
+	shared bool // more than one tree syncs there
+	// mixed means that files of another tree may be there. Two trees can have
+	// different files of the same size and time, which rsync takes for equal
+	// unless it compares their checksums.
+	mixed bool
+}
+
+// checkSourceMarker describes the remote dir for a sync from localDir, and
+// warns when it was last synced from a different local tree or machine - the
+// observable version of what used to be a silent clobber. A marker that can't
+// be read may be another tree's, so the directory is shared and mixed then.
+func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions) destination {
 	if conn == nil || conn.Client == nil {
-		return false
+		return destination{}
 	}
 
+	othersFiles := destination{shared: true, mixed: true}
 	stamp, err := MarkerStamp(conn)
 	if err != nil {
-		return true
+		return othersFiles
 	}
 	if stamp == "" {
-		return false // no marker (first sync or old rr) - nothing to compare
+		return destination{} // no marker (first sync or old rr) - nothing to compare
 	}
 	var prev SourceMarker
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stamp)), &prev); err != nil {
-		return true
+		return othersFiles
 	}
 
 	current := filepath.Clean(localDir)
 	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine(localDir)) {
-		return prev.Shared
+		return destination{shared: prev.Shared, mixed: prev.Mixed == nil || *prev.Mixed}
 	}
 	if opts == nil || opts.Warn == nil {
-		return true
+		return othersFiles
 	}
 
 	prevDesc := prev.SourcePath
@@ -215,14 +231,14 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 			"current_source":    current,
 		},
 	})
-	return true
+	return othersFiles
 }
 
 // MarkerStamp returns the raw text of the remote directory's provenance
 // marker, or "" when there is none. Every sync writes a different one, so two
 // equal stamps mean nobody synced to the directory in between.
 //
-// It returns an ErrSync error when the marker exists but can't be read, and
+// It returns an ErrSync error when the marker exists but is empty or can't be read, and
 // when the host can't be asked, or host.Within's error when the host doesn't
 // answer. A connection that runs in place has no marker.
 func MarkerStamp(conn *host.Connection) (string, error) {
@@ -232,7 +248,9 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 	marker := markerRemotePath(conn)
 	msg := "Couldn't read the sync marker " + marker
 	quoted := util.ShellQuotePreserveTilde(marker)
-	answer, err := conn.Ask(context.Background(), answerLimit, fmt.Sprintf("if [ -e %s ]; then cat %s; fi", quoted, quoted))
+	// A write that was cut short, or a full disk, leaves an empty one.
+	answer, err := conn.Ask(context.Background(), answerLimit,
+		fmt.Sprintf(`if [ -s %s ]; then cat %s; elif [ -e %s ]; then echo "it's empty" >&2; exit 1; fi`, quoted, quoted, quoted))
 	if stderrors.Is(err, sshutil.ErrNoAnswer) {
 		return "", err
 	}
@@ -247,10 +265,9 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 }
 
 // writeSourceMarker records this sync's provenance on the remote. autoPrune is
-// the project's sync.prune_worktrees setting, and shared is what
-// checkSourceMarker found.
-// Best-effort: the only errors are storeMarker's.
-func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared bool) error {
+// the project's sync.prune_worktrees setting, and dest is the directory as it is
+// when this is called. Errors are storeMarker's.
+func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool, dest destination) error {
 	if conn == nil || conn.Client == nil {
 		return nil
 	}
@@ -258,7 +275,8 @@ func writeSourceMarker(conn *host.Connection, localDir string, autoPrune, shared
 	marker := buildSourceMarker(localDir, localMachine(localDir))
 	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
 	marker.AutoPrune = &autoPrune
-	marker.Shared = shared
+	marker.Shared = dest.shared
+	marker.Mixed = &dest.mixed
 	return storeMarker(conn, marker)
 }
 
@@ -283,23 +301,48 @@ func MarkUsed(conn *host.Connection) {
 		return
 	}
 	marker.UsedAt = time.Now()
-	_ = storeMarker(conn, marker) // the command that comes next says so if the host is lost
+	_ = storeMarker(conn, marker) // it only dates the last use, and the next command says so if the host is lost
 }
 
-// storeMarker writes marker to the host's project directory. The only errors it
-// returns are ErrLock, when this run lost the host, and host.Within's, when the
-// host doesn't answer.
+// writeMarkerScript writes the marker. Cleanup takes a marker that hasn't changed
+// for a directory that nobody has synced to. So when neither a new file nor the old
+// one can be written, for example on a full disk, an empty one takes its place.
+// Cleanup leaves a directory with a marker like that alone. The script fails if not
+// even that worked, and right away when something other than a file is in the marker's
+// place: a directory would take a new file in, and a link could lead to a file that
+// isn't rr's.
+const writeMarkerScript = `marker=%s; text=%s; new="$marker.new.$$"
+if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then echo "it isn't a regular file" >&2; exit 1; fi
+printf '%%s\n' "$text" > "$new" && mv -f "$new" "$marker" && exit
+rm -f "$new"
+chmod u+w "$marker" 2>/dev/null
+printf '%%s\n' "$text" > "$marker" && exit
+rm -f "$marker"
+: > "$marker"`
+
+// storeMarker writes marker to the host's project directory. It returns an ErrSync
+// error when the host can't write it, because what's there then describes an earlier
+// sync: cleanup could delete the directory, and the next sync could take another
+// checkout's files for its own. It returns ErrLock when this run lost the host, and
+// host.Within's error when the host doesn't answer.
 func storeMarker(conn *host.Connection, marker SourceMarker) error {
 	data, err := json.Marshal(marker)
 	if err != nil {
-		return nil //nolint:nilerr // best-effort, see writeSourceMarker
+		return errors.WrapWithCode(err, errors.ErrSync, "Couldn't describe this sync", "")
 	}
 
-	writeCmd := fmt.Sprintf("cat > %s << 'RRSOURCE'\n%s\nRRSOURCE",
-		util.ShellQuotePreserveTilde(markerRemotePath(conn)), string(data))
-	_, _, _, err = execRecorded(conn, untilLimit(conn), "sh -c "+util.ShellQuote(writeCmd))
-	if lostHost(err) {
+	path := markerRemotePath(conn)
+	writeCmd := fmt.Sprintf(writeMarkerScript, util.ShellQuotePreserveTilde(path), util.ShellQuote(string(data)))
+	_, stderr, exitCode, err := execRecorded(conn, untilLimit(conn), "sh -c "+util.ShellQuote(writeCmd))
+	msg := fmt.Sprintf("Couldn't record on %s which checkout this sync comes from", conn.Name)
+	switch {
+	case lostHost(err):
 		return err
+	case err != nil:
+		return errors.WrapWithCode(err, errors.ErrSync, msg, "Check the SSH connection to the host.")
+	case exitCode != 0:
+		return errors.New(errors.ErrSync, msg,
+			fmt.Sprintf("Make sure the login user can write %s. Remote error: %s", path, strings.TrimSpace(string(stderr))))
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,6 +44,19 @@ func TestLocalClient_ExecStreamContext(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.Equal(t, "hello\n", out.String())
 	assert.Equal(t, "oops\n", errOut.String())
+}
+
+// Ctrl+C can come before the command, while rr gets the lock for example.
+func TestLocalClient_ExecStreamContextCancelledBefore(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := NewLocalClient()
+	started := false
+	c.onStart = func(int) { started = true }
+	code, err := c.ExecStreamContext(ctx, "true", io.Discard, io.Discard)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 130, code)
+	assert.False(t, started)
 }
 
 func TestLocalClient_ExecStreamContextCancel(t *testing.T) {

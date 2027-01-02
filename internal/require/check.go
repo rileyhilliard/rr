@@ -107,6 +107,27 @@ func CheckRequirement(ctx context.Context, conn *host.Connection, tool string) (
 	return result, nil
 }
 
+// maxLookups is how many lookups CheckAll runs at once, each in an SSH session
+// of its own, to avoid overwhelming the connection.
+const maxLookups = 5
+
+// oneAtATime is the context key of OneAtATime.
+type oneAtATime struct{}
+
+// OneAtATime returns a context with which CheckAll looks for one tool after
+// another. It's for a connection that's also running commands: sshd allows 10
+// sessions on one by default.
+func OneAtATime(ctx context.Context) context.Context {
+	return context.WithValue(ctx, oneAtATime{}, true)
+}
+
+func lookupsAtOnce(ctx context.Context) int {
+	if ctx.Value(oneAtATime{}) != nil {
+		return 1
+	}
+	return maxLookups
+}
+
 // CheckAll checks all requirements, using cache and parallel execution.
 // Returns results for all requirements, including cached ones.
 // Note: Individual check failures are recorded in CheckResult.Satisfied=false,
@@ -135,9 +156,7 @@ func CheckAll(ctx context.Context, conn *host.Connection, reqs []string, cache *
 	}
 
 	// Check uncached requirements in parallel with bounded concurrency.
-	// Limit to 5 concurrent SSH calls to avoid overwhelming the connection.
-	const maxConcurrent = 5
-	sem := make(chan struct{}, maxConcurrent)
+	sem := make(chan struct{}, lookupsAtOnce(ctx))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var setupErr error

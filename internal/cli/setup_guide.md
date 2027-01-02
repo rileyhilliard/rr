@@ -37,6 +37,13 @@ native Windows. `CONFIG_INVALID` with "only one host can be local" means one
 already exists; use that one. Projects with no `hosts:` list in `.rr.yaml` pick
 it up automatically, so tell the user if they have other projects.
 
+A host takes one run at a time. If it has cores and memory to spare while the
+suite runs, and several agents or worktrees wait for it, suggest `slots: 2` on
+the host in `~/.rr/config.yaml`. Update rr on every machine that uses the host
+first, and set the same number on each. Runs on one host share its ports and
+databases, so give tasks that need their own a name with `$RR_SLOT` in it (from
+0, different for each run on the host).
+
 ## 2. Project config (`.rr.yaml`)
 
 `rr setup` writes `.rr.yaml` when the project has none, with `require:` and
@@ -126,7 +133,8 @@ stdout has the command's output; stderr has JSON phase events and a final
 an error envelope instead:
 
 - `LOCK_HELD`: the message names the holder, and `rr ps` shows every host. If
-  the holder is gone, `rr unlock <host>`.
+  the holder is gone, `rr unlock <host>`. On a host with `slots` that releases
+  every run, so add `--slot N` for the one that's gone.
 - `LOCK_FAILED`: the host couldn't create or write the lock. No other run holds
   it, so don't wait or unlock. Fix permissions or disk space on the host,
   or set `lock.dir`.
@@ -225,5 +233,5 @@ hand-written hook for this, replace it.
 | "command not found" | `shell: "zsh -l -c"` or `setup_commands` on the host |
 | Sync slow | Add large dirs to `sync.exclude` |
 | Waiting for a host | `rr ps` shows who holds it and who is waiting |
-| Lock stuck | `rr unlock <host>` |
+| Lock stuck | `rr unlock <host>`, with `--slot N` on a host with `slots` |
 | Wrong directory | Check `dir` in the global config |

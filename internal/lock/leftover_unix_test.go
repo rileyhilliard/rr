@@ -95,37 +95,34 @@ func TestStaleLock_StaysWhenItsCommandCannotBeStopped(t *testing.T) {
 	_, err := TryAcquire(conn, cfg, "next")
 	require.ErrorIs(t, err, ErrLocked)
 	assert.False(t, IsLocked(conn, cfg), "it's stale")
-	holder, found, err := Find(conn, cfg)
+	released, err := ReleaseRuns(conn, cfg, nil)
 	require.NoError(t, err)
-	assert.True(t, found)
-	assert.Contains(t, holder, "'make test' held by someone@other-box.invalid")
-
-	require.NoError(t, ForceRelease(conn, LockDir(cfg)))
-	_, found, err = Find(conn, cfg)
-	require.NoError(t, err)
-	assert.False(t, found)
+	require.Len(t, released, 1)
+	assert.Contains(t, released[0].Info.Describe(), "'make test' held by someone@other-box.invalid")
+	assert.NoDirExists(t, LockDir(cfg))
 }
 
 // recordingClient is a client of a host with jobs on record.
 type recordingClient struct {
 	*host.LocalClient
 	leftRunning func() (bool, error)
+	jobs        sshutil.JobDir // where it was told to record them
 }
 
-func (recordingClient) RecordJobs(sshutil.JobDir) {}
+func (c *recordingClient) RecordJobs(jobs sshutil.JobDir) { c.jobs = jobs }
 
-func (recordingClient) RecordedProgram(program string) (string, func(string) error) {
+func (*recordingClient) RecordedProgram(program string) (string, func(string) error) {
 	return program, func(string) error { return nil }
 }
 
-func (c recordingClient) LeftRunning() (bool, error) { return c.leftRunning() }
+func (c *recordingClient) LeftRunning() (bool, error) { return c.leftRunning() }
 
 // Not knowing whether a canceled command still runs is no reason to give the
 // host away.
 func TestRelease_KeepsTheLockWhenItCannotAsk(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
 	refusal := stderrors.New("open failed")
-	conn.Client = recordingClient{host.NewLocalClient(), func() (bool, error) { return false, refusal }}
+	conn.Client = &recordingClient{LocalClient: host.NewLocalClient(), leftRunning: func() (bool, error) { return false, refusal }}
 	held, err := TryAcquire(conn, cfg, "make test")
 	require.NoError(t, err)
 
@@ -137,17 +134,6 @@ func TestRelease_KeepsTheLockWhenItCannotAsk(t *testing.T) {
 	refusal = nil
 	require.NoError(t, held.Release())
 	assert.NoDirExists(t, LockDir(cfg))
-}
-
-// A host that doesn't answer hasn't said that there's no lock.
-func TestFind_CannotLook(t *testing.T) {
-	cfg, conn := freeLocalLock(t, time.Second)
-	refusal := stderrors.New("open failed")
-	_, _, err := Find(scripted(conn, func(*host.LocalClient, string) ([]byte, []byte, int, error) {
-		return nil, nil, -1, refusal
-	}), cfg)
-	assert.ErrorIs(t, err, refusal)
-	assert.True(t, errors.IsCode(err, errors.ErrSSH))
 }
 
 // sshd turns a heartbeat away while all of a connection's sessions are in use.

@@ -229,7 +229,7 @@ The host is usually overloaded. Log in by hand and look at what's running. If a 
 
 ### "Waiting 3s before logging in to X"
 
-rr has logged in to that host 20 times in the last minute, and spreads further logins out, one every 3 seconds. The command isn't refused. If you run many small commands, join them in one `rr run`.
+rr has logged in to that host 20 times in the last minute, and spreads further logins out, one every 3 seconds. On a host with `slots` it's 20 for each slot, up to 100, and the gap is shorter to match. Commands log in in the order they came, and the message says how many go first. The command isn't refused. If you run many small commands, join them in one `rr run`.
 
 ### "SSH config contains Match directive" warning
 
@@ -412,20 +412,44 @@ rr exec "ls -la \${HOME}/projects/"
 
 **Symptom:** The command waits, then fails with `LOCK_HELD` and one of:
 
-- `Lock timeout after 5m0s - another run is using m4-mini` (single host, `lock.timeout`)
+- `Lock timeout after 5m0s: the lock on m4-mini: ...` (single host, `lock.timeout`)
 - `All hosts are locked - timed out after 5m0s` (several hosts, `lock.wait_timeout`)
 
-The error names the holder: user, hostname, pid, command, and how long it has held the lock. You don't have to wait for the timeout to find out: as soon as rr starts waiting it emits a `lock` `waiting` event (one host) or a `connect` `waiting` event (several hosts) with the same holder details, and `--pretty` shows them in the spinner.
+The error names the holder: user, hostname, pid, command, and how long it has held the lock. On a host with [`slots`](configuration.md#running-several-things-on-one-host) it names several, and says why this run can't join them. You don't have to wait for the timeout to find out: as soon as rr starts waiting it emits a `lock` `waiting` event (one host) or a `connect` `waiting` event (several hosts) with the same holder details, and `--pretty` shows them in the spinner.
 
-**How locking works:** there's one lock per host, a directory at `<lock.dir>/rr.lock` (default `/tmp/rr-locks/rr.lock`). It isn't per project, so a run from another project on the same host blocks you too. Waiting runs queue, and the one that has waited longest goes next; `rr ps` shows who holds each host and who is waiting. The holder refreshes the lock every 30 seconds. A lock that hasn't been refreshed for `lock.stale` (default 90s) is taken over automatically, and whatever its run left running on the host is stopped first. A lock left by a dead rr process on your own machine is cleared with a warning as soon as its command is gone.
+**How locking works:** there's one lock per host, for one run at a time unless the host has `slots`. It's a directory at `<lock.dir>/rr.lock` (default `/tmp/rr-locks/rr.lock`). It isn't per project, so a run from another project on the same host blocks you too. Waiting runs queue, and the one that has waited longest goes next; `rr ps` shows who holds each host and who is waiting. The holder refreshes the lock every 30 seconds. A lock that hasn't been refreshed for `lock.stale` (default 90s) is taken over automatically, and whatever its run left running on the host is stopped first. A lock left by a dead rr process on your own machine is cleared with a warning as soon as its command is gone.
 
 **Causes:**
 
 1. **Another `rr` run is using the host** - Wait for it, or add more hosts so rr can pick a free one
 2. **A holder hung without exiting** - Its heartbeat keeps the lock fresh; release it by hand
-3. **A killed rr's job is still running on a local host** - If rr was SIGKILLed during a run on a `local: true` host, the job it started keeps running, and its lock stays held until the job exits, even though rr's pid is dead and the heartbeat stopped. The group is `job_pgid` in `<lock.dir>/rr.lock/info.json`: list it with `pgrep -l -g <job_pgid>` and stop it with `kill -- -<job_pgid>`, or wait for it
+3. **A killed rr's job is still running on a local host** - If rr was SIGKILLed during a run on a `local: true` host, the jobs it started keep running, and its lock stays held until the last one exits, even though rr's pid is dead and the heartbeat stopped. Each job's process group is a `pgid` under `jobs` in `<lock.dir>/rr.lock/info.json` (`<lock.dir>/rr.lock/runs/*/info.json` on a host with `slots`): list it with `pgrep -l -g <pgid>` and stop it with `kill -- -<pgid>`, or wait for it
 4. **A stopped run is still shutting down** - After Ctrl+C, a command can take a while to clean up. The holder then says `stopped but still shutting down`. The next run waits up to 90 seconds for it, then stops it
 5. **What a run left running can't be stopped** - It runs as another user, for example, or hangs in the kernel. The lock stays until you deal with the process and run `rr unlock <host>`
+6. **The host has free slots, but not for this run** - See the next section
+7. **A process on the host is stuck while it changes the lock** - On a host with `slots`, rr changes the lock with short shell commands, one at a time. The message is `process 812 on m4-mini has been changing the lock for too long` and names a file, `<lock.dir>/rr.mutex.<n>`. Look at that process on the host. If it's a shell that rr started, stop it. If it has nothing to do with rr, delete the file. `rr unlock` doesn't help with this one
+
+### Runs on a host with slots
+
+| What you see | What to do |
+|--------------|------------|
+| A run waits although the host has unused slots | The waiting message gives the reason. The next four rows cover them |
+| ... another run is using its directory | The two runs share a directory on the host, and a sync would change files under the other's tests. Run from separate git worktrees, leave `sync.worktree_isolation` on, and use `${PROJECT}` in the host's `dir` |
+| ... the host is shared at another `slots` number | Set the same `slots` in `~/.rr/config.yaml` on every machine that uses the host |
+| ... it needs the whole host | The task has `exclusive: true`, or you passed `--exclusive`. `--exclusive=false` lets this run share, and [`exclusive_with_args: false`](configuration.md#take-the-whole-host) every run of the task that has arguments |
+| ... another run is ahead in line | The message names that run and says if it needs the host to itself: it's exclusive, has another `slots` number, or comes from an rr that doesn't know slots. Wait for it, and update rr on every machine that uses the host |
+| `RR_SLOT` is always 0, and `rr doctor` warns about `host_slots` | `lock.enabled: false` turns slots off, and any number of runs start at once. Set it to `true` |
+| "Address already in use", or tests find another run's data | Runs on one host share its ports and databases. Put `RR_SLOT` in the port, the database name or the temp directory |
+| "Database app_test_2 does not exist" | `setup` runs once per host, in one slot. Create the slot's database in `run` if it isn't there, as in [this example](configuration.md#give-each-run-its-own-ports-databases-and-files) |
+| Shards fail, or reports go missing, since the host got `slots` | Shards overlap in one directory now. Put `{shard}` in the paths they write, output directories included, or set `exclusive: true` on the task |
+| Shards still run one after another | Their `pull:` paths could be the same files. rr warns about it. Put `{shard}` in `pull:`, before any wildcard |
+| Installs fail since the host got `slots`, for example with `EEXIST` | `defaults.setup` and `setup_commands` run before every command, so two subtasks install into one directory at once. Move installs to the task's [`setup`](configuration.md#setup-phase-once-per-host) |
+| Subtasks still run one after another | They have different `setup` or `env` entries, and a `setup` waits for the subtasks on its host. [Share one setup](configuration.md#setup-phase-once-per-host) |
+| Every run got slower, or tests time out | Each run still uses every core. Divide them with `RR_SLOTS`, mark the heavy task `exclusive`, or lower `slots` |
+| Commands get killed (exit 137) | The host runs out of memory. Lower `slots` |
+| Runs hardly get anywhere, or the host stops answering, with memory to spare | The runs may have reached a limit for your login or container. [Choose the number of slots](configuration.md#choose-the-number-of-slots) says how to look it up. Lower `slots`, or mark the heavy task `exclusive` |
+
+[Running several things on one host](configuration.md#running-several-things-on-one-host) has the examples and the rules.
 
 ### "Another run took over" or `lock_lost`
 
@@ -437,9 +461,11 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 
 ### "Couldn't create the lock directory"
 
-**Symptom:** The command fails at once with `LOCK_FAILED` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When the directory can be made but not written to, as on a full disk, the message starts with `Couldn't write the lock info file`.
+**Symptom:** The command fails at once with `LOCK_FAILED` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When the directory can be made but not written to, as on a full disk, the message starts with `Couldn't write the lock info file`. A disk that fills up later gives `The command didn't start: m4-mini can't write to ...`, because rr puts each command on record there before it runs.
 
 No other run holds the lock, so waiting or `rr unlock` won't help. The host refused to create or write it, and the message ends with its own reason. Make `lock.dir` writable for the user rr connects as, free some disk space, or set `lock.dir` to another directory. Everyone who shares the host needs the same `lock.dir`, or their runs won't see each other's locks.
+
+On a host with `slots`, `Couldn't take over the run in ...` has the same causes and the same fix. A run is gone, but the host can't remove what it left in the lock.
 
 With several hosts, rr skips a host like this with a `connect` `warn` event and uses the others, in parallel tasks too. It fails with this error only when no other host is left, and doesn't fall back to running locally.
 
@@ -454,7 +480,8 @@ You, or whatever ran rr, stopped it with Ctrl+C or SIGTERM while it waited for a
 **Release a stuck lock:**
 
 ```bash
-rr unlock gpu-box      # Release lock on specific host
+rr unlock gpu-box      # Release lock on specific host, for every run that has it
+rr unlock gpu-box --slot 1  # Release only the run in slot 1
 rr unlock --all        # Release locks on the project's hosts
 rr unlock              # With one host configured; with several, --pretty shows a picker
 ```

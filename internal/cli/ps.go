@@ -1,7 +1,7 @@
 package cli
 
-// The `rr ps` command: asks each host who holds its lock and who is waiting
-// for it. It only reads.
+// The `rr ps` command: asks each host which runs have it and who is waiting for
+// it. It only reads.
 
 import (
 	"context"
@@ -34,14 +34,20 @@ type PsOutput struct {
 	Hosts []PsHost `json:"hosts"` // in the order the config lists them
 }
 
-// PsHost is one host's holder and queue.
+// PsHost is who has one host, and its queue.
 type PsHost struct {
 	Name    string         `json:"name"`
 	Status  string         `json:"status"`           // free | busy | not_answering | unreachable
-	Holder  *PsRun         `json:"holder,omitempty"` // nil on a busy host whose lock doesn't say who took it
+	Holder  *PsRun         `json:"holder,omitempty"` // the longest-running one; nil on a busy host whose lock doesn't say who took it
+	Holders []PsHolder     `json:"holders"`          // longest-running first; empty like Holder
 	Waiting []PsWaitingRun `json:"waiting"`          // next in line first
 	Error   string         `json:"error,omitempty"`  // why the host, or only its queue, couldn't be read
 
+	// Both are nil on a host that didn't answer.
+	Slots     *int `json:"slots,omitempty"`      // how many the host has now; this machine's setting for it when it's free
+	FreeSlots *int `json:"free_slots,omitempty"` // how many a new run from this machine and directory could take now
+
+	configured int // this machine's slots for it. Slots is 1 while one run has all of it
 	// cause is the error behind Error. --pretty shortens it to one line.
 	cause error
 }
@@ -68,10 +74,18 @@ type PsRun struct {
 	SameMachine bool   `json:"same_machine"`    // it was started from this machine
 }
 
+// PsHolder is a run that has a host, or some of its slots. One whose info can't
+// be read has only its slots, and pid 0.
+type PsHolder struct {
+	PsRun
+	Slots []int `json:"held_slots"` // 0 alone for a run with the whole host
+}
+
 // PsWaitingRun is a run in a host's queue.
 type PsWaitingRun struct {
 	PsRun
-	Resuming bool `json:"resuming"` // it let others have the host between its tasks and wants it back
+	Resuming  bool `json:"resuming"`  // it let others have the host between its tasks and wants it back
+	Exclusive bool `json:"exclusive"` // it can only start once the host is empty
 }
 
 var psHostFlag string
@@ -81,22 +95,25 @@ var psCmd = &cobra.Command{
 	Aliases: []string{"locks"},
 	Args:    rejectPsArgs,
 	Short:   "Show what is running on each host and who is waiting",
-	Long: `Show which run holds each host, and which runs are waiting for it in order.
+	Long: `Show which runs hold each host, and which are waiting for it in order.
 
 Asks the project's hosts, or every host in ~/.rr/config.yaml outside a
 project. It only reads: no lock is released and no waiting run loses its place.
 
 Each host is one of:
   free           nobody holds it (a lock left behind by a dead run counts as free)
-  busy           a run holds it
+  busy           a run holds it; one with slots can still have some free
   not_answering  connected, but commands didn't come back
   unreachable    rr couldn't connect
+
+On a host with slots, holders[] has every run with the slots it has, and
+free_slots says how many a new run from this directory could take now.
 
 Exits 0 when at least one host answered, and 1 when none did.
 
 Examples:
-  rr ps                   JSON: data.hosts[] with status, holder and waiting
-  rr ps --pretty          One line per host, waiting runs below it
+  rr ps                   JSON: data.hosts[] with status, holders, slots, free_slots and waiting
+  rr ps --pretty          One line per host, with the runs that share it and wait for it below
   rr ps --host gpu-box    One host, even if the project doesn't use it`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return psCommand(PsOptions{Host: psHostFlag})
@@ -126,6 +143,10 @@ func rejectPsArgs(_ *cobra.Command, args []string) error {
 func psCommand(opts PsOptions) error {
 	resolved, err := loadPsConfig()
 	if err != nil {
+		return err
+	}
+	// A host that runs are refused on isn't free.
+	if err := config.ValidateGlobal(resolved.Global); err != nil {
 		return err
 	}
 	order, hosts, err := psHosts(resolved, opts.Host)
@@ -269,23 +290,30 @@ func askHost(name string, hostCfg config.Host, lockCfg config.LockConfig, probeT
 
 // readHost reads the lock and the queue on a connected host.
 func readHost(conn *host.Connection, lockCfg config.LockConfig) PsHost {
-	held := lock.IsHeld(conn, lockCfg)
-	var holder *lock.LockInfo
-	if held {
-		holder = lock.GetLockInfo(conn, lockCfg)
-	}
-	queue, err := lock.ListQueue(conn, lockCfg)
-	// IsHeld also says false when it couldn't ask, so "free" only stands if
-	// the connection still worked for the read after it.
-	if stderrors.Is(err, sshutil.ErrNoAnswer) || (!held && errors.IsCode(err, errors.ErrSSH)) {
+	usage, err := lock.ReadUsage(conn, lockCfg)
+	var answer PsHost
+	switch {
+	case usage != nil:
+		answer = describeHost(conn, usage, time.Now())
+	case errors.IsCode(err, errors.ErrLockFailed):
+		answer = unreadableHost(conn)
+	default:
 		return unreachableHost(conn.Name, err)
 	}
-
-	answer := describeHost(conn.Name, held, holder, queue, time.Now())
 	if err != nil {
 		answer.Error, answer.cause = strings.TrimSpace(err.Error()), err
 	}
 	return answer
+}
+
+// unreadableHost is the answer for a host that answers but whose lock can't be
+// read. No run can take it then, so it isn't free.
+func unreadableHost(conn *host.Connection) PsHost {
+	slots, free := conn.Host.SlotCount(), 0
+	return PsHost{
+		Name: conn.Name, Status: psBusy, Slots: &slots, FreeSlots: &free,
+		Holders: []PsHolder{}, Waiting: []PsWaitingRun{},
+	}
 }
 
 // unreachableHost is the answer for a host that couldn't be asked.
@@ -297,38 +325,62 @@ func unreachableHost(name string, cause error) PsHost {
 	return PsHost{
 		Name:    name,
 		Status:  status,
+		Holders: []PsHolder{},
 		Waiting: []PsWaitingRun{},
 		Error:   strings.TrimSpace(cause.Error()),
 		cause:   cause,
 	}
 }
 
-// describeHost turns what was read from a host into its answer. holder is nil
-// when the host is free or its lock can't be read.
-func describeHost(name string, held bool, holder *lock.LockInfo, queue []lock.QueuedRun, now time.Time) PsHost {
-	answer := PsHost{Name: name, Status: psFree, Waiting: make([]PsWaitingRun, 0, len(queue))}
-	if held {
+// describeHost turns what was read from a host into its answer.
+func describeHost(conn *host.Connection, usage *lock.Usage, now time.Time) PsHost {
+	slots, free := conn.Host.SlotCount(), usage.FreeSlots(conn)
+	if usage.Held {
+		slots = usage.Slots
+	}
+	answer := PsHost{
+		Name: conn.Name, Status: psFree, Slots: &slots, FreeSlots: &free,
+		Holders: make([]PsHolder, 0, len(usage.Holders)),
+		Waiting: make([]PsWaitingRun, 0, len(usage.Waiting)),
+
+		configured: conn.Host.SlotCount(),
+	}
+	if usage.Held {
 		answer.Status = psBusy
 	}
-	if holder != nil {
-		answer.Holder = &PsRun{
-			User: holder.User, Hostname: holder.Hostname, Command: holder.Command, Dir: holder.Dir,
-			PID: holder.PID, AgeS: secondsSince(holder.Started, now), SameMachine: holder.SameMachine(),
-		}
+	for _, h := range usage.Holders {
+		answer.Holders = append(answer.Holders, PsHolder{PsRun: describeHolder(h.Info, now), Slots: h.SlotNumbers()})
 	}
-	for i := range queue {
-		run := &queue[i]
-		// A ticket has no machine token, so this compares user and hostname.
-		owner := lock.LockInfo{User: run.User, Hostname: run.Hostname}
+	if usage.Longest() != nil {
+		answer.Holder = &answer.Holders[0].PsRun // the ones that can't be read come last
+	}
+	for i := range usage.Waiting {
 		answer.Waiting = append(answer.Waiting, PsWaitingRun{
-			PsRun: PsRun{
-				User: run.User, Hostname: run.Hostname, Command: run.Command, Dir: run.Dir,
-				PID: run.PID, AgeS: secondsSince(run.Since, now), SameMachine: owner.SameMachine(),
-			},
-			Resuming: run.Resuming,
+			PsRun:     describeWaiting(&usage.Waiting[i], now),
+			Resuming:  usage.Waiting[i].Resuming,
+			Exclusive: usage.NeedsEmptyHost(&usage.Waiting[i]),
 		})
 	}
 	return answer
+}
+
+// describeHolder is a run that has the host. info is nil when it can't be read.
+func describeHolder(info *lock.LockInfo, now time.Time) PsRun {
+	if info == nil {
+		return PsRun{}
+	}
+	return PsRun{
+		User: info.User, Hostname: info.Hostname, Command: info.Command, Dir: info.Dir,
+		PID: info.PID, AgeS: secondsSince(info.Started, now), SameMachine: info.SameMachine(),
+	}
+}
+
+// describeWaiting is a run in line.
+func describeWaiting(run *lock.QueuedRun, now time.Time) PsRun {
+	return PsRun{
+		User: run.User, Hostname: run.Hostname, Command: run.Command, Dir: run.Dir,
+		PID: run.PID, AgeS: secondsSince(run.Since, now), SameMachine: run.SameMachine(),
+	}
 }
 
 // secondsSince returns the whole seconds from start to now, or nil when start

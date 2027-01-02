@@ -39,6 +39,7 @@ type ParallelTaskOptions struct {
 	Local       bool          // Force local execution
 	Timeout     time.Duration // Per-task timeout
 	Args        []string      // Extra args forwarded to subtasks when forward_args is true
+	Exclusive   *bool         // --exclusive, nil when it wasn't passed
 
 	// Shards runs TaskName, a task with 'shards:', split into this many
 	// subtasks. 0 runs a parallel task.
@@ -61,7 +62,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 		return runWholeLocally(resolved.Project, opts)
 	}
 
-	task, flattenedNames, plan, err := planSubtasks(resolved, target, &opts)
+	task, subtasks, plan, err := planSubtasks(resolved, target, &opts)
 	if err != nil {
 		return 1, err
 	}
@@ -80,7 +81,7 @@ func RunParallelTask(opts ParallelTaskOptions) (int, error) {
 
 	// If dry run, just show the plan
 	if opts.DryRun {
-		renderDryRunPlan(opts.TaskName, task.Parallel, flattenedNames, tasks, hostOrder, hosts, opts.Exclude, task.Setup, resolved.Project.Tasks)
+		renderDryRunPlan(opts.TaskName, task.Parallel, subtasks, tasks, hostOrder, hosts, opts.Exclude, task.Setup, resolved.Project.Tasks)
 		return 0, nil
 	}
 
@@ -255,23 +256,23 @@ func parallelHosts(resolved *config.ResolvedConfig, target execTarget, opts Para
 // sharded task, the group its shards form), the tasks it names once nested
 // groups are flattened, and one TaskInfo per command. It rewrites forwarded
 // path args in opts to project-relative form.
-func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *ParallelTaskOptions) (*config.TaskConfig, []string, *subtaskPlan, error) {
+func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *ParallelTaskOptions) (*config.TaskConfig, []config.Subtask, *subtaskPlan, error) {
 	task, err := config.GetTask(resolved.Project, opts.TaskName)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
-	var names []string
+	var subtasks []config.Subtask
 	switch {
 	case opts.Shards > 0:
-		names = []string{opts.TaskName}
+		subtasks = []config.Subtask{config.SplitSubtask(opts.TaskName, task)}
 		task = shardGroup(opts.TaskName, task)
 	case !config.IsParallelTask(task):
 		return nil, nil, nil, errors.New(errors.ErrConfig,
 			fmt.Sprintf("Task '%s' is not a parallel task", opts.TaskName),
 			"Parallel tasks must have a 'parallel' field with subtask names.")
 	default:
-		names, err = config.FlattenParallelTasks(opts.TaskName, resolved.Project.Tasks)
+		subtasks, err = config.FlattenSubtasks(opts.TaskName, resolved.Project.Tasks)
 		if err != nil {
 			return nil, nil, nil, errors.WrapWithCode(err, errors.ErrConfig,
 				"Failed to flatten parallel tasks",
@@ -280,11 +281,14 @@ func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *Para
 	}
 
 	rewriteForwardArgs(resolved, task, opts)
-	infos, err := buildSubtaskPlan(resolved.Project, task, names, opts.Args, shardPolicy{override: opts.Shards, whole: target.local})
+	infos, err := buildSubtaskPlan(resolved.Project, task, subtasks, opts.Args, shardPolicy{override: opts.Shards, whole: target.local})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return task, names, infos, nil
+	for i := range infos.tasks {
+		infos.tasks[i].Exclusive = exclusiveOr(opts.Exclusive, infos.tasks[i].Exclusive)
+	}
+	return task, subtasks, infos, nil
 }
 
 // setParallelEventHooks makes structured mode report re-queues, lock waits and
@@ -301,12 +305,13 @@ func setParallelEventHooks(cfg *parallel.Config, lockTimeout time.Duration) {
 		cfg.OutputMode = parallel.OutputNone
 	}
 	cfg.OnRequeue = requeuedEvent
-	cfg.OnLockWait = func(hostName string, holder *lock.LockInfo) {
-		lockWaitingEvent(hostName, holder, lockTimeout)
+	cfg.OnLockWait = func(hostName string, wait lock.Wait, whySharedDir string) {
+		lockWaitNotice{host: hostName, wait: wait, timeout: lockTimeout, whySharedDir: whySharedDir}.emit()
 	}
 	cfg.OnLockWarn = func(hostName, msg string) { lockWarn(hostName)(msg) }
 	cfg.OnYield = lockYieldedEvent
 	cfg.OnHostSlow = func(hostName string) { hostSlowEvent("lock", hostName) }
+	cfg.OnPullsOverlap = pullsOverlapEvent
 }
 
 // Workers finish in any order. Each writes its own slot, indexed by
@@ -419,7 +424,16 @@ func subtaskDoneEvent(result parallel.TaskResult, logPath string, report *taskRe
 			event.Details["log_file"] = logPath
 		}
 	}
+	addSubtaskSlot(event.Details, &result)
 	WritePhaseEvent(event)
+}
+
+// addSubtaskSlot adds the slot a subtask had to details, on a host that has
+// several.
+func addSubtaskSlot(details map[string]interface{}, result *parallel.TaskResult) {
+	if slot, ok := result.SlotToReport(); ok {
+		details["slot"], details["slots"] = slot.Index, slot.Count
+	}
 }
 
 // interruptedBeforeRunning returns the INTERRUPTED error when the user stopped
@@ -603,6 +617,7 @@ func (reports taskReports) extractTaskFailures(result *parallel.Result, logDir s
 		entry := failureDetails(tr, report, 0)
 		entry["host"] = tr.Host
 		entry["exit_code"] = tr.ExitCode
+		addSubtaskSlot(entry, tr)
 		if tr.Error != nil {
 			entry["error"] = ErrorToJSON(tr.Error)
 		}
@@ -707,16 +722,17 @@ type subtaskPlan struct {
 	reports taskReports
 }
 
-// buildSubtaskPlan constructs the TaskInfo list for each flattened subtask name.
+// buildSubtaskPlan constructs the TaskInfo list for the flattened subtasks.
 // When forwardTask.ForwardArgs is true, args are substituted into each
 // subtask's {args} placeholder or appended (shell-quoted) to simple commands.
 // {args:-default} defaults apply even when no args are forwarded.
 // Multi-step subtasks cannot accept forwarded args.
 //
 // A subtask with 'shards:' expands to one TaskInfo per shard, as policy says.
-func buildSubtaskPlan(proj *config.Config, forwardTask *config.TaskConfig, flattenedNames []string, args []string, policy shardPolicy) (*subtaskPlan, error) {
+func buildSubtaskPlan(proj *config.Config, forwardTask *config.TaskConfig, subtasks []config.Subtask, args []string, policy shardPolicy) (*subtaskPlan, error) {
 	plan := &subtaskPlan{}
-	for _, subtaskName := range flattenedNames {
+	for _, entry := range subtasks {
+		subtaskName := entry.Name
 		subtask, err := config.GetTask(proj, subtaskName)
 		if err != nil {
 			return nil, err
@@ -726,13 +742,18 @@ func buildSubtaskPlan(proj *config.Config, forwardTask *config.TaskConfig, flatt
 		if !forwardTask.ForwardArgs {
 			forwarded = nil // still expands {args:-default} placeholders
 		}
+		exclusive := entry.Exclusive
+		if subtask.ArgsPickTests(forwarded, policy.override) {
+			exclusive = entry.ExclusiveWithArgs
+		}
 		if split := policy.shardsFor(subtask, forwarded); split > 0 {
 			infos, err := shardInfos(subtaskName, subtask, split, forwarded, len(plan.tasks))
 			if err != nil {
 				return nil, err
 			}
-			plan.tasks = append(plan.tasks, infos...)
-			for range infos {
+			for i := range infos {
+				infos[i].Exclusive = exclusive
+				plan.tasks = append(plan.tasks, infos[i])
 				plan.reports = append(plan.reports, taskReport{name: subtaskName, task: subtask, sharded: true})
 			}
 			continue
@@ -766,9 +787,10 @@ func buildSubtaskPlan(proj *config.Config, forwardTask *config.TaskConfig, flatt
 			Env:          subtask.Env,
 			Setup:        subtask.Setup,
 			AllowedHosts: subtask.Hosts,
-			Pull:         subtask.Pull,
+			Pull:         subtask.SinglePull(),
 			Require:      subtask.Require,
 			Timeout:      taskTimeout(subtask),
+			Exclusive:    exclusive,
 		})
 	}
 	return plan, nil
@@ -790,6 +812,17 @@ func requeuedEvent(taskName, hostName string, reason parallel.RequeueReason, cau
 		Status:  "warn",
 		Host:    hostName,
 		Details: details,
+	})
+}
+
+// pullsOverlapEvent says that subtasks wait for each other on a host with room
+// for both, because they pull the same files.
+func pullsOverlapEvent(taskName, msg string) {
+	WritePhaseEvent(PhaseEvent{
+		Type:    "phase",
+		Phase:   "pull",
+		Status:  "warn",
+		Details: map[string]interface{}{"task": taskName, "message": msg},
 	})
 }
 
@@ -969,7 +1002,7 @@ func printEstimates(task *parallel.TaskInfo, hostOrder []string) {
 }
 
 // renderDryRunPlan shows what would be executed without actually running.
-func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []string, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, excluded []string, setup string, allTasks map[string]config.TaskConfig) {
+func renderDryRunPlan(taskName string, originalRefs []string, subtasks []config.Subtask, tasks []parallel.TaskInfo, hostOrder []string, hosts map[string]config.Host, excluded []string, setup string, allTasks map[string]config.TaskConfig) {
 	fmt.Printf("Dry run for task: %s\n\n", taskName)
 
 	setups := []string{setup}
@@ -987,7 +1020,7 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 	}
 
 	// Check if any expansion happened
-	wasExpanded := len(originalRefs) != len(flattenedNames)
+	wasExpanded := len(originalRefs) != len(subtasks)
 	if wasExpanded {
 		fmt.Println("Task expansion:")
 		for _, ref := range originalRefs {
@@ -1005,6 +1038,9 @@ func renderDryRunPlan(taskName string, originalRefs []string, flattenedNames []s
 	for i := range tasks {
 		task := &tasks[i]
 		fmt.Printf("  %d. %s", i+1, task.Name)
+		if task.Exclusive {
+			fmt.Print(" (exclusive)")
+		}
 		if len(task.AllowedHosts) > 0 {
 			fmt.Printf(" (only on: %s)", strings.Join(task.AllowedHosts, ", "))
 		}

@@ -169,6 +169,11 @@ type Host struct {
 	// Format: "<shell> <flags> <command-flag>" where the command will be appended.
 	Shell string `yaml:"shell,omitempty" mapstructure:"shell"`
 
+	// Slots is how many runs, or subtasks of parallel ones, may use this host at
+	// once, up to MaxSlots. Nil means one (see SlotCount). A pointer, so that an explicit 0 is an
+	// error instead of the default.
+	Slots *int `yaml:"slots,omitempty" mapstructure:"slots"`
+
 	// SetupCommands are run before each command (e.g., "source ~/.zshrc").
 	// These are prepended to the actual command with && separators.
 	SetupCommands []string `yaml:"setup_commands,omitempty" mapstructure:"setup_commands"`
@@ -176,6 +181,14 @@ type Host struct {
 	// Require lists tools that must be available on this host.
 	// Uses built-in installers when available (go, node, cargo, etc.).
 	Require []string `yaml:"require,omitempty" mapstructure:"require"`
+}
+
+// SlotCount is how many slots the host has.
+func (h Host) SlotCount() int {
+	if h.Slots == nil {
+		return 1
+	}
+	return *h.Slots
 }
 
 // LockfileInvalidation maps a lockfile to remote directories that should be
@@ -320,6 +333,16 @@ type TaskConfig struct {
 	// --quiet) take precedence. Has no effect on non-parallel tasks.
 	Output string `yaml:"output" mapstructure:"output"`
 
+	// Exclusive makes the task wait for a host nobody uses, and keeps others off
+	// it meanwhile. It only matters on hosts with more than one slot.
+	// Subtasks and shards inherit it, and one exclusive dependency makes the
+	// whole run exclusive.
+	Exclusive bool `yaml:"exclusive,omitempty" mapstructure:"exclusive"`
+
+	// ExclusiveWithArgs is whether an exclusive task stays so when args pick some
+	// of its tests (see ArgsPickTests). Nil means yes.
+	ExclusiveWithArgs *bool `yaml:"exclusive_with_args,omitempty" mapstructure:"exclusive_with_args"`
+
 	// Require lists additional tools needed for this specific task.
 	// Combined with project and host requirements.
 	Require []string `yaml:"require,omitempty" mapstructure:"require"`
@@ -328,6 +351,7 @@ type TaskConfig struct {
 	// Can be simple strings (patterns) or objects with src/dest fields.
 	// Simple: pull: [coverage.xml, htmlcov/]
 	// With destinations: pull: [{src: dist/*.whl, dest: ./artifacts/}]
+	// On a task with shards, {shard} and {shards} work as in Run (see ShardPull).
 	Pull []PullItem `yaml:"pull,omitempty" mapstructure:"pull"`
 
 	// Shards splits a run of the whole task into this many commands and
@@ -612,7 +636,8 @@ type LogsConfig struct {
 	// Default: ~/.rr/logs
 	Dir string `yaml:"dir" mapstructure:"dir"`
 
-	// KeepRuns is the number of recent runs to keep logs for.
+	// KeepRuns is the number of recent runs to keep logs for, by task name. Runs
+	// that ended less than an hour ago are kept whatever their number.
 	// Default: 10. Set to 0 to disable run-based cleanup.
 	KeepRuns int `yaml:"keep_runs" mapstructure:"keep_runs"`
 

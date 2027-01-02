@@ -39,7 +39,21 @@ When the host's lock is held, rr emits one `waiting` event before it waits, nami
 
 That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiting runs queue, and the one that has waited longest goes next. `rr ps` shows the queue.
 
-A parallel task's worker emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout` (longer while another host of the run is at work, and up to an hour for a host this run already used and let others have). Events from different hosts can interleave, but each is one whole line. A host that no subtask may run on is never connected to or locked. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has started, or has failed because its host was unreachable or its lock wait timed out, an interrupt gives a result event with exit 130 and `details.error` `INTERRUPTED`. The subtasks it cut off or kept from starting are in `failures`, also as `INTERRUPTED`.
+On a host with `slots`, `holders` has an entry for every run there, each with the numbers of its slots in `held_slots`. `details.reason` says why this run can't join them, and `details.slots` how many slots the host has:
+
+| `reason` | The run waits because |
+|----------|-----------------------|
+| `held` | One run has the whole host |
+| `full` | Every slot is taken |
+| `same_dir` | Another run uses its directory on the host, or one inside or around it. A free slot doesn't help. Run from a separate git worktree if the two should overlap |
+| `slots_value` | The host is shared at another `slots` number than this machine has for it |
+| `exclusive` | This run needs the whole host |
+| `line` | A run ahead of it goes first |
+| `lock_busy` | A process on the host has been changing the lock for too long. If the wait times out, the error names the process and its file |
+
+With several hosts, `details.hosts[]` of the `connect` `waiting` event has the `host`, `reason` and `slots` of each one.
+
+A parallel task emits the same `lock` `waiting` event, with `host`, once for each host whose lock it finds held, and waits up to `lock.timeout` (longer while another host of the run is at work, and up to an hour for a host this run already used and let others have). Events from different hosts can interleave, but each is one whole line. A host that no subtask may run on is never connected to or locked. A waiting host holds no subtask: the other hosts take them, and the run ends without the waiting host if they finish first. On timeout the host drops out of the run with a `lock` `warn` event (`host`, `details.message`). A subtask fails with `LOCK_HELD` in the result's `failures` only when no remaining host may run it. Ctrl+C or SIGTERM before any subtask has started ends the run with an `INTERRUPTED` error envelope and exit 130, as for a single run. Once any subtask has started, or has failed because its host was unreachable or its lock wait timed out, an interrupt gives a result event with exit 130 and `details.error` `INTERRUPTED`. The subtasks it cut off or kept from starting are in `failures`, also as `INTERRUPTED`.
 
 A holder whose lock info can't be read has only `host`, with no `same_machine`: rr doesn't know where it runs.
 
@@ -107,7 +121,7 @@ A single run with several hosts passes over a host whose lock it can't take in t
 
 rr limits how often it logs in to a host from this machine, over all rr processes, so that a loop can't overload it:
 
-- After 20 logins to a host within a minute, the next ones wait their turn, one every 3 seconds. The command then runs as usual. rr says so once per host, with a `connect` `waiting` event:
+- After 20 logins to a host within a minute, the next ones log in one every 3 seconds, in the order they came. A host with `slots` gets 20 for each slot, up to 100, and a shorter gap to match. The command then runs as usual. rr says so once per host, with a `connect` `waiting` event:
 
   ```json
   {"type":"phase","phase":"connect","status":"waiting","host":"mini-lan","details":{"message":"Waiting 3s before logging in to mini-lan: rr has logged in 20 times in the last minute. To run several commands on a host, join them in one 'rr run', which logs in once."}}
@@ -149,7 +163,7 @@ The `details` object on the result event can include:
 |-----|---------|
 | `exec_duration_s` | Time spent running the command |
 | `timing` | Where the time went, in seconds: `{connect_s, queue_s, sync_s, setup_s, exec_s}`. `queue_s` is time spent waiting for other runs. For a parallel run, see below |
-| `load` | How busy the host was while the command ran: `{cores, cpu_avg_pct, cpu_peak_pct, cpu_last_20s_pct, mem_peak_pct, samples}`. Percentages are of the whole machine, so one busy core of 10 is 10. A low `cpu_last_20s_pct` next to a high average means the end of the run used few cores, often one long test file. rr samples every 5 seconds over the run's own connection, so a command under about 10 seconds has no `load`, and one under 25 has no `cpu_last_20s_pct`. `gaps` counts samples that failed. Not there for `--local` runs and fallbacks |
+| `load` | How busy the host was while the command ran: `{cores, cpu_avg_pct, cpu_peak_pct, cpu_last_20s_pct, mem_peak_pct, samples}`. Percentages are of the whole machine, so one busy core of 10 is 10, and on a host with `slots` they include the other runs there. A low `cpu_last_20s_pct` next to a high average means the end of the run used few cores, often one long test file. rr samples every 5 seconds over the run's own connection, so a command under about 10 seconds has no `load`, and one under 25 has no `cpu_last_20s_pct`. `gaps` counts samples that failed. Not there for `--local` runs and fallbacks |
 | `log_file` | Raw output log for this run |
 | `summary` | `{passed, failed, skipped, errors}` from pytest, jest, vitest, go test, Playwright, `node --test` or `bun test` output. A command that runs several of them, or one several times, has the tests of all runs added up. `incomplete: true` means a run ended without its totals and rr had no lines per test to count instead, or a second run was cut off, or the log has another runner's report that the command doesn't name, so the counts can be too low |
 | `failures` | `[{name, file, message}]`, `file` as `path:line` (only when tests failed). pytest names include the class and parameters, `TestCart::test_add[1]` |
@@ -164,6 +178,7 @@ The `details` object on the result event can include:
 | `path_rewrites` | Count of local absolute paths rewritten to remote paths |
 | `remote_cwd` | Subdirectory (relative to the project root) the command ran in |
 | `broken_pipe` | `true` when the stdout consumer closed early (e.g. `\| head`) |
+| `slot`, `slots` | The slot the run had, from 0, and how many the host had (1 when it had the host to itself). Only on a host with `slots` above 1. The `lock` `complete` event has them too. In a parallel run they're on each subtask |
 
 Parallel tasks emit a single result event with no `host`. `duration_s` is the elapsed time. `timing.exec_s` adds up subtasks that ran at the same time, so it can be longer. Its details hold `total`, `passed`, `failed`, `skipped` (subtasks that `fail_fast` kept from starting, included in `total` and omitted when zero), `summary` (the subtasks' tests added up, for the ones rr could parse), `hosts` (how many subtasks each host ran), `log_dir`, `failures` (per subtask: `task`, `host`, `exit_code`, `log_file`, `error` as `{code, message, cause, suggestion}` when rr hit an error running it, `rerun`, and either `tests`, the parsed failures as `[{name, file, message}]`, or `output_tail`), `no_tests: true` plus `no_tests_tasks` (the subtask names) when some subtasks collected nothing, and `piped_exit_code: true` plus `piped_exit_code_tasks` when a pipe hid failed tests in some. Those subtasks still count as `passed`, but `failures` has them and the run's `status` is `failed`. Shards that a filter left empty don't count as `no_tests` when another shard of the same task ran a test.
 
@@ -175,9 +190,9 @@ A parallel run's `timing` has the five numbers per host, and when each subtask s
 
 `estimate` is how long rr expected the subtask to take on that host when it scheduled the run. With `source: "host"` it comes from `samples` earlier runs there. With `source: "task"` the host has no runs of it yet, and it's the subtask's average over all hosts. It's missing when rr has no times for the subtask, and in runs with arguments. `--dry-run` prints the expected time for every host.
 
-During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between or the run let the host go and came back to it. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
+During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
-A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the one that holds it now. Nothing is wrong and there's nothing to do.
+A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the ones that hold it now, and last the one that goes next, without `held_slots` until it has the host. A run that gives back one slot and keeps another emits nothing. Nothing is wrong and there's nothing to do.
 
 ## Informational Commands (JSON Envelope)
 
@@ -218,8 +233,8 @@ Commands like `doctor`, `status`, `ps`, `tasks`, `host list` emit a JSON envelop
 | `SSH_HOST_KEY` | Host key unknown or changed | Unknown key: verify the fingerprint through a trusted channel, then `ssh -o StrictHostKeyChecking=accept-new <alias> exit`. Changed key: never auto-accept; verify the new fingerprint, then `ssh-keygen -R <host>` |
 | `SSH_CONNECTION_FAILED` | Any other SSH connection error, or addresses that failed for different reasons (`cause` has each one) | Check host reachability |
 | `RSYNC_FAILED` | File sync failed | Check disk space/permissions |
-| `LOCK_HELD` | Another run held the host until the wait timed out, or took it over from this one ("Another run took over ...", "This run doesn't hold the lock ...") | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone. After a takeover, just run it again |
-| `LOCK_FAILED` | The host can't create or write the lock (`lock.dir` isn't writable, or the disk is full), and no other run holds it. From `rr unlock`: the lock is there but can't be removed | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir`. From `rr unlock`: fix permissions on the lock directory |
+| `LOCK_HELD` | Another run held the host until the wait timed out, or took it over from this one ("Another run took over ...", "This run doesn't hold the lock ...") | `rr ps` shows who. Try again later, or `rr unlock <host>` if the holder is gone (`--slot N` on a host with `slots`, or every run there goes). After a takeover, just run it again |
+| `LOCK_FAILED` | The host can't create or write the lock (`lock.dir` isn't writable, or the disk is full), and no other run holds it. Also when the disk fills up during a run: the next command doesn't start, because rr couldn't put it on record. From `rr unlock`: the lock is there but can't be removed | Don't wait or `rr unlock`. Fix permissions or disk space on the host, or set `lock.dir`. From `rr unlock`: fix permissions on the lock directory |
 | `COMMAND_FAILED` | Remote command failed | Check command output |
 | `DEPENDENCY_MISSING` | A required tool is missing: `rsync` on this machine, `ssh-copy-id` (for `rr setup`), or a `require:` tool (`Missing required tools: ...`) | `rr provision`, or install it |
 | `INTERRUPTED` | rr was stopped (Ctrl+C, SIGTERM) while it waited for a lock, on one host or across several, and nothing ran. In the result of a parallel run: it was stopped before all subtasks were done. rr exits 130 | Don't retry on your own; the user stopped it |
@@ -297,7 +312,8 @@ rr init --non-interactive --host dev-box
      -> Run: rr ps (shows who holds each host and who is waiting)
      -> Holder is a live run: retry the original command later
      -> Holder is gone: rr unlock <host>, then retry. Not rr unlock --all, which
-        frees live runs too
+        frees live runs too. On a host with slots, add --slot N for that run only
+     -> Host has free slots: details.reason of the waiting event says what's in the way
 
    LOCK_FAILED (from any command but rr unlock):
      -> No other run holds the lock; don't wait or run rr unlock

@@ -97,7 +97,7 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 	job := c.jobs.newJob()
 	if job != nil {
 		// The PTY has no stderr of its own for a marker, so a refusal is the
-		// exit code, with the key gone.
+		// exit code, with the key gone or the directory not writable.
 		//
 		// When rr dies, or closes the session below, the PTY hangs up. That ends
 		// the login shell, but not a command that ignores it. Nobody is there to
@@ -139,8 +139,13 @@ func (c *Client) ExecTTYContext(ctx context.Context, cmd string, opts TTYOptions
 		if !IsConnectionLost(runErr) {
 			job.over()
 		}
-		if job != nil && exitCodeFromError(runErr) == ttyRefused && c.lacksKey(job.dir) {
-			return -1, job.dir.Refused
+		if job != nil && exitCodeFromError(runErr) == ttyRefused {
+			if c.lacksKey(job.dir) {
+				return -1, job.dir.Refused
+			}
+			if c.cannotRecord(job.dir) {
+				return -1, job.dir.Unrecorded
+			}
 		}
 		return waitResult(runErr)
 	}

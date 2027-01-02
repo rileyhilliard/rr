@@ -107,11 +107,15 @@ rr sync --dry-run
 
 ### Stuck Lock
 
-**Symptoms:** `LOCK_HELD`, "Lock timeout after 5m0s - another run is using m4-mini", or "All hosts are locked - timed out after 5m0s". The message names the holder (user, pid, command, age).
+**Symptoms:** `LOCK_HELD`, "Lock timeout after 5m0s: the lock on m4-mini: ...", or "All hosts are locked - timed out after 5m0s". The message names the holder (user, pid, command, age).
 
-There's one lock per host, shared across projects, so another project's run on the same host blocks you. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after `lock.stale` (default 90s) and is reclaimed automatically, after stopping what its run left running on the host. A lock left by a dead rr process on your own machine is reclaimed as soon as its command is gone, except on a `local: true` host whose job is still running: a SIGKILLed rr leaves its job running, and the lock holds until the job exits (`pgrep -l -g <job_pgid>` with the pgid from `<lock.dir>/rr.lock/info.json` shows it).
+There's one lock per host, shared across projects, so another project's run on the same host blocks you, unless the host has free `slots`. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after `lock.stale` (default 90s) and is reclaimed automatically, after stopping what its run left running on the host. A lock left by a dead rr process on your own machine is reclaimed as soon as its command is gone, except on a `local: true` host whose jobs are still running: a SIGKILLed rr leaves them running, and the lock holds until the last one exits (`pgrep -l -g <pgid>` with a `pgid` under `jobs` in `<lock.dir>/rr.lock/info.json` shows it).
 
 You see the holder before the timeout: a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) carries `details.holders` as soon as the wait starts.
+
+**A run waits although the host has unused slots**: `details.reason` of the `waiting` event says why, or `details.hosts[].reason` when the run waits for several hosts. `same_dir` means another run uses the same directory on the host: work in separate git worktrees, with `sync.worktree_isolation` on and `${PROJECT}` in the host's `dir`. `slots_value` means another machine has a different `slots` for this host: set the same number everywhere. `exclusive` means this run asked for the whole host. `line` means a run ahead goes first, often an exclusive one or one of an older rr. Let it wait.
+
+**Tests fail only when another run is on the host** (address in use, missing or foreign rows): the runs share its ports and databases. Put `$RR_SLOT` in the names, see [config.md](config.md#host-slots). If shards lose each other's files, see [tasks.md](tasks.md#hosts-with-slots).
 
 **`LOCK_FAILED`, "Couldn't create the lock directory ..."**: no other run holds the lock, so don't wait or unlock. The host can't create or write it, and the error includes the host's own reason. Fix permissions or disk space there, or set `lock.dir` to another directory.
 
@@ -122,7 +126,8 @@ You see the holder before the timeout: a `lock` `waiting` event (one host) or `c
 **Manual fix** (only when the holder is gone):
 ```bash
 rr ps                  # Who holds each host and who is waiting
-rr unlock <hostname>   # Specific host
+rr unlock <hostname>   # Specific host, every run on it
+rr unlock <hostname> --slot N  # One run on a host with slots
 rr unlock --all        # All project hosts
 rr unlock              # Works without a name only if one host is configured
 ```

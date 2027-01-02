@@ -1,6 +1,7 @@
 package sync
 
 import (
+	stderrors "errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -25,6 +26,12 @@ const trashDir = `.rr-trash-$(id -u)`
 // one that can't be deleted.
 const trashOverdue = 24 * time.Hour
 
+// exitNotNeeded is how moving a directory to the trash exits when there's
+// nothing to do: another run uses the directory, or has used or removed it since
+// it was listed. It's a
+// number that neither a shell nor a command on the lock exits with.
+const exitNotNeeded = 90
+
 // moveToTrashScript moves the directory named $2 in $1 into the trash. The
 // entry's name ends in "-<unix time>.<pid>", which keeps it unique and says
 // when it was moved. Moving a directory needs write permission on the
@@ -32,7 +39,19 @@ const trashOverdue = 24 * time.Hour
 //
 // It refuses the login user's home directory and its parents: a sync with such
 // a 'dir' could have left a marker there before rr refused those.
-const moveToTrashScript = `CDPATH= cd "$1" || exit 1
+//
+// On a host that several runs share, another one can have removed the directory
+// since it was listed, or synced to it. $3 is what the marker said then, without
+// line breaks at the end, or empty when there was none. Every sync writes another
+// one. A marker that can't be read now may be one of those.
+var moveToTrashScript = `CDPATH= cd "$1" || exit 1
+[ -e "./$2" ] || [ -L "./$2" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
+marker="./$2/` + sourceMarkerFile + `"
+if [ "$3" ]; then
+  [ "$(head -c ` + maxMarkerBytes + ` "$marker" 2>/dev/null | LC_ALL=C tr -d '\000')" = "$3" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
+elif [ ! -x "./$2" ] || [ -e "$marker" ] || [ -L "$marker" ]; then
+  exit ` + strconv.Itoa(exitNotNeeded) + `
+fi
 home=$(cd 2>/dev/null && pwd -P)
 while [ -n "$home" ]; do
   if [ "./$2" -ef "$home" ]; then
@@ -65,22 +84,36 @@ trash="` + trashDir + `"
   rm -rf "$trash"/*
 ) </dev/null >/dev/null 2>&1 &`
 
-// moveToTrash moves the directory called name in parent into the trash. When
-// it returns nil the directory is out of the way, though not deleted yet.
+// moveToTrash moves dir, listed in parent, into the trash. When
+// moved is true the directory is out of the way, though not deleted yet. It's
+// false without an error when guard says that another run uses the directory, or
+// when one has used or removed it since it was listed. guard is PruneOptions.GuardRemoval.
+//
+// The guard keeps every other run from joining or leaving the host meanwhile.
+// That's fine for this script: moving the directory is only a rename.
 //
 // It returns an ErrSync error when checkRemovable refuses the name, the
 // directory is or holds the login user's home, or the host couldn't move it.
-func moveToTrash(conn *host.Connection, parent, currentDir, name string) error {
+func moveToTrash(conn *host.Connection, parent, currentDir string, dir syncedDir, guard RemovalGuard) (moved bool, err error) {
+	name := dir.name
 	if err := checkRemovable(parent, currentDir, name); err != nil {
-		return err
+		return false, err
 	}
-	_, err := runScript(conn, moveToTrashScript, parent, name)
+	script := moveToTrashScript
+	if guard != nil {
+		script = guard(`"$1/$2"`, script, exitNotNeeded)
+	}
+	_, err = runScript(conn, script, parent, name, strings.TrimRight(dir.markerText, "\n"))
+	var failed *scriptFailure
+	if stderrors.As(err, &failed) && failed.exitCode == exitNotNeeded {
+		return false, nil
+	}
 	if err != nil {
-		return scriptError(err,
+		return false, scriptError(err,
 			fmt.Sprintf("Couldn't remove %s/%s", parent, name),
 			"Check who owns it on the host. Files a container wrote as root have to be deleted as root.")
 	}
-	return nil
+	return true, nil
 }
 
 // emptyTrash starts deleting everything in parent's trash and returns without
@@ -149,7 +182,7 @@ func overdueTrashError(parent string, trash []trashEntry) error {
 // runScript runs a POSIX shell script on the host with parent as $1 and args
 // after it, and returns its stdout. It goes through sh because the login shell
 // may be zsh, which stops at a glob without matches, or fish. A script that
-// fails is an error carrying what it printed on stderr. Cleanup isn't worth
+// fails is a *scriptFailure. Cleanup isn't worth
 // losing a slow host for, so there's no limit while the connection answers.
 func runScript(conn *host.Connection, script, parent string, args ...string) (string, error) {
 	command := "sh -c " + util.ShellQuote(script) + " rr " + util.ShellQuotePreserveTilde(parent)
@@ -161,9 +194,19 @@ func runScript(conn *host.Connection, script, parent string, args ...string) (st
 		return "", err
 	}
 	if exitCode != 0 {
-		return "", fmt.Errorf("remote exit code %d: %s", exitCode, strings.TrimSpace(string(stderr)))
+		return "", &scriptFailure{exitCode: exitCode, stderr: strings.TrimSpace(string(stderr))}
 	}
 	return string(stdout), nil
+}
+
+// scriptFailure is a script that ran on the host and failed there.
+type scriptFailure struct {
+	exitCode int
+	stderr   string
+}
+
+func (f *scriptFailure) Error() string {
+	return fmt.Sprintf("remote exit code %d: %s", f.exitCode, f.stderr)
 }
 
 // scriptError is runScript's err as an ErrSync error. One that says this run

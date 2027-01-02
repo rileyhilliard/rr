@@ -737,8 +737,13 @@ func (m Model) RunningSpinner() (string, lipgloss.Style) {
 }
 
 // renderRunningStatusText returns the status text for a running host.
-// Shows "- running" with the task duration if lock info is available.
+// Shows "- running" with the task duration if lock info is available, or with
+// the slots in use on a shared host, where each run has its own duration.
 func (m Model) renderRunningStatusText(host string) string {
+	if lockInfo := m.sharedLock(host); lockInfo != nil {
+		return StatusRunningTextStyle.Render(" - running " + lockInfo.SlotUse())
+	}
+
 	// Check if we have lock info with duration
 	if lockInfo, ok := m.lockInfo[host]; ok && lockInfo != nil && lockInfo.IsLocked {
 		duration := lockInfo.FormatDuration()

@@ -59,12 +59,12 @@ func streamWorkers(t *testing.T) []streamWorker {
 		}},
 		{name: "host worker", host: "dev", run: func(o *Orchestrator, ctx context.Context, task TaskInfo) TaskResult {
 			h := config.Host{Local: true, Dir: t.TempDir()}
-			o.schedule = newSchedule([]TaskInfo{task}, []string{"dev"}, 0)
+			o.schedule = newSchedule([]TaskInfo{task}, []string{"dev"}, 0, nil, "")
 			w := &hostWorker{
 				orchestrator: o, hostName: "dev", host: h, conn: host.NewLocalHostConnection("dev", h),
 				synced: true, // there's nothing to sync
 			}
-			w.runTask(ctx, o.schedule.take("dev"))
+			w.runTasks(ctx)
 			return o.results[0]
 		}},
 	}

@@ -97,6 +97,12 @@ func Sync(opts SyncOptions) error {
 	}
 	connect.complete(conn.Name, "Connected to "+conn.Alias)
 
+	// Use project sync config if available, otherwise use defaults
+	syncCfg := config.DefaultConfig().Sync
+	if resolved.Project != nil {
+		syncCfg = resolved.Project.Sync
+	}
+
 	// Phase 2: Acquire lock (skip for dry-run and local connections)
 	lockCfg := config.DefaultConfig().Lock
 	if resolved.Project != nil {
@@ -107,7 +113,8 @@ func Sync(opts SyncOptions) error {
 	if lockCfg.Enabled && !opts.DryRun && !opts.SkipLock && !conn.InPlace() {
 		locking := startSyncCmdPhase(phaseDisplay, "lock", "Acquiring lock")
 
-		lck, err = acquireSyncLock(ctx, conn, lockCfg, locking.spinner)
+		lck, err = acquireSyncLock(ctx, conn, lockCfg, locking.spinner,
+			syncLockWait(conn, syncCfg, lockCfg.Timeout, locking.spinner))
 		if err != nil {
 			locking.fail(err)
 			return err
@@ -120,11 +127,6 @@ func Sync(opts SyncOptions) error {
 	// Phase 3: Sync
 	syncing := startSyncCmdPhase(phaseDisplay, "sync", "Syncing files")
 
-	// Use project sync config if available, otherwise use defaults
-	syncCfg := config.DefaultConfig().Sync
-	if resolved.Project != nil {
-		syncCfg = resolved.Project.Sync
-	}
 	// A dry run itemizes its changes so it can say what it would transfer
 	// and delete (copy first to avoid mutating the shared config slice).
 	// SyncWithOptions adds --dry-run itself.
@@ -137,7 +139,9 @@ func Sync(opts SyncOptions) error {
 	}
 
 	syncOpts := syncCommandOptions(opts.DryRun, config.PruneIdleAfter(resolved))
-	syncOpts.HoldsLock = lck != nil
+	if lck != nil {
+		syncOpts.GuardRemoval = lck.GuardRemoval
+	}
 	err = lck.OrLost(rrsync.SyncWithOptions(ctx, conn, workDir, syncCfg, progress, syncOpts))
 	if err != nil {
 		syncing.fail(err)
@@ -361,12 +365,28 @@ func syncCommand(hostFlag, tagFlag, probeTimeoutFlag string, dryRun bool) error 
 	})
 }
 
-// acquireSyncLock takes the host's lock. When ctx ends meanwhile, it gives up
-// this run's place in the queue, or the lock if it was just taken, and returns
-// lock.InterruptedError.
-func acquireSyncLock(ctx context.Context, conn *host.Connection, cfg config.LockConfig, spinner *ui.Spinner) (*lock.Lock, error) {
-	lck, err := lock.Acquire(conn, cfg, "sync", slowHostNotice("lock", conn.Name, spinner),
-		lock.WithWarnFunc(lockWarn(conn.Name)), lock.WithContext(ctx))
+// syncLockWait says what rr sync waits for when it can't have the host at once,
+// as a run does: in the spinner, or as an event without one.
+func syncLockWait(conn *host.Connection, syncCfg config.SyncConfig, timeout time.Duration, spinner *ui.Spinner) lock.AcquireOption {
+	return lock.WithWaitFunc(func(wait lock.Wait) {
+		notice := lockWaitNotice{
+			host: conn.Name, wait: wait, timeout: timeout,
+			whySharedDir: rrsync.WhySharedDir(conn.Host, syncCfg),
+		}
+		if spinner == nil {
+			notice.emit()
+			return
+		}
+		new(waitLabel).show(spinner, notice.message(), shortWait([]lockWaitNotice{notice}, timeout))
+	})
+}
+
+// acquireSyncLock takes the host's lock, with opts besides its own. When ctx ends
+// meanwhile, it gives up this run's place in the queue, or the lock if it was
+// just taken, and returns lock.InterruptedError.
+func acquireSyncLock(ctx context.Context, conn *host.Connection, cfg config.LockConfig, spinner *ui.Spinner, opts ...lock.AcquireOption) (*lock.Lock, error) {
+	lck, err := lock.Acquire(conn, cfg, "sync", append(opts, slowHostNotice("lock", conn.Name, spinner),
+		lock.WithWarnFunc(lockWarn(conn.Name)), lock.WithContext(ctx))...)
 	if err == nil && ctx.Err() != nil {
 		if err := lck.Release(); err != nil {
 			lockWarn(conn.Name)(fmt.Sprintf("Couldn't release the lock on %s: %v", conn.Name, err))

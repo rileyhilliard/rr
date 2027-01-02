@@ -224,10 +224,10 @@ func (m Model) renderCard(host string, width int, selected bool) string {
 	hostLine := m.renderHostLineWithSSH(host, status, contentWidth)
 	lines = append(lines, renderCardLine(hostLine, innerWidth))
 
-	// Show command line for running hosts (only in standard/wide modes)
+	// Show what runs on the host (only in standard/wide modes)
 	if status == StatusRunningState {
-		if cmdLine := m.renderCommandLine(host, contentWidth); cmdLine != "" {
-			lines = append(lines, renderCardLine(cmdLine, innerWidth))
+		for _, runLine := range m.renderRunLines(host, contentWidth) {
+			lines = append(lines, renderCardLine(runLine, innerWidth))
 		}
 	}
 
@@ -789,10 +789,10 @@ func (m Model) renderCompactCard(host string, width int, selected bool) string {
 	hostLine := m.renderHostLineWithSSH(host, status, contentWidth)
 	lines = append(lines, renderCardLine(hostLine, innerWidth))
 
-	// Show command line for running hosts
+	// Show what runs on the host
 	if status == StatusRunningState {
-		if cmdLine := m.renderCommandLine(host, contentWidth); cmdLine != "" {
-			lines = append(lines, renderCardLine(cmdLine, innerWidth))
+		for _, runLine := range m.renderRunLines(host, contentWidth) {
+			lines = append(lines, renderCardLine(runLine, innerWidth))
 		}
 	}
 
@@ -1157,8 +1157,13 @@ func (m Model) renderMinimalCardBody(host string, metrics *HostMetrics, innerWid
 	return strings.Join(lines, "\n")
 }
 
+// minimalHostWidth is the least room that the slots in use leave a minimal card's
+// hostname. Without that much they aren't shown.
+const minimalHostWidth = 6
+
 // renderMinimalHostLine renders the hostname, truncating if necessary.
-// Minimal mode doesn't show status text to save space.
+// Minimal mode doesn't show status text to save space, except how many slots of
+// a shared host are taken: the spinner alone would say that it's busy.
 func (m Model) renderMinimalHostLine(host string, status HostStatus, maxWidth int) string {
 	var indicator string
 	var indicatorStyle lipgloss.Style
@@ -1180,11 +1185,18 @@ func (m Model) renderMinimalHostLine(host string, status HostStatus, maxWidth in
 	// Truncate hostname if too long (account for indicator and space)
 	displayHost := host
 	availableWidth := maxWidth - 2 // indicator + space
+	slotUse := ""
+	if lockInfo := m.sharedLock(host); lockInfo != nil && status == StatusRunningState {
+		text := " " + lockInfo.SlotUse()
+		if left := availableWidth - len(text); left >= minimalHostWidth {
+			slotUse, availableWidth = text, left
+		}
+	}
 	if len(displayHost) > availableWidth && availableWidth > 3 {
 		displayHost = displayHost[:availableWidth-2] + ".."
 	}
 
-	return indicatorStyle.Render(indicator) + " " + HostNameStyle.Render(displayHost)
+	return indicatorStyle.Render(indicator) + " " + HostNameStyle.Render(displayHost) + StatusRunningTextStyle.Render(slotUse)
 }
 
 // renderMinimalMetricsLine renders a single line with CPU, RAM, and optionally GPU percentages.

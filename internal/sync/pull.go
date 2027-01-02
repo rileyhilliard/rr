@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -113,7 +114,7 @@ func pullInterruptedError(cause error, source, recovery string) error {
 		"Some files may be missing or out of date at the destination. "+recovery)
 }
 
-// groupByDest groups pull items by their destination directory.
+// groupByDest groups pull items by their destination directory (see ResolveDest).
 func groupByDest(items []config.PullItem, defaultDest string) map[string][]string {
 	groups := make(map[string][]string)
 
@@ -125,10 +126,34 @@ func groupByDest(items []config.PullItem, defaultDest string) map[string][]strin
 		if dest == "" {
 			dest = "."
 		}
+		dest = ResolveDest(dest)
 		groups[dest] = append(groups[dest], item.Src)
 	}
 
 	return groups
+}
+
+// ResolveDest returns a pull's dest without the .. in it. Call it before filepath.Join
+// or Clean: they take link/.. out of the text, and a shell goes up from where the
+// link leads.
+func ResolveDest(dest string) string {
+	names := strings.Split(filepath.ToSlash(dest), "/")
+	if !slices.Contains(names, "..") {
+		return dest
+	}
+	done := ""
+	if filepath.IsAbs(dest) {
+		done = string(filepath.Separator)
+	}
+	for _, name := range names {
+		if name == ".." {
+			if resolved, err := filepath.EvalSymlinks(filepath.Clean(done)); err == nil {
+				done = resolved
+			}
+		}
+		done = filepath.Join(done, name)
+	}
+	return done
 }
 
 // BuildPullArgs constructs the rsync command arguments for pulling files.

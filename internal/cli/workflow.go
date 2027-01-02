@@ -45,6 +45,9 @@ type WorkflowOptions struct {
 	Command          string        // Command being run (stored in lock for monitoring)
 	TaskName         string        // Task name for task-specific requirements
 	TTY              bool          // --tty: reject a connection that can't give the command a terminal
+	Exclusive        *bool         // --exclusive; nil leaves it to the task's config
+	SkipDeps         bool          // TaskName runs without its dependencies
+	From             string        // TaskName runs from this dependency on; empty for all of them
 }
 
 // WorkflowContext holds state from workflow setup for use during execution.
@@ -72,6 +75,7 @@ type WorkflowContext struct {
 	// Internal state
 	durations       parallel.PhaseDurations
 	target          execTarget // local or remote, decided once in loadAndValidateConfig
+	exclusive       bool       // the run needs its host to itself, decided there too
 	selector        *host.Selector
 	signalChan      chan os.Signal
 	ctx             context.Context
@@ -194,7 +198,8 @@ func (w *WorkflowContext) Close() {
 }
 
 // loadAndValidateConfig loads and validates both global and project config
-// and decides the execution target (see execTarget).
+// and decides the execution target (see execTarget) and whether the run is
+// exclusive.
 func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 	resolved, target, err := loadRunConfig(opts.Local, opts.Host, opts.Tag, opts.Exclude)
 	if err != nil {
@@ -206,7 +211,8 @@ func loadAndValidateConfig(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	ctx.Resolved = resolved
 	ctx.target = target
-	return nil
+	ctx.exclusive, err = opts.needsWholeHost(resolved.Project)
+	return err
 }
 
 // setupWorkDir determines the working directory (see localWorkDir). When it's
@@ -613,8 +619,8 @@ func prettySyncOptions(idleAfter time.Duration) *rrsync.SyncOptions {
 	}
 }
 
-// printSpinnerNotice prints a muted notice that arrives while the sync
-// spinner is drawing, clearing the spinner's line first.
+// printSpinnerNotice prints a muted notice that arrives while a spinner is
+// drawing, clearing the spinner's line first.
 func printSpinnerNotice(msg string) {
 	fmt.Print("\r\033[K")
 	fmt.Println(lipgloss.NewStyle().Foreground(ui.ColorMuted).Render(msg))
@@ -631,7 +637,9 @@ func resolveSyncConfig(ctx *WorkflowContext) config.SyncConfig {
 // syncToHost syncs the project to the run's host with opts, and reports a host
 // the run lost meanwhile.
 func syncToHost(ctx *WorkflowContext, progress io.Writer, opts *rrsync.SyncOptions) error {
-	opts.HoldsLock = ctx.Lock != nil
+	if ctx.Lock != nil {
+		opts.GuardRemoval = ctx.Lock.GuardRemoval
+	}
 	return ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, resolveSyncConfig(ctx), progress, opts))
 }
 
@@ -688,6 +696,7 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	var waiting time.Time
 	acquireOpts := []lock.AcquireOption{
 		lock.WithContext(ctx.Context()),
+		lock.WithExclusive(ctx.exclusive),
 		ctx.lockWarnings(lockWarn(hostName)),
 	}
 
@@ -698,9 +707,10 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 		var err error
 		ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
 			slowHostNotice("lock", hostName, lockSpinner),
-			lock.WithWaitFunc(func(holder *lock.LockInfo) {
+			lock.WithWaitFunc(func(wait lock.Wait) {
 				waiting = time.Now()
-				lockSpinner.SetLabel(lockWaitMessage(hostName, holder, lockCfg.Timeout))
+				notice := newLockWaitNotice(ctx, wait, lockCfg.Timeout)
+				new(waitLabel).show(lockSpinner, notice.message(), shortWait([]lockWaitNotice{notice}, notice.timeout))
 			}))...)
 		ctx.durations.AddLock(lockStart, waiting)
 		if err != nil {
@@ -721,9 +731,9 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 	var err error
 	ctx.Lock, err = lock.Acquire(ctx.Conn, lockCfg, opts.Command, append(acquireOpts,
 		slowHostNotice("lock", hostName, nil),
-		lock.WithWaitFunc(func(holder *lock.LockInfo) {
+		lock.WithWaitFunc(func(wait lock.Wait) {
 			waiting = time.Now()
-			lockWaitingEvent(hostName, holder, lockCfg.Timeout)
+			newLockWaitNotice(ctx, wait, lockCfg.Timeout).emit()
 		}))...)
 	ctx.durations.AddLock(lockStart, waiting)
 	if err != nil {
@@ -733,24 +743,8 @@ func lockPhase(ctx *WorkflowContext, opts WorkflowOptions) error {
 
 	ctx.Lock.StartHeartbeat()
 	recordLocalJob(ctx)
-	reporter.PhaseComplete("lock", hostName, time.Since(lockStart))
+	lockCompleteEvent(hostName, time.Since(lockStart), ctx.slotDetails())
 	return nil
-}
-
-// lockWaitingEvent emits the lock/waiting event: the run found hostName's
-// lock held by holder (nil when unknown) and waits up to timeout for it.
-func lockWaitingEvent(hostName string, holder *lock.LockInfo, timeout time.Duration) {
-	WritePhaseEvent(PhaseEvent{
-		Type:   "phase",
-		Phase:  "lock",
-		Status: "waiting",
-		Host:   hostName,
-		Details: map[string]interface{}{
-			"message":        lockWaitMessage(hostName, holder, timeout),
-			"holders":        holderDetails([]hostAttempt{{hostName: hostName, lockInfo: holder}}),
-			"wait_timeout_s": timeout.Seconds(),
-		},
-	})
 }
 
 // lockWarnings stays silent when Close retries a release after the result.
@@ -810,32 +804,6 @@ func hostSlowEvent(phase, hostName string) {
 		Host:    hostName,
 		Details: map[string]interface{}{"message": msg},
 	})
-}
-
-// lockYieldedEvent emits the lock/yielded event: this run let runs that were
-// waiting for hostName have it between two subtasks, and carries on there
-// after them. holder is the run that has it now, nil when unknown.
-func lockYieldedEvent(hostName string, holder *lock.LockInfo) {
-	WritePhaseEvent(PhaseEvent{
-		Type:   "phase",
-		Phase:  "lock",
-		Status: "yielded",
-		Host:   hostName,
-		Details: map[string]interface{}{
-			"message": fmt.Sprintf("Other runs were waiting for %s, so they go first. This run carries on there after them.", hostName),
-			"holders": holderDetails([]hostAttempt{{hostName: hostName, lockInfo: holder}}),
-		},
-	})
-}
-
-// lockWaitMessage says whose lock on hostName a run is waiting for, and for
-// how long it will wait.
-func lockWaitMessage(hostName string, holder *lock.LockInfo, timeout time.Duration) string {
-	desc := "holder unknown"
-	if holder != nil {
-		desc = holder.Describe()
-	}
-	return fmt.Sprintf("Waiting up to %s for the lock on %s: %s", timeout, hostName, desc)
 }
 
 // recordLocalJob makes a local host record the process group of the job it
@@ -913,6 +881,8 @@ func SetupWorkflow(opts WorkflowOptions) (*WorkflowContext, error) {
 			return nil, err
 		}
 	}
+
+	ctx.addSlotDetails()
 
 	// Phase 3: Check requirements (before sync)
 	if err := requirementsPhase(ctx, opts); err != nil {

@@ -187,7 +187,7 @@ func TestRunTaskRepeated_Timeout(t *testing.T) {
 	var events string
 	start := time.Now()
 	captureStdout(t, func() {
-		events = captureStderr(t, func() { code, err = runTaskRepeated("hang", nil, 2, "", "", nil, false) })
+		events = captureStderr(t, func() { code, err = runTaskRepeated("hang", nil, 2, "", "", nil, false, nil) })
 	})
 	require.NoError(t, err, events)
 	assert.Equal(t, 1, code, events)

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
 
 // rootedClient is a LocalClient with its own $LOCK_ROOT, so two hosts on this
@@ -68,11 +71,14 @@ type lockFleet struct {
 	hosts   map[string]config.Host
 	down    map[string]bool
 	onClose map[string]func()
-	dialing map[string]func()                // runs before the host's dial answers
-	dead    map[string]func() bool           // whether the host's connection has died
-	noSync  map[string]bool                  // hosts rsync can't reach
-	refuse  map[string]func(cmd string) bool // commands that fail on the host
+	dialing map[string]func()                                    // runs before the host's dial answers
+	dead    map[string]func() bool                               // whether the host's connection has died
+	noSync  map[string]bool                                      // hosts rsync can't reach
+	refuse  map[string]func(cmd string) bool                     // commands that fail on the host
+	wrap    map[string]func(sshutil.SSHClient) sshutil.SSHClient // what changes the host's client, nil for none
 	lockCfg config.LockConfig
+
+	projectRoot string // the project on this machine, "" for the current directory
 
 	mu       sync.Mutex
 	finished int      // subtask commands that have ended
@@ -80,6 +86,7 @@ type lockFleet struct {
 	yields   []string // hosts reported as lent to another run
 	warnings map[string]string
 	requeues map[string]string // host -> subtask it handed on
+	handed   []string          // each report of a requeue, as "host:subtask"
 	reasons  map[string]RequeueReason
 	causes   map[string]error // host -> why
 
@@ -102,6 +109,7 @@ func newLockFleet(t *testing.T, timeout time.Duration, names ...string) *lockFle
 		dead:     map[string]func() bool{},
 		noSync:   map[string]bool{},
 		refuse:   map[string]func(string) bool{},
+		wrap:     map[string]func(sshutil.SSHClient) sshutil.SSHClient{},
 		lockCfg:  config.LockConfig{Enabled: true, Timeout: timeout, Stale: 10 * time.Minute, Dir: "$LOCK_ROOT/locks"},
 		warnings: map[string]string{},
 		requeues: map[string]string{},
@@ -138,6 +146,9 @@ func (f *lockFleet) connect(_ context.Context, name string, h config.Host) (*hos
 			defer f.mu.Unlock()
 			f.finished++
 		},
+	}
+	if wrap := f.wrap[name]; wrap != nil {
+		conn.Client = wrap(conn.Client)
 	}
 	return conn, nil
 }
@@ -193,12 +204,12 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		tasks[i].Index = i
 	}
 	cfg.OutputMode = OutputNone
-	cfg.OnLockWait = func(name string, _ *lock.LockInfo) {
+	cfg.OnLockWait = func(name string, _ lock.Wait, _ string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.waits = append(f.waits, name)
 	}
-	cfg.OnYield = func(name string, _ *lock.LockInfo) {
+	cfg.OnYield = func(name string, _ lock.Wait) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.yields = append(f.yields, name)
@@ -213,10 +224,11 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.requeues[name] = task
+		f.handed = append(f.handed, name+":"+task)
 		f.reasons[name] = reason
 		f.causes[name] = cause
 	}
-	orch := NewOrchestrator(tasks, f.hosts, order, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, cfg)
+	orch := NewOrchestrator(tasks, f.hosts, order, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}, ProjectRoot: f.projectRoot}, cfg)
 	orch.connect = f.connect
 
 	type outcome struct {
@@ -363,7 +375,7 @@ func TestLockedHost_TimesOutOnceTheOthersAreDone(t *testing.T) {
 		TaskInfo{Name: "pinned", Command: "true", AllowedHosts: []string{"a"}}, TaskInfo{Name: "any", Command: "sleep 1.2"})
 
 	assert.Equal(t, []string{"any@b", "pinned@a!"}, ranOn(result))
-	assert.Regexp(t, `Lock timeout after [1-9][0-9]*s `, f.warnings["a"], "reports the extended wait in whole seconds")
+	assert.Regexp(t, `Lock timeout after [1-9][0-9]*s: `, f.warnings["a"], "reports the extended wait in whole seconds")
 }
 
 // Another host that waits for its lock doesn't count as at work, though it had
@@ -404,7 +416,7 @@ func TestLockedHost_ReportsATimeoutOnADeadConnection(t *testing.T) {
 	f.dead["a"] = func() bool { _, err := os.Stat(started); return err == nil }
 	reported := make(chan struct{})
 	f.refuse["a"] = func(cmd string) bool {
-		if !f.dead["a"]() || !strings.HasPrefix(cmd, "cat ") {
+		if !f.dead["a"]() || sshtesting.LockCommand(cmd) != "read_holder" {
 			return false
 		}
 		select {
@@ -428,11 +440,11 @@ func TestLockedHost_HandsOnATaskWhoseSyncDiedWithTheConnection(t *testing.T) {
 	var died atomic.Bool
 	f.dead["a"] = died.Load
 	f.refuse["a"] = func(cmd string) bool {
-		if strings.Contains(cmd, "RRSOURCE") { // the last command before rsync
+		if strings.Contains(cmd, `mv -f "$new" "$marker"`) { // the last command before rsync
 			died.Store(true)
 			return false
 		}
-		if !died.Load() || !strings.HasPrefix(cmd, "cat ") {
+		if !died.Load() || sshtesting.LockCommand(cmd) != "read_holder" {
 			return false
 		}
 		assert.True(t, f.requeued("a")(), "the subtask waits for the dead host")

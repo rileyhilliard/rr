@@ -51,7 +51,7 @@ const (
 type Config struct {
 	LocalReason string        // Why rr chose this machine, even when a configured local host supplies the lock.
 	StartTime   time.Time     // Invocation start, or zero to start at Run.
-	MaxParallel int           // Max concurrent tasks (0 = unlimited)
+	MaxParallel int           // Max concurrent tasks over all hosts (0 = one per slot)
 	FailFast    bool          // Stop on first failure
 	Timeout     time.Duration // Per-task timeout (0 = no timeout)
 	OutputMode  OutputMode    // How to display output
@@ -65,7 +65,7 @@ type Config struct {
 
 	// SyncOptions returns the sync options for a host's sync (nil callback or
 	// nil result: sync's defaults). It's asked again if the host syncs again,
-	// after giving up its lock for a while. The CLI supplies it so parallel
+	// because another run synced to the directory meanwhile. The CLI supplies it so parallel
 	// syncs get the same notices as single runs without this package
 	// importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
@@ -80,10 +80,10 @@ type Config struct {
 	// ends when the user stops the run.
 	CheckTask func(ctx context.Context, conn *host.Connection, task TaskInfo) error
 
-	// AfterTask, if set, is called on the worker after each task that ran on
-	// a host, while the worker still holds that host's lock. The CLI pulls
-	// the task's files here, before another run can overwrite them. Workers
-	// call it concurrently, and the others go on running tasks meanwhile. It
+	// AfterTask, if set, is called after each task that ran on a host, while
+	// the task still has its slot there. The CLI pulls the task's files here,
+	// before another run or subtask can overwrite them. It's called
+	// concurrently, also for one host, which goes on with other tasks. It
 	// isn't called once the user stopped the run, which also ends ctx.
 	// Fail-fast doesn't end it: a failed task's files are worth having.
 	AfterTask func(ctx context.Context, task TaskInfo, result TaskResult)
@@ -111,11 +111,11 @@ type Config struct {
 	// shows them in every mode but OutputNone.
 	OnLockWarn func(hostName, msg string)
 
-	// OnLockWait, if set, is called once per wait when a worker finds its
-	// host's lock held and starts waiting, with the holder (nil when its
-	// info can't be read), so the CLI can say who the run is waiting on.
-	// Workers call it concurrently.
-	OnLockWait func(hostName string, holder *lock.LockInfo)
+	// OnLockWait, if set, is called once per wait when a worker can't have its
+	// host yet and starts waiting, so the CLI can say who the run is waiting
+	// on. wait says why, and has every run on the host. whySharedDir is rrsync.WhySharedDir for the host. Workers call it
+	// concurrently.
+	OnLockWait func(hostName string, wait lock.Wait, whySharedDir string)
 
 	// OnHostSlow, if set, is called when a host has left a lock command
 	// unanswered for host.SlowAnswer, so the CLI can say which one the run is
@@ -124,15 +124,20 @@ type Config struct {
 
 	// OnYield, if set, is called when a host with subtasks left goes to runs
 	// that were waiting for it. The host carries on with this run after them.
-	// holder is the run that has it now, nil when that isn't known yet.
-	// Workers call it concurrently.
-	OnYield func(hostName string, holder *lock.LockInfo)
+	// wait says what it waits for meanwhile. Its Holder is nil when it isn't
+	// known yet who has the host. Workers call it concurrently.
+	OnYield func(hostName string, wait lock.Wait)
+
+	// OnPullsOverlap, if set, is called once per run when a subtask can't run
+	// beside another one on a host with several slots, because both pull the
+	// same files. msg says so and what to do about it.
+	OnPullsOverlap func(taskName, msg string)
 }
 
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() Config {
 	return Config{
-		MaxParallel: 0, // Unlimited (one per host)
+		MaxParallel: 0, // No limit (one per slot)
 		FailFast:    false,
 		Timeout:     0, // No timeout
 		OutputMode:  OutputProgress,
@@ -172,9 +177,11 @@ type TaskResult struct {
 	TaskIndex int    // Position in task list (for duplicate name handling)
 	Command   string // Original command (for formatter detection)
 	Host      string
-	Alias     string // SSH alias the host was reached through (empty if never connected)
-	Ran       bool   // The command started: false when setup failed or no host took the task
-	LockLost  bool   // Another run got the host while the command ran, or someone removed the lock
+	Alias     string      // SSH alias the host was reached through (empty if never connected)
+	Slot      rrexec.Slot // The slot it had on its host, zero when it never got a host
+	HostSlots int         // How many slots its host has by config, 0 when it never got a host
+	Ran       bool        // The command started: false when setup failed or no host took the task
+	LockLost  bool        // Another run got the host while the command ran, or someone removed the lock
 	ExitCode  int
 	Duration  time.Duration // How long the command ran, without sync and setup
 	Error     error
@@ -186,6 +193,12 @@ type TaskResult struct {
 // ID returns a unique identifier for this task result.
 func (r *TaskResult) ID() string {
 	return taskID(r.TaskName, r.TaskIndex)
+}
+
+// SlotToReport is the slot to tell people about. ok is false for a task that
+// never got a host, and on a host with one slot, where it says nothing.
+func (r *TaskResult) SlotToReport() (slot rrexec.Slot, ok bool) {
+	return r.Slot, r.HostSlots > 1
 }
 
 // NoHost is TaskResult.Host for a task that never got a host to run on.
@@ -249,9 +262,13 @@ type TaskInfo struct {
 	// applies as well, so the shorter one stops it.
 	Timeout time.Duration
 
-	// Pull is the subtask's `pull:` config. The orchestrator doesn't act on
-	// it; the caller pulls in Config.AfterTask.
+	// Pull is the subtask's `pull:` config. The caller pulls in
+	// Config.AfterTask, if at all. The scheduler only keeps subtasks that name
+	// the same files here from running together on a host.
 	Pull []config.PullItem
+
+	// Exclusive is whether the task needs its host to itself.
+	Exclusive bool
 
 	// Estimate is how long the task took in earlier runs, 0 when unknown.
 	// The scheduler starts long tasks first.

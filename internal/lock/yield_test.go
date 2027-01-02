@@ -41,7 +41,7 @@ func holderCommand(conn *host.Connection, cfg config.LockConfig) string {
 
 // resumeTickets returns the queue's tickets of runs that yielded.
 func resumeTickets(cfg config.LockConfig) []string {
-	names, _ := filepath.Glob(filepath.Join(queueDir(cfg), "*-r*"))
+	names, _ := filepath.Glob(filepath.Join(on(cfg).QueueDir(), "*-r*"))
 	return names
 }
 
@@ -81,7 +81,7 @@ func TestYield_KeepsTheLockWhenNobodyElseCouldUseIt(t *testing.T) {
 			for name, age := range tt.queue {
 				writeTicket(t, cfg, name, "{}")
 				refreshed := time.Now().Add(-age)
-				require.NoError(t, os.Chtimes(filepath.Join(queueDir(cfg), name), refreshed, refreshed))
+				require.NoError(t, os.Chtimes(filepath.Join(on(cfg).QueueDir(), name), refreshed, refreshed))
 			}
 			client.after = func(cmd string) { assert.DirExists(t, LockDir(cfg), "after %s", cmd) }
 
@@ -115,11 +115,12 @@ func TestYield_WaitsForRunsFromOtherDirectories(t *testing.T) {
 			writeTicket(t, cfg, ticketName, "{}")
 
 			waits := 0
-			yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(holder *LockInfo) {
+			yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(wait Wait) {
+				holder := wait.Holder()
 				waits++
 				assert.Nil(t, holder, "the host is free, and the other run is next")
 				assert.False(t, IsLocked(conn, cfg))
-				assert.NoError(t, os.Remove(filepath.Join(queueDir(cfg), ticketName)))
+				assert.NoError(t, os.Remove(filepath.Join(on(cfg).QueueDir(), ticketName)))
 			}))
 			require.NoError(t, err)
 			assert.True(t, yielded)
@@ -139,16 +140,16 @@ func TestYield_ItsDirectoryStaysReserved(t *testing.T) {
 	conn, client := scriptedConn(repoDir)
 	held := holdLock(t, conn, cfg)
 	writeTicket(t, cfg, "1000000001-7-aaaaaaaa-w644870f4", "{}")
-	sameDir := &Ticket{conn: connIn(repoDir), dir: queueDir(cfg), name: "1000000001-7-aaaaaaaa-w644870f4", content: "{}"}
+	sameDir := &Ticket{conn: connIn(repoDir), host: on(cfg), name: "1000000001-7-aaaaaaaa-w644870f4", content: "{}"}
 	other := connIn(otherDir)
-	waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 	reserved := func(cmd string) {
 		assert.True(t, len(resumeTickets(cfg)) == 1 || holderCommand(other, cfg) == "gate",
 			"neither held nor queued around: %s", cmd)
 	}
 	client.before, client.after = reserved, reserved
-	yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
+	yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(Wait) {
 		_, err := TryAcquire(connIn(repoDir), cfg, "same directory", WithTicket(sameDir))
 		assert.ErrorIs(t, err, ErrLocked, "with a ticket at the front")
 		_, err = TryAcquire(connIn(repoDir), cfg, "same directory")
@@ -175,13 +176,11 @@ func TestYield_ListedAsResuming(t *testing.T) {
 	conn := connIn(repoDir)
 	held := holdLock(t, conn, cfg)
 	other := connIn(otherDir)
-	waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 	var runs []QueuedRun
-	_, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
-		var listErr error
-		runs, listErr = ListQueue(other, cfg)
-		assert.NoError(t, listErr)
+	_, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(Wait) {
+		runs = waitingFor(t, other, cfg)
 		useHost(t, other, cfg, waiter)
 	}))
 	require.NoError(t, err)
@@ -193,7 +192,7 @@ func TestYield_ListedAsResuming(t *testing.T) {
 	runs[1].Since = time.Time{}
 	assert.Equal(t, QueuedRun{
 		User: currentUser(), Hostname: held.Info.Hostname, Command: "gate",
-		Dir: repoDir, PID: os.Getpid(), Resuming: true,
+		Dir: repoDir, RealDir: repoDir, PID: os.Getpid(), Resuming: true,
 	}, runs[1])
 }
 
@@ -213,9 +212,9 @@ func TestYield_SameLockKeepsWorking(t *testing.T) {
 			require.NoError(t, held.SetJobPGID(4242))
 			started := held.Info.Started
 			other := connIn(otherDir)
-			waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+			waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
-			yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
+			yielded, err := held.Yield(context.Background(), cfg, WithWaitFunc(func(Wait) {
 				useHost(t, other, cfg, waiter)
 			}))
 			require.NoError(t, err)
@@ -252,8 +251,8 @@ func TestYield_KeepsTheLockWithoutATicket(t *testing.T) {
 	held := holdLock(t, conn, cfg)
 	writeTicket(t, cfg, "1000000001-8-bbbbbbbb-w045ad805", "{}")
 	client.after = func(string) {
-		require.NoError(t, os.RemoveAll(queueDir(cfg)))
-		require.NoError(t, os.WriteFile(queueDir(cfg), nil, 0o644))
+		require.NoError(t, os.RemoveAll(on(cfg).QueueDir()))
+		require.NoError(t, os.WriteFile(on(cfg).QueueDir(), nil, 0o644))
 	}
 
 	yielded, err := held.Yield(context.Background(), cfg)
@@ -288,11 +287,11 @@ func TestYield_StopsWithoutTheHost(t *testing.T) {
 			held := holdLock(t, conn, cfg)
 			held.StartHeartbeat()
 			other := connIn(otherDir)
-			waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+			waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
-			yielded, err := held.Yield(ctx, cfg, WithWaitFunc(func(*LockInfo) {
+			yielded, err := held.Yield(ctx, cfg, WithWaitFunc(func(Wait) {
 				next, err := TryAcquire(other, cfg, "waiter", WithTicket(waiter))
 				if assert.NoError(t, err) {
 					waiter.Leave(t.Context())
@@ -322,7 +321,7 @@ func TestYield_FailedReleaseCanBeRetried(t *testing.T) {
 	conn, client := scriptedConn(repoDir)
 	held := holdLock(t, conn, cfg)
 	other := connIn(otherDir)
-	waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 	client.refuse = removesLock
 
 	yielded, err := held.Yield(context.Background(), cfg)
@@ -427,11 +426,12 @@ func TestYield_AfterItsLockWasStolen(t *testing.T) {
 			thief := stealStale(t, connIn(otherDir), cfg, "thief")
 			var queuedRun *Ticket
 			if othersQueued {
-				queuedRun = JoinQueue(t.Context(), third, cfg, "third", nil)
+				queuedRun = JoinQueue(t.Context(), third, cfg, "third")
 			}
 
 			waits := 0
-			yielded, err := sleeper.Yield(context.Background(), cfg, WithWaitFunc(func(holder *LockInfo) {
+			yielded, err := sleeper.Yield(context.Background(), cfg, WithWaitFunc(func(wait Wait) {
+				holder := wait.Holder()
 				waits++
 				if assert.NotNil(t, holder) {
 					assert.Equal(t, "thief", holder.Command)
@@ -466,9 +466,9 @@ func TestYield_AfterItsLockWasStolenWithoutAQueue(t *testing.T) {
 		conn := connIn(repoDir)
 		sleeper := holdLock(t, conn, cfg)
 		thief := stealStale(t, connIn(otherDir), cfg, "thief")
-		require.NoError(t, os.WriteFile(queueDir(cfg), nil, 0o644), "a file where the dir goes")
+		require.NoError(t, os.WriteFile(on(cfg).QueueDir(), nil, 0o644), "a file where the dir goes")
 
-		yielded, err := sleeper.Yield(context.Background(), cfg, WithWaitFunc(func(*LockInfo) {
+		yielded, err := sleeper.Yield(context.Background(), cfg, WithWaitFunc(func(Wait) {
 			assert.Equal(t, "thief", holderCommand(conn, cfg))
 			assert.NoError(t, thief.Release())
 		}))
@@ -521,12 +521,12 @@ func TestYield_WarnsAboutAStolenLock(t *testing.T) {
 	cfg, _ := freeLocalLock(t, time.Second)
 	held := holdLock(t, connIn(repoDir), cfg)
 	other := connIn(otherDir)
-	waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+	waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 	var warnings []string
 	yielded, err := held.Yield(context.Background(), cfg,
 		WithWarnFunc(func(msg string) { warnings = append(warnings, msg) }),
-		WithWaitFunc(func(*LockInfo) {
+		WithWaitFunc(func(Wait) {
 			_, err := TryAcquire(other, cfg, "waiter", WithTicket(waiter))
 			assert.NoError(t, err)
 			waiter.Leave(t.Context())
@@ -566,10 +566,10 @@ func TestYield_StopsWithItsContextArgument(t *testing.T) {
 		cfg, _ := freeLocalLock(t, time.Second)
 		held := holdLock(t, connIn(repoDir), cfg)
 		other := connIn(otherDir)
-		waiter := JoinQueue(t.Context(), other, cfg, "waiter", nil)
+		waiter := JoinQueue(t.Context(), other, cfg, "waiter")
 
 		yielded, err := held.Yield(context.Background(), cfg, WithContext(cancelled),
-			WithWaitFunc(func(*LockInfo) { useHost(t, other, cfg, waiter) }))
+			WithWaitFunc(func(Wait) { useHost(t, other, cfg, waiter) }))
 		require.NoError(t, err)
 		assert.True(t, yielded)
 	})

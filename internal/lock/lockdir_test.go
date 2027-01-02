@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +15,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script/shelltest"
 	"github.com/rileyhilliard/rr/internal/util"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 type acquireFunc func(*host.Connection, config.LockConfig, string, ...AcquireOption) (*Lock, error)
@@ -30,12 +30,7 @@ var bothAcquires = map[string]acquireFunc{"Acquire": Acquire, "TryAcquire": TryA
 // is the real command.
 func fakeCommand(t *testing.T, name, body string) {
 	t.Helper()
-	realPath, err := exec.LookPath(name)
-	require.NoError(t, err)
-	bin := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\nREAL=%q\n%s\n", realPath, body)
-	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755))
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	shelltest.Fake(t, name, body)
 }
 
 // A lock directory that can't be created is nobody's lock. The run fails
@@ -75,7 +70,7 @@ func TestLockDirCannotBeCreated(t *testing.T) {
 				tt.breakDir(t, cfg)
 
 				waited := false
-				_, err := acquire(conn, cfg, "make test", WithWaitFunc(func(*LockInfo) { waited = true }))
+				_, err := acquire(conn, cfg, "make test", WithWaitFunc(func(Wait) { waited = true }))
 
 				require.Error(t, err)
 				assert.NotErrorIs(t, err, ErrLocked)
@@ -87,7 +82,7 @@ func TestLockDirCannotBeCreated(t *testing.T) {
 				assert.Contains(t, rrErr.Suggestion, "writable")
 				assert.Contains(t, rrErr.Suggestion, "space")
 				assert.False(t, waited, "there's no holder to wait for")
-				assert.NoDirExists(t, queueDir(cfg))
+				assert.NoDirExists(t, on(cfg).QueueDir())
 			})
 		}
 	}
@@ -108,7 +103,7 @@ for n in $(seq %d); do
 done
 exec "$REAL" "$@"`, misses, marks))
 
-				held, err := acquire(conn, cfg, "make test", WithWaitFunc(func(*LockInfo) {
+				held, err := acquire(conn, cfg, "make test", WithWaitFunc(func(Wait) {
 					t.Error("waited for a lock nobody holds")
 				}))
 				require.NoError(t, err)
@@ -151,8 +146,8 @@ func scripted(conn *host.Connection, run func(local *host.LocalClient, cmd strin
 }
 
 // makesLockDir reports whether cmd is the one that makes the lock directory.
-func makesLockDir(cfg config.LockConfig, cmd string) bool {
-	return strings.HasPrefix(cmd, fmt.Sprintf("mkdir %q", LockDir(cfg)))
+func makesLockDir(cmd string) bool {
+	return sshtesting.LockCommand(cmd) == "claim"
 }
 
 // A full disk can let mkdir through and still refuse the info file. That's
@@ -230,7 +225,7 @@ func TestLockInfoKeepsTheCommandAsIs(t *testing.T) {
 func TestLockReleasedBetweenCommandsIsHeld(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
 	scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-		if makesLockDir(cfg, cmd) {
+		if makesLockDir(cmd) {
 			require.NoError(t, os.Mkdir(LockDir(cfg), 0o755))
 			defer func() { require.NoError(t, os.Remove(LockDir(cfg))) }()
 		}
@@ -254,7 +249,7 @@ func TestLockDirRetryStopsOnCancel(t *testing.T) {
 				defer cancel()
 				tries := 0
 				scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-					if makesLockDir(cfg, cmd) {
+					if makesLockDir(cmd) {
 						tries++
 						if tries == cancelAt {
 							cancel()
@@ -277,17 +272,16 @@ func TestLockDirRetryStopsOnCancel(t *testing.T) {
 // the connection failed, and that's the code.
 func TestLockCommandThatCannotRunIsAnSSHError(t *testing.T) {
 	dropped := errors.New("connection reset by peer")
-	steps := map[string]func(cfg config.LockConfig, cmd string) bool{
-		"making lock.dir":   func(_ config.LockConfig, cmd string) bool { return strings.HasPrefix(cmd, "mkdir -p ") },
-		"making the lock":   makesLockDir,
-		"writing info.json": func(_ config.LockConfig, cmd string) bool { return strings.Contains(cmd, "set -C") },
+	steps := map[string]func(cmd string) bool{
+		"making lock.dir": func(cmd string) bool { return sshtesting.LockCommand(cmd) == "make_dir" },
+		"making the lock": makesLockDir,
 	}
 	for step, matches := range steps {
 		for name, acquire := range bothAcquires {
 			t.Run(step+"/"+name, func(t *testing.T) {
 				cfg, conn := freeLocalLock(t, time.Second)
 				scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-					if matches(cfg, cmd) {
+					if matches(cmd) {
 						return nil, nil, -1, dropped
 					}
 					return local.Exec(cmd)
@@ -299,11 +293,4 @@ func TestLockCommandThatCannotRunIsAnSSHError(t *testing.T) {
 			})
 		}
 	}
-
-	t.Run("removing the lock", func(t *testing.T) {
-		cfg, conn := freeLocalLock(t, time.Second)
-		scripted(conn, func(*host.LocalClient, string) ([]byte, []byte, int, error) { return nil, nil, -1, dropped })
-		err := ForceRelease(conn, LockDir(cfg))
-		assert.True(t, rrerrors.IsCode(err, rrerrors.ErrSSH), "got %v", err)
-	})
 }

@@ -234,7 +234,7 @@ func TestLoginsInProgress(t *testing.T) {
 	}
 	connect(t, l, "x", false)
 	assert.Equal(t, 3, waits)
-	assert.Equal(t, []string{"Waiting for other rr commands to log in to x: 20 are doing so now, and rr has logged in 0 times in the last minute. To run several commands on a host, join them in one 'rr run', which logs in once."}, notices)
+	assert.Equal(t, []string{"Waiting to log in to x: 20 other rr commands go first, and rr has logged in 0 times in the last minute. To run several commands on a host, join them in one 'rr run', which logs in once."}, notices)
 	for _, turn := range turns[1:] {
 		turn.Finish(false)
 	}

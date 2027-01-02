@@ -49,7 +49,7 @@ func suggest(cmd command, project *Project) (suggestion, bool) {
 	task := tasks[m.task]
 	s := suggestion{task: m.task, replaced: m.entry.Command}
 	switch {
-	case takesArgs(m.task, tasks):
+	case config.TakesArgs(m.task, tasks):
 		s.args = m.fitArgs(args, &task, dir, root)
 		s.notes = placeNotes(args, dir, root, m)
 	case len(args) > 0:

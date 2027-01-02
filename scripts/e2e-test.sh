@@ -1096,6 +1096,165 @@ EOF
     lh_assert_contains "local host: no local host reports host local" "$err" '"host":"local"'
 }
 
+# --- Host slots (no SSH needed) ----------------------------------------------
+# Runs from several directories on one local host with slots, in the same kind of
+# temp HOME as the local host section.
+
+# Start a run of SCRIPT in DIR in the background, as the last entry of LH_PIDS.
+# It leaves a start and an end line for NAME in $LH_ROOT/marker.
+slots_start() {
+    local dir="$1" name="$2" seconds="$3"
+    shift 3
+    lh "$dir" run "$@" "echo start $name \$RR_SLOT/\$RR_SLOTS >> '$LH_ROOT/marker'; sleep $seconds; echo end $name >> '$LH_ROOT/marker'" \
+        > "$LH_ROOT/$name.out" 2> "$LH_ROOT/$name.err" &
+    LH_PIDS="$LH_PIDS $!"
+}
+
+# Wait for everything in LH_PIDS and say whether all of it succeeded.
+slots_wait() {
+    local name="$1" pid failed=0
+    for pid in $LH_PIDS; do
+        wait "$pid" || failed=$((failed + 1))
+    done
+    LH_PIDS=""
+    if [[ "$failed" -eq 0 ]]; then
+        log_pass "$name"
+    else
+        log_fail "$name ($failed failed)"
+        head -c 1200 "$LH_ROOT"/*.err | sed 's/^/  /'
+    fi
+}
+
+# Assert that the lines of the marker, without slot numbers, are WANT
+slots_assert_order() {
+    local name="$1" want="$2" got
+    got=$(cut -d' ' -f1,2 "$LH_ROOT/marker" | paste -sd, -)
+    if [[ "$got" == "$want" ]]; then
+        log_pass "$name"
+    else
+        log_fail "$name (got '$got')"
+    fi
+}
+
+test_slots() {
+    echo ""
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "Testing Host Slots (no SSH)"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    LH_ROOT=$(mktemp -d)
+    LH_HOME="$LH_ROOT/home"
+    mkdir -p "$LH_HOME/.rr"
+    cat > "$LH_HOME/.rr/config.yaml" << 'EOF'
+version: 1
+hosts:
+  dev:
+    local: true
+    slots: 2
+EOF
+    local dir
+    for dir in a b c; do
+        mkdir -p "$LH_ROOT/$dir"
+        cat > "$LH_ROOT/$dir/.rr.yaml" << EOF
+version: 1
+lock:
+  dir: $LH_ROOT/locks
+  timeout: 1m
+tasks:
+  shards:
+    run: echo start {shard} >> '$LH_ROOT/marker'; sleep 1; echo end {shard} >> '$LH_ROOT/marker'
+    shards: 4
+  bench:
+    run: echo "bench \$RR_SLOT/\$RR_SLOTS"
+    exclusive: true
+  suite:
+    run: echo "suite \$RR_SLOT/\$RR_SLOTS" {args}
+    exclusive: true
+    exclusive_with_args: false
+EOF
+    done
+    test_slots_body
+    local_host_cleanup
+}
+
+test_slots_body() {
+    local marker="$LH_ROOT/marker" out="$LH_ROOT/out" err="$LH_ROOT/err"
+
+    # 1. Two directories share the host, and a third run waits for a slot. It looks
+    # every 2s, so b goes on for long enough after a.
+    : > "$marker"
+    slots_start "$LH_ROOT/a" a 4
+    lh_wait_for "$marker" "start a" || log_fail "slots: the first run never started"
+    slots_start "$LH_ROOT/b" b 10
+    lh_wait_for "$marker" "start b" || log_fail "slots: the second run never started"
+    slots_start "$LH_ROOT/c" c 0
+    lh_wait_for "$LH_ROOT/c.err" '"reason":"full"' || log_fail "slots: the third run never said why it waits"
+    lh "$LH_ROOT/c" ps > "$out" 2>&1
+    lh_assert_contains "slots: ps has the capacity" "$out" '"slots": 2'
+    lh_assert_contains "slots: ps has no free slot" "$out" '"free_slots": 0'
+    lh "$LH_ROOT/c" monitor --once --json > "$out" 2>&1
+    lh_assert_contains "slots: monitor counts both runs" "$out" '"used_slots": 2'
+    slots_wait "slots: three runs succeed"
+    slots_assert_order "slots: two overlap and the third comes after one" "start a,start b,end a,start c,end c,end b"
+    lh_assert_line "slots: the first has slot 0 of 2" "$marker" '^start a 0/2$'
+    lh_assert_line "slots: the second has slot 1 of 2" "$marker" '^start b 1/2$'
+
+    # 2. Two runs of one directory take turns
+    : > "$marker"
+    slots_start "$LH_ROOT/a" first 3
+    lh_wait_for "$marker" "start first" || log_fail "slots: the first run never started"
+    slots_start "$LH_ROOT/a" second 0
+    slots_wait "slots: two runs of one directory succeed"
+    slots_assert_order "slots: runs of one directory don't overlap" "start first,end first,start second,end second"
+    lh_assert_contains "slots: the second says why it waits" "$LH_ROOT/second.err" '"reason":"same_dir"'
+
+    # 3. An exclusive run waits for the others and has the host alone
+    : > "$marker"
+    slots_start "$LH_ROOT/a" shared 3
+    lh_wait_for "$marker" "start shared" || log_fail "slots: the sharing run never started"
+    slots_start "$LH_ROOT/b" alone 1 --exclusive
+    slots_wait "slots: a sharing and an exclusive run succeed"
+    slots_assert_order "slots: an exclusive run doesn't overlap" "start shared,end shared,start alone,end alone"
+    lh_assert_line "slots: an exclusive run has slot 0 of 1" "$marker" '^start alone 0/1$'
+    lh "$LH_ROOT/a" bench > "$out" 2> "$err"
+    lh_assert_line "slots: exclusive works in the config" "$out" '^bench 0/1$'
+    lh "$LH_ROOT/a" suite > "$out" 2> "$err"
+    lh_assert_line "slots: a whole suite has the host alone" "$out" '^suite 0/1$'
+    lh "$LH_ROOT/a" suite some_test > "$out" 2> "$err"
+    lh_assert_line "slots: a few tests of it share the host" "$out" '^suite 0/2 some_test$'
+
+    # 4. Shards fill the slots
+    : > "$marker"
+    run_test "slots: a sharded task succeeds" 0 lh "$LH_ROOT/a" shards
+    if [[ "$(head -2 "$marker" | cut -d' ' -f1 | paste -sd, -)" == "start,start" ]]; then
+        log_pass "slots: two shards run at once"
+    else
+        log_fail "slots: shards ran one at a time ($(paste -sd, "$marker"))"
+    fi
+
+    # 5. unlock --slot releases one run and leaves the other
+    : > "$marker"
+    slots_start "$LH_ROOT/a" stays 8
+    lh_wait_for "$marker" "start stays" || log_fail "slots: the first run never started"
+    lh "$LH_ROOT/b" run 'sleep 8' > /dev/null 2>&1 &
+    LH_PIDS="$LH_PIDS $!"
+    if ! lh_wait_for_slots 2; then log_fail "slots: the second run never took a slot"; fi
+    lh "$LH_ROOT/b" unlock dev --slot 1 > "$out" 2>&1
+    lh_assert_contains "slots: unlock --slot releases one run" "$out" '"released": 1'
+    lh "$LH_ROOT/c" ps > "$out" 2>&1
+    lh_assert_contains "slots: the other run keeps its slot" "$out" '"free_slots": 1'
+}
+
+# Wait until N slots are taken, up to ~10s.
+lh_wait_for_slots() {
+    local want="$1" i
+    for ((i = 0; i < 100; i++)); do
+        [[ "$(find "$LH_ROOT/locks/rr.lock/runs" -name 'slot.*' 2>/dev/null | wc -l)" -eq "$want" ]] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 # Print summary
 print_summary() {
     echo ""
@@ -1201,6 +1360,7 @@ main() {
     test_task_arguments
     test_error_cases
     test_local_host
+    test_slots
 
     print_summary
 }

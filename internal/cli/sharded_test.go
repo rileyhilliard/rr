@@ -347,7 +347,7 @@ func TestShardedTask_DryRunShowsWhatWouldRun(t *testing.T) {
 	infos, err := shardInfos("unit", &task, 2, nil, 0)
 	require.NoError(t, err)
 	out := captureStdout(t, func() {
-		renderDryRunPlan("unit", []string{"unit"}, []string{"unit"}, infos, []string{"fast", "slow"}, nil, nil, "", nil)
+		renderDryRunPlan("unit", []string{"unit"}, []config.Subtask{{Name: "unit"}}, infos, []string{"fast", "slow"}, nil, nil, "", nil)
 	})
 	assert.Equal(t, 1, strings.Count(out, "$ npm ci"), out)
 	assert.Contains(t, out, "1. unit-1-of-2 (only on: fast)")
@@ -561,8 +561,8 @@ func TestTiming_StartsWithTheInvocation(t *testing.T) {
 	const prepared = 0.4
 	for name, run := range map[string]func() (int, error){
 		"parallel task":    func() (int, error) { return RunParallelTask(ParallelTaskOptions{TaskName: "pair"}) },
-		"repeated command": func() (int, error) { return runRepeated("true", 2, "", "", nil, false, "") },
-		"repeated task":    func() (int, error) { return runTaskRepeated("one", nil, 2, "", "", nil, false) },
+		"repeated command": func() (int, error) { return runRepeated("true", 2, "", "", nil, false, "", nil) },
+		"repeated task":    func() (int, error) { return runTaskRepeated("one", nil, 2, "", "", nil, false, nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			shardedProject(t, "[dev]", `  one:

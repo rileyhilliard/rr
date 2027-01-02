@@ -363,6 +363,12 @@ func validateHost(name string, host Host) error {
 		}
 	}
 
+	if host.SlotCount() > 1 && slices.Contains(strings.Split(ExpandRemote(host.Dir), "/"), "..") {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("host '%s' has slots: %d and a '..' in its dir (%s)", name, *host.Slots, host.Dir),
+			"Runs that share a host need directories of their own, and where '..' leads after a symlink depends on the command. Write the path without it.")
+	}
+
 	// Validate require list
 	if err := validateRequireList(fmt.Sprintf("host '%s'", name), host.Require); err != nil {
 		return err
@@ -455,6 +461,9 @@ func validateTask(name string, task TaskConfig) error {
 		return err
 	}
 
+	if err := validateExclusive(name, &task); err != nil {
+		return err
+	}
 	if err := validateShards(name, task); err != nil {
 		return err
 	}
@@ -777,9 +786,22 @@ func detectParallelCycle(startTask string, tasks map[string]TaskConfig) error {
 	return dfs(startTask)
 }
 
-// FlattenParallelTasks expands nested parallel task references into a flat list.
+// FlattenParallelTasks is FlattenSubtasks for callers that only need the names.
+func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]string, error) {
+	subtasks, err := FlattenSubtasks(taskName, tasks)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(subtasks))
+	for i, subtask := range subtasks {
+		names[i] = subtask.Name
+	}
+	return names, nil
+}
+
+// FlattenSubtasks expands nested parallel task references into a flat list.
 // Given a parallel task that references other parallel tasks, this returns
-// the final list of executable (non-parallel) task names.
+// the final list of executable (non-parallel) tasks.
 //
 // Tasks are expanded exactly as listed - if a task appears multiple times,
 // it will appear multiple times in the result. This allows running the same
@@ -791,9 +813,9 @@ func detectParallelCycle(startTask string, tasks map[string]TaskConfig) error {
 //	test-backend: {parallel: [test-backend-1, test-backend-2]}
 //	test: {parallel: [test-opendata, test-backend, test-frontend]}
 //
-// FlattenParallelTasks("test", tasks) returns:
+// FlattenSubtasks("test", tasks) returns:
 // [test-opendata-1, test-opendata-2, test-backend-1, test-backend-2, test-frontend]
-func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]string, error) {
+func FlattenSubtasks(taskName string, tasks map[string]TaskConfig) ([]Subtask, error) {
 	task, ok := tasks[taskName]
 	if !ok {
 		return nil, fmt.Errorf("task '%s' not found", taskName)
@@ -805,10 +827,11 @@ func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]strin
 
 	// Track tasks in current path for cycle detection
 	inPath := make(map[string]bool)
-	var result []string
+	var result []Subtask
 
-	var expand func(name string) error
-	expand = func(name string) error {
+	// around is what the groups around a task say about it.
+	var expand func(name string, around Subtask) error
+	expand = func(name string, around Subtask) error {
 		if inPath[name] {
 			return fmt.Errorf("circular reference detected at task '%s'", name)
 		}
@@ -823,19 +846,22 @@ func FlattenParallelTasks(taskName string, tasks map[string]TaskConfig) ([]strin
 		if len(t.Parallel) > 0 {
 			// This is a parallel task - recursively expand its references
 			for _, ref := range t.Parallel {
-				if err := expand(ref); err != nil {
+				if err := expand(ref, around.within(&t)); err != nil {
 					return err
 				}
 			}
 		} else {
 			// This is an executable task - add to result
-			result = append(result, name)
+			subtask := around.within(&t)
+			subtask.Name = name
+			subtask.Exclusive = subtask.Exclusive || RunIsExclusive(tasks, name)
+			result = append(result, subtask)
 		}
 		return nil
 	}
 
 	for _, ref := range task.Parallel {
-		if err := expand(ref); err != nil {
+		if err := expand(ref, Subtask{}.within(&task)); err != nil {
 			return nil, err
 		}
 	}

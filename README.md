@@ -123,8 +123,8 @@ The other defaults each solve a problem that came up with real agents:
 | Scoped runs               | Extra arguments forward into the task (`rr test-api -- tests/auth -x`), or into an `{args}` placeholder, so an agent can run one file without a new task definition.                           |
 | Worktree isolation        | Each git worktree syncs to its own remote directory, so parallel agents on separate branches never overwrite each other's tree. Copies whose worktree or checkout is gone, or that sat unused for two weeks, are removed from the hosts by themselves. |
 | Agent hook                | `rr hook` stops Claude Code or Codex from running a test command on your machine when a task covers it, and answers with the rr command to run instead. [Setup](docs/claude-code.md#send-local-test-commands-to-rr) takes two config edits. |
-| Who has the hosts         | `rr ps` lists which run holds each host and which ones are waiting, in order. |
-| Locking and queueing      | One run per host at a time. Extra runs move to the next free host or wait in line rather than competing for the same CPU and ports.                                                    |
+| Who has the hosts         | `rr ps` lists which runs hold each host and which ones are waiting, in order. |
+| Locking and queueing      | One run per host at a time, or up to `slots` on a host you allow more on. Extra runs move to the next free host or wait in line rather than competing for the same CPU and ports. |
 
 If you use [Claude Code](https://claude.ai/code), the `rr` plugin teaches Claude how to set up and use rr:
 
@@ -285,7 +285,9 @@ tasks:
 
 `rr test-pipeline` runs only the pipeline shards, and `rr test` runs everything. A shard you add to `test-pipeline` is picked up by `test` automatically. To keep a subtask on specific machines (a GPU box, say, or away from a production host), give it a `hosts:` list, and the parallel scheduler honors it. `defaults.hosts` sets that list for every task without one of its own.
 
-Each parallel run writes per-task logs and a `summary.json` to `~/.rr/logs/<task>-<timestamp>/`. `rr logs` lists recent runs. A subtask's `pull:` runs as soon as it ends, pass or fail, and lands in `<dest>/<subtask>_<index>/`, named like the subtask's log file, so shards don't overwrite each other's reports. Subtasks that share a host also share its remote directory, so give each one its own output path.
+Each parallel run writes per-task logs and a `summary.json` to `~/.rr/logs/<task>-<timestamp>/`. `rr logs` lists recent runs. A subtask's `pull:` runs as soon as it ends, pass or fail, and lands in `<dest>/<subtask>_<index>/`, named like the subtask's log file, so shards don't overwrite each other's reports. Subtasks that share a host also share its remote directory, so give each one its own output path. `{shard}` works in `pull:` paths too.
+
+A host runs one subtask at a time. If yours has capacity to spare, [give it `slots`](#several-runs-on-one-host).
 
 Output modes:
 
@@ -344,6 +346,37 @@ tasks:
 
 `${PROJECT}` expands to the git repo name (or, outside a repo, the name of the directory that holds `.rr.yaml`). In a linked git worktree it expands to `repo@worktree-name`, which gives each worktree its own remote directory (turn this off with `sync.worktree_isolation: false`). `rr provision` checks the `require:` lists and offers to install missing tools. See the [configuration docs](docs/configuration.md) for every option.
 
+### Several runs on one host
+
+A host takes one run at a time, which suits a suite that uses every core. If your runs leave most of the machine idle, set `slots` and that many can use it at once:
+
+```yaml
+# ~/.rr/config.yaml
+hosts:
+    mini:
+        ssh: [mac-mini.local]
+        dir: ~/rr/${PROJECT}
+        slots: 3
+```
+
+Runs from different git worktrees then share the host, and so do the subtasks and shards of one run. They still share its ports and databases, so each command gets `RR_SLOT`, a number from 0 that nothing else on the host has at the same time:
+
+```yaml
+# .rr.yaml
+tasks:
+    test:
+        run: npx vitest run {args}
+        env:
+            PORT: "$((5400 + RR_SLOT))"
+    bench:
+        run: go test -bench=. ./...
+        exclusive: true    # waits until the host is empty, and has it alone
+```
+
+For a suite that's too heavy to share, set both `exclusive: true` and `exclusive_with_args: false`. Then only the whole suite has the host alone, and `rr test src/cart.test.ts` shares it.
+
+Two runs from the same checkout still take turns. Update rr on every machine that uses the host before you set `slots`. [Running several things on one host](docs/configuration.md#running-several-things-on-one-host) explains how to pick the number and what to change in your tasks.
+
 ## How it works
 
 Each host can list several SSH targets. rr dials all of them at once and prefers the earlier ones: if a later target connects first, rr gives earlier targets another 500ms to connect before using it. Dead targets don't stall the connection, and the order you list them in still decides the winner. Put the fastest path first:
@@ -365,7 +398,7 @@ hosts:
 
 Sync is rsync with defaults that skip `.git` and dependency folders and keep remote-only directories (like a `.venv` built on the remote) in place. Each sync writes a `.rr-source` marker recording which machine and directory the tree came from. If you sync over a mirror owned by a different checkout, rr warns you before overwriting it.
 
-Before running a command, rr takes a lock on the host by atomically creating a directory under `/tmp` on the remote. If the host is locked, rr tries the next one. If every host is locked, it queues on all of them and takes the first one that frees up, reporting who holds each lock while it waits. The run that has waited longest goes next, and `rr ps` shows the order. After `lock.wait_timeout` (5 minutes by default) rr gives up with `LOCK_HELD`. A parallel or sharded run lets waiting runs from other directories in after each subtask, so a short run doesn't sit behind a whole suite. The holder refreshes the lock every 30 seconds. A lock that stops being refreshed goes stale after 90 seconds (`lock.stale`). The next run then stops whatever the old one left running on the host and takes over. A lock left by a killed rr process on your own machine is cleared as soon as its command is gone. `rr unlock` clears one by hand. [ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the internals.
+Before running a command, rr takes a lock on the host by atomically creating a directory under `/tmp` on the remote. If the host is locked, rr tries the next one. If every host is in use, it takes a free slot on one that has `slots`. If there's none, it queues on all of them and takes the first one that frees up, reporting who holds each lock while it waits. The run that has waited longest goes next, and `rr ps` shows the order. After `lock.wait_timeout` (5 minutes by default) rr gives up with `LOCK_HELD`. A parallel or sharded run lets waiting runs from other directories in after each subtask, so a short run doesn't sit behind a whole suite. Each run that has a host refreshes its lock every 30 seconds. A lock that stops being refreshed goes stale after 90 seconds (`lock.stale`). The next run then stops whatever the old one left running on the host and takes over, and other runs that share the host carry on. A lock left by a killed rr process on your own machine is cleared as soon as its command is gone. `rr unlock` clears one by hand. [ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the internals.
 
 rr recognizes pytest, Jest, Vitest, Go test, Playwright, `node --test` and Bun output and parses the counts and failures into the result event. Parallel runs add up the counts of all subtasks and list the failures of each one.
 
@@ -397,14 +430,14 @@ rr doctor               # check config, SSH, and dependencies
 rr logs                 # recent parallel-run logs
 
 # Maintenance
-rr unlock               # release a stuck lock
+rr unlock               # release a stuck lock (--slot N for one run of several)
 rr ps                   # who holds each host, and who is waiting
 rr prune                # remove remote dirs nothing needs any more
 rr update               # update to the latest release
 rr completion zsh       # shell completions (also bash, fish, powershell)
 ```
 
-Flags that come up often: `--pretty` for human output, `--host <name>` to pin a host, `--tag <tag>` to pick hosts by tag, `--exclude-host <name>` to leave one out of this run, and `--local` to run on this machine.
+Flags that come up often: `--pretty` for human output, `--host <name>` to pin a host, `--tag <tag>` to pick hosts by tag, `--exclude-host <name>` to leave one out of this run, `--exclusive` to have a host with `slots` to yourself, and `--local` to run on this machine.
 
 ## Troubleshooting
 

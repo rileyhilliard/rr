@@ -34,7 +34,30 @@ type JobDir struct {
 	Key  string // see NewJobKey
 	// Refused is what a command returns instead of running once the key is gone.
 	Refused error
+	// Unrecorded is what a command returns instead of running when the host
+	// can't write its job file, on a full disk for example. Nobody could tell
+	// then that it runs, and a run that takes the host over would start on top
+	// of it.
+	Unrecorded error
 }
+
+// refusal is the error for a command that was kept from starting, given what
+// its shell said: refusedMark or unrecordedMark. It's nil for anything else.
+func (d JobDir) refusal(mark string) error {
+	switch mark {
+	case refusedMark:
+		return d.Refused
+	case unrecordedMark:
+		return d.Unrecorded
+	}
+	return nil
+}
+
+// What a job's start leaves in $why when the command may not run.
+const (
+	refusedMark    = "refused"    // the key is gone
+	unrecordedMark = "unrecorded" // the job file can't be written
+)
 
 // NewJobKey returns a key for a JobDir.
 func NewJobKey() string { return rand.Text() }
@@ -56,8 +79,9 @@ type JobRecorder interface {
 	// RecordedProgram is for a program that the caller starts on the host over
 	// a connection of its own, like rsync's server. It returns the shell words
 	// to run in the program's place. The caller passes what that wrote to
-	// stderr to done once it's over; the error is JobDir.Refused if the program
-	// was kept from starting. Without a record, program comes back as it is.
+	// stderr to done once it's over; the error is JobDir.Refused or
+	// JobDir.Unrecorded if the program was kept from starting. Without a record,
+	// program comes back as it is.
 	RecordedProgram(program string) (command string, done func(stderr string) error)
 
 	// LeftRunning reports whether a canceled command on record was left to
@@ -136,10 +160,10 @@ func (j *recordedJob) leave() {
 	}
 }
 
-// start is shell that puts the job on record under pid, a shell expression, and
-// runs refuse when the key is gone. A job that can't be written down, on a full
-// disk for example, runs all the same. It leaves the directory in $jobs, for
-// stop to use.
+// start is shell that puts the job on record under pid, a shell expression. It
+// runs refuse, with the reason in $why, when the key is gone or the job can't be
+// written down. It leaves the directory in $jobs, for stop to use, and prints
+// nothing itself, since its output would pass for the command's.
 func (j *recordedJob) start(pid, refuse string) string {
 	if j == nil {
 		return "jobs=;"
@@ -149,10 +173,10 @@ func (j *recordedJob) start(pid, refuse string) string {
 		fmt.Fprintf(&cleanup, ` "$jobs/job.%s"`, name)
 	}
 	if cleanup.Len() > 0 {
-		cleanup.WriteString(";")
+		cleanup.WriteString(" 2>/dev/null;")
 	}
-	return fmt.Sprintf(`jobs=%q; %s{ echo %s $(date +%%s) > "$jobs/job.%s"; } 2>/dev/null; [ -e "$jobs/key.%s" ] || { rm -f "$jobs/job.%s"; %s; };`,
-		j.dir.Path, prefixed("rm -f", cleanup.String()), pid, j.name, j.dir.Key, j.name, refuse)
+	return fmt.Sprintf(`jobs=%q; why=; %s{ echo %s $(date +%%s) > "$jobs/job.%s"; } 2>/dev/null || why=%s; [ -e "$jobs/key.%s" ] || why=%s; [ -z "$why" ] || { rm -f "$jobs/job.%s" 2>/dev/null; %s; };`,
+		j.dir.Path, prefixed("rm -f", cleanup.String()), pid, j.name, unrecordedMark, j.dir.Key, refusedMark, j.name, refuse)
 }
 
 // prefixed is prefix and text, or nothing without text.
@@ -169,21 +193,26 @@ func (c *Client) lacksKey(d JobDir) bool {
 	return strings.TrimSpace(c.execWithin(interruptGrace, check)) == "gone"
 }
 
+// cannotRecord reports whether the host says that it can't write in d.
+func (c *Client) cannotRecord(d JobDir) bool {
+	check := fmt.Sprintf(`f=%q; { echo 1 > "$f"; } 2>/dev/null || echo full; rm -f "$f"`, d.Path+"/probe."+rand.Text())
+	return strings.TrimSpace(c.execWithin(interruptGrace, check)) == "full"
+}
+
 // RecordedProgram implements JobRecorder.
 func (c *Client) RecordedProgram(program string) (command string, done func(stderr string) error) {
 	job := c.jobs.newJob()
 	if job == nil {
 		return program, func(string) error { return nil }
 	}
-	refused := "rr-refused-" + rand.Text()
+	marker := "rr-job-" + rand.Text() + ":"
 	// The exec keeps the pid that's on record.
-	script := job.start("$$", fmt.Sprintf(`echo %s >&2; exit 1`, refused)) + ` exec "$@"`
+	script := job.start("$$", fmt.Sprintf(`echo "%s$why" >&2; exit 1`, marker)) + ` exec "$@"`
 	return fmt.Sprintf("sh -c %s rr-job %s", util.ShellQuote(script), program), func(stderr string) error {
 		job.over()
-		if strings.Contains(stderr, refused) {
-			return job.dir.Refused
-		}
-		return nil
+		_, said, _ := strings.Cut(stderr, marker)
+		mark, _, _ := strings.Cut(said, "\n")
+		return job.dir.refusal(strings.TrimSpace(mark))
 	}
 }
 

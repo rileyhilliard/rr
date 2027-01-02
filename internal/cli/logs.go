@@ -41,7 +41,7 @@ var logsCleanCmd = &cobra.Command{
 Without flags, uses retention settings from ~/.rr/config.yaml:
   - max_size_mb: Delete oldest until under size limit
   - keep_days: Delete logs older than N days
-  - keep_runs: Keep only last N runs per task
+  - keep_runs: Keep only last N runs per task, and any that ended within an hour
 
 With flags:
   --all         Delete all log directories

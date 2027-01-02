@@ -20,6 +20,9 @@ linters:
     - unconvert
     - unparam
 
+    # Structure
+    - depguard
+
     # Security
     - gosec
 
@@ -28,6 +31,22 @@ linters:
     - nolintlint
 
   settings:
+    depguard:
+      rules:
+        # The rules about who may have a host only see what was read from it. That
+        # keeps them testable without one, and every change to a host in
+        # internal/lock/script.
+        lock-rules:
+          files:
+            - "**/internal/lock/admission.go"
+            - "**/internal/lock/demand.go"
+          deny:
+            - {pkg: os, desc: "rules do no I/O"}
+            - {pkg: context, desc: "rules do no I/O"}
+            - {pkg: github.com/rileyhilliard/rr/internal/host, desc: "rules get a hostState, not a host"}
+            - {pkg: github.com/rileyhilliard/rr/internal/lock/script, desc: "rules don't decide how a host is changed"}
+            - {pkg: github.com/rileyhilliard/rr/pkg/sshutil, desc: "rules do no I/O"}
+
     errcheck:
       check-blank: false
       exclude-functions:
@@ -128,10 +147,6 @@ linters:
       - linters:
           - errcheck
         source: "defer.*Close\\(\\)"
-      # Allow forceRemove errors to be ignored in lock cleanup
-      - linters:
-          - errcheck
-        source: "forceRemove\\("
       # Test files can be more relaxed
       - path: _test\.go
         linters:

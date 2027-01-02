@@ -1,12 +1,15 @@
 package parallel
 
 import (
+	"slices"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/load"
 )
 
-// PhaseDurations accumulates work on one host before rounding for output.
+// PhaseDurations accumulates the time one host spent in each phase, before
+// rounding for output. Exec is the time in which any subtask ran there, so
+// subtasks side by side don't add up to more than went by.
 type PhaseDurations struct {
 	Connect, Queue, Sync, Setup, Exec time.Duration
 }
@@ -62,6 +65,9 @@ type TaskTiming struct {
 	Start *float64      `json:"start_s,omitempty"`
 	Exec  float64       `json:"exec_s"`
 	Load  *load.Summary `json:"load,omitempty"`
+	// Slot and Slots are the slot it ran in, on a host that has several.
+	Slot  *int `json:"slot,omitempty"`
+	Slots int  `json:"slots,omitempty"`
 	// Estimate is what the scheduler expected of the task on this host, from
 	// earlier runs. It's nil when it didn't know.
 	Estimate *TaskEstimate `json:"estimate,omitempty"`
@@ -115,13 +121,46 @@ func (o *Orchestrator) timing(start time.Time) Timing {
 		entry.Estimate = newTaskEstimate(task.EstimateOn(r.Host))
 		entry.Start, entry.Exec = &offset, seconds(elapsed)
 		total += elapsed
-		host := o.durations[r.Host]
-		host.Exec += elapsed
-		o.durations[r.Host] = host
+		if slot, ok := r.SlotToReport(); ok {
+			entry.Slot, entry.Slots = &slot.Index, slot.Count
+		}
+	}
+	for name, busy := range busyTimes(o.results) {
+		onHost := o.durations[name]
+		onHost.Exec = busy
+		o.durations[name] = onHost
 	}
 	for name, d := range o.durations {
 		timing.Hosts[name] = d.Seconds()
 	}
 	timing.Exec = seconds(total)
 	return timing
+}
+
+// busyTimes is how long each host ran at least one subtask's command. Time in
+// which several ran counts once.
+func busyTimes(results []TaskResult) map[string]time.Duration {
+	ran := make([]*TaskResult, 0, len(results))
+	for i := range results {
+		if results[i].Ran {
+			ran = append(ran, &results[i])
+		}
+	}
+	slices.SortStableFunc(ran, func(a, b *TaskResult) int { return a.StartTime.Compare(b.StartTime) })
+
+	busy := make(map[string]time.Duration)
+	coveredUntil := make(map[string]time.Time)
+	for _, r := range ran {
+		until := coveredUntil[r.Host]
+		switch {
+		case !r.StartTime.Before(until):
+			busy[r.Host] += r.Duration.Round(time.Millisecond) // as shown, so the totals agree
+		case r.EndTime.After(until):
+			busy[r.Host] += r.EndTime.Sub(until).Round(time.Millisecond)
+		default:
+			continue
+		}
+		coveredUntil[r.Host] = r.EndTime
+	}
+	return busy
 }

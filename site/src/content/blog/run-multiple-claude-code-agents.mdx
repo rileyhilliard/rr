@@ -77,7 +77,7 @@ rr is one option when you have a spare machine on your LAN or tailnet. It locks 
 
 <QueueDemo caption="Each run locks the host it lands on. When all three are busy, the next run waits and reports who holds the lock." />
 
-The lock is per host, across projects, using the shared lock directory. With locking enabled, rr keeps separate suites sent through rr from running on that host simultaneously. It doesn't assign ports or database names. Host separation avoids collisions over host-local resources; a database shared across machines still needs separate test databases or coordinated access. Commands launched outside rr don't participate in its locks.
+The lock is per host, across projects, using the shared lock directory. With locking enabled, rr keeps separate suites sent through rr from running on that host simultaneously, unless you let it take several with `slots:`. It doesn't assign ports or database names, but each command gets its slot number in `RR_SLOT`, which you can build them from. Host separation avoids collisions over host-local resources; a database shared across machines still needs separate test databases or coordinated access. Commands launched outside rr don't participate in its locks.
 
 rr tries hosts in the project's `hosts:` list order and skips a locked host immediately. Only the host it successfully locks gets synced. An agent can request another test run without you assigning it a particular machine first.
 
@@ -137,4 +137,4 @@ Without a spare machine, you can add your current machine as a local host:
 rr host add --local --name dev
 ```
 
-Set the project's `hosts:` list to `[dev]` to use it. The local host runs in your checkout with no SSH or sync and takes the same host lock, so agents using rr wait instead of overlapping their suites. Only one host can be local. This serializes test execution on your existing machine; it adds no compute capacity.
+Set the project's `hosts:` list to `[dev]` to use it. The local host runs in your checkout with no SSH or sync and takes the same host lock, so by default agents using rr wait instead of overlapping their suites. Only one host can be local. This serializes test execution on your existing machine; it adds no compute capacity.

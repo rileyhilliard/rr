@@ -144,6 +144,7 @@ func (p *Pool) dialHost(alias string) (*sshutil.Client, string, error) {
 	}
 	result, err := host.DialAliases(alias, addresses, host.DialOptions{
 		Timeout: p.timeout,
+		Slots:   p.hosts[alias].SlotCount(),
 	})
 	if err != nil {
 		return nil, "", err

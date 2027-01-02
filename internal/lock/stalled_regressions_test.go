@@ -3,7 +3,7 @@ package lock
 import (
 	"context"
 	"errors"
-	"strings"
+	"os"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -15,22 +15,14 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
-// isLockStale runs the staleness tests with their mock as the host.
-func isLockStale(client sshutil.SSHClient, file string, stale time.Duration) bool {
-	return background(&host.Connection{Client: client}).isLockStale(file, stale)
-}
-
-// readLockHolder reads from the holder test's mock host.
-func readLockHolder(client sshutil.SSHClient, file string) string {
-	return background(&host.Connection{Client: client}).readLockHolder(file)
-}
-
 // removeLockHeldBy runs the removal tests without a caller deadline.
-func removeLockHeldBy(conn *host.Connection, dir string, holder []byte, stale time.Duration, jobs jobsMode) (bool, bool, error) {
-	return background(conn).removeLockHeldBy(dir, holder, stale, jobs)
+func removeLockHeldBy(conn *host.Connection, cfg config.LockConfig, holder []byte, stale time.Duration, jobs script.Jobs) (bool, bool, error) {
+	return background(conn).removeLockHeldBy(cfg, holder, stale, jobs)
 }
 
 // The update must finish before the heartbeat gets an answer or times out.
@@ -105,7 +97,7 @@ func TestFailedLockCommandRemovesItsOwnLock(t *testing.T) {
 			cfg, conn := freeLocalLock(t, time.Minute)
 			scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
 				out, stderr, code, err := local.Exec(cmd)
-				if makesLockDir(cfg, cmd) && err == nil && code == 0 {
+				if makesLockDir(cmd) && err == nil && code == 0 {
 					return nil, nil, failure.code, failure.err
 				}
 				return out, stderr, code, err
@@ -126,7 +118,7 @@ func TestFailedLockCommandRemovesItsOwnLock(t *testing.T) {
 // A yield can stall before the run even gets to wait for the lock again.
 func TestStalled_YieldStopsOnCancel(t *testing.T) {
 	for name, matches := range map[string]func(string) bool{
-		"reading the queue":  func(cmd string) bool { return strings.HasPrefix(cmd, "q=") },
+		"reading the queue":  readsState,
 		"releasing the lock": removesLock,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -168,11 +160,11 @@ func TestStalled_LateUpdateLeavesTheNextHolderAlone(t *testing.T) {
 		client := stalling(t, conn)
 		held, err := TryAcquire(conn, cfg, "one")
 		require.NoError(t, err)
-		client.stallWhen(func(cmd string) bool { return strings.Contains(cmd, ".new") })
+		client.stallWhen(func(cmd string) bool { return sshtesting.LockCommand(cmd) == "update_info" })
 		soon(t, "UpdateCommand", func() { err = held.UpdateCommand("two") })
 		require.ErrorIs(t, err, sshutil.ErrNoAnswer)
 		other := host.NewLocalHostConnection("dev", config.Host{Local: true})
-		require.NoError(t, ForceRelease(other, LockDir(cfg)))
+		require.NoError(t, os.RemoveAll(LockDir(cfg)))
 		next := holdLock(t, other, cfg)
 
 		client.recover()
@@ -233,7 +225,7 @@ func TestStalled_LateHeartbeatChangesNothing(t *testing.T) {
 
 			stop(t, held)
 			other := host.NewLocalHostConnection("dev", config.Host{Local: true})
-			_ = ForceRelease(other, LockDir(cfg))
+			require.NoError(t, os.RemoveAll(LockDir(cfg)))
 			holdLock(t, other, cfg)
 			before := client.commands()
 			client.recover()

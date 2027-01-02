@@ -43,6 +43,7 @@ type Orchestrator struct {
 	durations   map[string]PhaseDurations
 	hostReached bool
 	atWork      map[string]bool // hosts that have their lock, or gave it to others for a while
+	warnPulls   sync.Once
 	// handedBack has the index of each task reported as moving to another
 	// host. It gets a result even when fail-fast stops the run first.
 	handedBack map[int]bool
@@ -117,7 +118,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 
 // runOnHosts runs the tasks on the run's hosts, one worker per host.
 func (o *Orchestrator) runOnHosts(ctx context.Context) {
-	o.schedule = newSchedule(o.tasks, o.hostList, o.config.MaxParallel)
+	o.schedule = newSchedule(o.tasks, o.hostList, o.config.MaxParallel, o.slotCounts(), resolveWorkDir(o.resolved))
 	o.failStranded()
 	o.startWorkers(ctx, o.schedule.firstWorkers())
 	o.workers.Wait()
@@ -128,6 +129,19 @@ func (o *Orchestrator) runOnHosts(ctx context.Context) {
 			o.record(notRunResult(&unstarted[i], ctx.Err()))
 		}
 	}
+}
+
+// slotCounts is how many slots each of the run's hosts has. Without the lock
+// nobody hands them out, so then a host runs one subtask at a time.
+func (o *Orchestrator) slotCounts() map[string]int {
+	counts := make(map[string]int, len(o.hosts))
+	if !o.lockConfig().Enabled {
+		return counts
+	}
+	for name := range o.hosts {
+		counts[name] = o.hosts[name].SlotCount()
+	}
+	return counts
 }
 
 // runLocal runs the tasks in order on this machine, with no lock. With a local
@@ -200,6 +214,24 @@ func (o *Orchestrator) record(result TaskResult) {
 		// cut off doesn't count as a fail-fast failure.
 		o.stop(errFailFast)
 	}
+}
+
+// warnKeptApart says once per run that subtasks can't run together on a host with
+// several slots, because they pull the same files. Without an AfterTask the run
+// pulls nothing, so then that isn't true and it says nothing.
+func (o *Orchestrator) warnKeptApart() {
+	task := o.schedule.keptApart()
+	if task == "" || o.config.AfterTask == nil {
+		return
+	}
+	o.warnPulls.Do(func() {
+		msg := fmt.Sprintf("%s can't run beside another subtask on its host, because its pull: could fetch the same files. "+
+			"Give each subtask paths of its own to run them together. Shards can have {shard} in the path.", task)
+		o.outputMgr.Warn(msg)
+		if o.config.OnPullsOverlap != nil {
+			o.config.OnPullsOverlap(task, msg)
+		}
+	})
 }
 
 // markLockLost notes on a task's result that its host went to another run.
@@ -389,6 +421,14 @@ func errorMessage(err error) string {
 		return rrErr.Message
 	}
 	return err.Error()
+}
+
+// lockConfig is the project's lock config, or the defaults without a project.
+func (o *Orchestrator) lockConfig() config.LockConfig {
+	if project := o.project(); project != nil {
+		return project.Lock
+	}
+	return config.DefaultConfig().Lock
 }
 
 // project returns the loaded project config, or nil when there is none.

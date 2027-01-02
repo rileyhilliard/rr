@@ -5,18 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.33.0] - 2027-01-02
 
 ### Added
 
 - `--exclude-host <name>` leaves a host out of one run, for `rr run`, `rr exec` and every kind of task. Repeat it for more hosts. rr doesn't connect to an excluded host, wait for its lock or fall back to it, and `--dry-run` lists the excluded hosts. (#362)
 - Parallel runs learn how long each subtask takes on each host, and give it to the host that would be done with it first. A slower host still takes what's left when it has nothing else to do. `--dry-run` shows the time expected on each host, and `details.timing.tasks` has the `estimate` rr went by. (#364)
+- `slots: N` on a host in `~/.rr/config.yaml` lets N runs use it at once. Runs from different git worktrees no longer wait for each other there, and the subtasks and shards of one run fill free slots, at most 5 on a host. The default is still one run at a time. Two runs that use the same directory on the host take turns. Update rr on every machine that shares a host before you set it. [Running several things on one host](docs/configuration.md#running-several-things-on-one-host) has the details, including what to change in tasks whose shards now overlap. (#388)
+- `RR_SLOT` and `RR_SLOTS` in the environment of every command, for ports, databases and temp directories that two runs can't share, and for dividing the cores. They win over an `env:` entry of the same name. (#388)
+- `exclusive: true` on a task, or `--exclusive` on one run, waits until the host is empty and keeps other runs off it. `--exclusive=false` overrides the task. With `exclusive_with_args: false` the whole suite has the host alone, and a run with arguments, which usually picks a few tests, shares it. (#388)
+- `{shard}` and `{shards}` work in `pull:`, so each shard can have a report of its own. (#388)
+- `rr ps` lists every run on a host in `holders`, with `slots` and `free_slots`. `rr monitor` shows the slots in use and each run. Results and `lock` events have `slot` and `slots` on a host with more than one. (#388)
+- `rr unlock <host> --slot N` releases one run. Without `--slot` it still releases the whole host. (#388)
+- `rr doctor` warns when `lock.enabled: false` turns a host's `slots` off. (#388)
+- `rr host add --slots N` sets the number, and `rr host list` shows it. `rr tasks`, a task's `--help` and the `--dry-run` of a parallel or sharded task show what runs exclusively. (#388)
+
+### Changed
+
+- A host with `slots` can be logged in to 20 times a minute for each slot, up to 100, before rr spreads logins out. Commands that wait for their login now go in the order they came, and the message says how many are ahead. (#388)
+- `--repeat` honors a task's `max_parallel`. (#388)
+- A parallel run that lets a host go and comes back to it syncs and runs `setup` again only if another run synced to the directory in between. (#388)
+- `logs.keep_runs` keeps every run that ended less than an hour ago, so the `log_file` in a result is still there when several runs finish together. (#388)
 
 ### Fixed
 
 - Canceling an SSH login while the agent signs a key could report a closed socket instead of cancellation.
 - Log cleanup deleted folders that weren't rr's when `logs.dir` held other things and a folder was named like a log, such as `backup-20250101-120000`. This could happen after any run. Cleanup now also checks that the folder holds only what a run leaves there. `rr logs clean --older` refuses a value like `1oopsd`, which it read as one day, and an empty one, which ran the normal cleanup. (#379)
 - `rr sync`, `rr pull` and the sync of a run waited without end for a host that froze or dropped off the network. rr now gives up when the host hasn't answered for about a minute. Slow transfers and deletions aren't cut off. (#380)
+- On a `local: true` host, a killed rr could free the host while one of its commands was still running. That happened when it ran several `depends` tasks in parallel, because the lock had a record of only one. (#388)
+- A command that the host couldn't put on record, because its disk was full for example, ran anyway. Another run could then start on top of it. It fails with `LOCK_FAILED` now and doesn't start. (#388)
+- With `lock.stale: 0`, `rr monitor` showed a host as free once its run had been silent for 30 minutes, while `rr ps` and the next run still counted it as busy. (#388)
+- A `--config` meant for the command, as in `rr test -- --config other.yaml`, also decided which file rr took its tasks from. rr now looks only at what comes before the `--`. (#388)
+- With `sync.worktree_isolation: false`, or a host `dir` without `${PROJECT}`, a run could test another checkout's version of a file when both had the same size and modification time. A sync that follows one from another checkout now compares checksums. So does the first sync to each directory after the update, since an older rr may have left such a file there. (#388)
+- When rr couldn't write the file on the host that says which checkout was synced, it went on. The next run could then test another checkout's files, and cleanup could delete the directory. The sync fails with `RSYNC_FAILED` now, before it changes anything. (#388)
+- `rr ps` called a host free when its settings in `~/.rr/config.yaml` were ones that no run accepts. It fails with `CONFIG_INVALID` now, like the run. (#388)
+- After a run on this machine, `pull:` could copy the wrong file when its path had a symlink followed by `..`, and found nothing in a project directory with `[` in its name. (#388)
+- `pull:` wrote to the wrong directory when its `dest` had a symlink followed by `..`. (#388)
+- A task's `--help` shows where its arguments really go: into `{args}`, or with `depends` only when `--skip-deps` is passed. (#388)
+- Ctrl+C while rr was getting the lock of a `local: true` host could still start the command. (#388)
 
 ## [0.32.2] - 2026-12-30
 

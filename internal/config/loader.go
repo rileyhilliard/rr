@@ -179,10 +179,11 @@ func parseGlobalConfig(raw map[string]interface{}, path string) (*GlobalConfig, 
 		mapstructure.StringToTimeDurationHookFunc(),
 		mapstructure.StringToSliceHookFunc(","),
 		localFallbackModeDecodeHook(),
+		hostSlotsDecodeHook(),
 	)); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
 			"Global config has some issues",
-			"Check the YAML syntax in "+path+" - something's not parsing right.")
+			decodeAdvice(err, path))
 	}
 
 	cfg.Warnings = unknownKeyWarnings(md.Unused, path)
@@ -622,10 +623,12 @@ func parseConfig(raw map[string]interface{}, path string) (*Config, error) {
 		pullItemDecodeHook(),
 		replacedCommandDecodeHook(),
 		localFallbackModeDecodeHook(),
+		taskExclusiveDecodeHook(),
+		taskExclusiveWithArgsDecodeHook(),
 	)); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
 			"Config file has some issues",
-			"Check the YAML syntax in "+path+" - something's not parsing right.")
+			decodeAdvice(err, path))
 	}
 
 	cfg.Warnings = projectWarnings(raw, cfg, md.Unused, path)

@@ -22,6 +22,8 @@ type syncedDir struct {
 	// markerBroken means there is a marker but it couldn't be read, so nobody
 	// can say whose directory it is.
 	markerBroken bool
+	// markerText is what the marker says, up to maxMarkerBytes, "" when there is none.
+	markerText string
 }
 
 // What listScript says each record is.
@@ -30,6 +32,10 @@ const (
 	recordMarked   = "marked"   // a directory, followed by its marker's text
 	recordTrash    = "trash"    // a trash entry, followed by the host's clock
 )
+
+// maxMarkerBytes is how much of a marker is read. rr writes less than 1 KB. What
+// comes back to the host with a removal has to fit in one argument.
+const maxMarkerBytes = "16384"
 
 // listScript prints every directory in $1 with its marker, then what is in the
 // trash, all in one round trip. A record is three fields: name, kind and text,
@@ -49,7 +55,7 @@ for dir in *; do
     printf '%s\0` + recordMarked + `\0\0' "$dir"
   elif [ -e "$marker" ] || [ -L "$marker" ]; then
     printf '%s\0` + recordMarked + `\0' "$dir"
-    LC_ALL=C tr -d '\000' 2>/dev/null <"$marker"
+    head -c ` + maxMarkerBytes + ` "$marker" 2>/dev/null | LC_ALL=C tr -d '\000'
     printf '\0'
   else
     printf '%s\0` + recordUnmarked + `\0\0' "$dir"
@@ -118,7 +124,7 @@ func parseListing(listing string) ([]syncedDir, []trashEntry, error) {
 func newMarkedDir(name, markerText string) syncedDir {
 	var marker SourceMarker
 	if err := json.Unmarshal([]byte(markerText), &marker); err != nil {
-		return syncedDir{name: name, markerBroken: true}
+		return syncedDir{name: name, markerBroken: true, markerText: markerText}
 	}
-	return syncedDir{name: name, marker: &marker}
+	return syncedDir{name: name, marker: &marker, markerText: markerText}
 }

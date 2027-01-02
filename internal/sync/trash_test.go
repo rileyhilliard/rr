@@ -38,6 +38,13 @@ func (c *loginShellClient) Exec(cmd string) (stdout, stderr []byte, exitCode int
 	return stdout, nil, 0, err
 }
 
+// fullDiskClient is a host that can create files but not write to them.
+type fullDiskClient struct{ *loginShellClient }
+
+func (c fullDiskClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	return c.loginShellClient.Exec(strings.Replace(cmd, "sh -c '", "sh -c 'printf() { return 1; }; ", 1))
+}
+
 // shellHostConn connects to a loginShellClient host whose project directory is
 // <temp dir>/rr/<project>, already created.
 func shellHostConn(t *testing.T, shell, project string) *host.Connection {
@@ -101,6 +108,14 @@ func makeTree(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+rwx", dir).Run() })
 }
 
+// requireTrashed moves a directory to the trash, which has to work.
+func requireTrashed(t *testing.T, conn *host.Connection, parent, currentDir, name string) {
+	t.Helper()
+	moved, err := moveToTrash(conn, parent, currentDir, syncedDir{name: name}, nil)
+	require.NoError(t, err)
+	require.True(t, moved)
+}
+
 func TestTrash_RemovesTheDirectoryAndNothingElse(t *testing.T) {
 	forEachLoginShell(t, func(t *testing.T, shell string) {
 		for _, name := range []string{"app", "my app", `it's "$HOME" *`, "-rf"} {
@@ -110,7 +125,7 @@ func TestTrash_RemovesTheDirectoryAndNothingElse(t *testing.T) {
 				makeTree(t, filepath.Join(parent, name))
 				require.NoError(t, os.Mkdir(filepath.Join(parent, "sibling"), 0o755))
 
-				require.NoError(t, moveToTrash(conn, parent, "current", name))
+				requireTrashed(t, conn, parent, "current", name)
 				assert.Equal(t, []string{trashName(), "current", "sibling"}, dirNames(t, parent))
 				trashed := dirNames(t, filepath.Join(parent, trashName()))
 				require.Len(t, trashed, 1)
@@ -138,11 +153,11 @@ func TestTrash_KeepsTheHomeDirectory(t *testing.T) {
 		}
 
 		for parent, name := range map[string]string{users: "me", filepath.Join(users, "me"): "nested", users + "/": "link"} {
-			err := moveToTrash(conn, parent, "current", name)
+			_, err := moveToTrash(conn, parent, "current", syncedDir{name: name}, nil)
 			require.ErrorContains(t, err, "home directory", "%s/%s", parent, name)
 		}
 		assert.DirExists(t, home)
-		require.NoError(t, moveToTrash(conn, users, "current", "other"))
+		requireTrashed(t, conn, users, "current", "other")
 	})
 }
 
@@ -156,7 +171,7 @@ func TestTrash_LeavesHardLinkedFilesAlone(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(parent, "app"), 0o755))
 	require.NoError(t, os.Link(stored, filepath.Join(parent, "app", "linked")))
 
-	require.NoError(t, moveToTrash(conn, parent, "current", "app"))
+	requireTrashed(t, conn, parent, "current", "app")
 	require.NoError(t, emptyTrash(conn, parent))
 	waitForEmptyTrash(t, parent)
 
@@ -174,7 +189,7 @@ func TestTrash_DoesNotFollowSymlinks(t *testing.T) {
 		require.NoError(t, os.Mkdir(filepath.Join(parent, "app"), 0o755))
 		require.NoError(t, os.Symlink(outside, filepath.Join(parent, "app", "link")))
 
-		require.NoError(t, moveToTrash(conn, parent, "current", "app"))
+		requireTrashed(t, conn, parent, "current", "app")
 		require.NoError(t, emptyTrash(conn, parent))
 		waitForEmptyTrash(t, parent)
 		assert.Equal(t, []string{"keep"}, dirNames(t, outside))
@@ -187,7 +202,7 @@ func TestTrash_DoesNotFollowSymlinks(t *testing.T) {
 		require.NoError(t, os.Symlink(outside, filepath.Join(parent, trashName())))
 		require.NoError(t, os.Mkdir(filepath.Join(parent, "app"), 0o755))
 
-		err := moveToTrash(conn, parent, "current", "app")
+		_, err := moveToTrash(conn, parent, "current", syncedDir{name: "app"}, nil)
 		require.Error(t, err)
 		assert.True(t, errors.IsCode(err, errors.ErrSync))
 		assert.Contains(t, err.Error(), trashName()+" is a symlink")
@@ -217,7 +232,7 @@ exec /bin/rm "$@"
 	conn := shellHostConn(t, "sh", "current")
 	parent := filepath.Dir(conn.Host.Dir)
 	makeTree(t, filepath.Join(parent, "app"))
-	require.NoError(t, moveToTrash(conn, parent, "current", "app"))
+	requireTrashed(t, conn, parent, "current", "app")
 
 	returned := make(chan error, 1)
 	go func() { returned <- emptyTrash(conn, parent) }()
@@ -273,7 +288,7 @@ func TestTrash_RefusesAnythingButASibling(t *testing.T) {
 				parent = siblings
 			}
 
-			err := moveToTrash(conn, parent, "current", tt.dir)
+			_, err := moveToTrash(conn, parent, "current", syncedDir{name: tt.dir}, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "Refusing to remove")
 			assert.Equal(t, []string{"app", "current"}, dirNames(t, siblings), "nothing moved")
@@ -282,7 +297,8 @@ func TestTrash_RefusesAnythingButASibling(t *testing.T) {
 
 	t.Run("no parent", func(t *testing.T) {
 		conn := shellHostConn(t, "sh", "current")
-		require.ErrorContains(t, moveToTrash(conn, "", "current", "app"), "Refusing to remove")
+		_, err := moveToTrash(conn, "", "current", syncedDir{name: "app"}, nil)
+		require.ErrorContains(t, err, "Refusing to remove")
 	})
 }
 

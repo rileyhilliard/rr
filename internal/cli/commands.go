@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/spf13/cobra"
@@ -35,6 +36,8 @@ var (
 	execTailFlag             int
 	runTTYFlag               bool
 	execTTYFlag              bool
+	runExclusiveFlag         *bool
+	execExclusiveFlag        *bool
 	syncHostFlag             string
 	syncTagFlag              string
 	syncProbeTimeoutFlag     string
@@ -59,6 +62,7 @@ var (
 	monitorJSONFlag          bool
 	hostAddSkipProbe         bool
 	unlockAllFlag            bool
+	unlockSlotFlag           int
 	provisionHostFlag        string
 	provisionCheckOnly       bool
 	provisionAutoYes         bool
@@ -98,6 +102,7 @@ Examples:
 			RemoteCWD:        runCwdFlag,
 			Tail:             runTailFlag,
 			TTY:              runTTYFlag,
+			Exclusive:        runExclusiveFlag,
 		})
 	},
 }
@@ -130,6 +135,7 @@ Examples:
 			RemoteCWD:        execCwdFlag,
 			Tail:             execTailFlag,
 			TTY:              execTTYFlag,
+			Exclusive:        execExclusiveFlag,
 		})
 	},
 }
@@ -427,10 +433,13 @@ or sync. Only one host can be local.
 
 Pass --name with --ssh (or --local) to skip the wizard.
 
+A host takes one run at a time. --slots lets several use it at once.
+
 Examples:
   rr host add
   rr host add --skip-probe
   rr host add --name gpu-box --ssh gpu.local --tag gpu
+  rr host add --name runner --ssh runner.local --slots 4
   rr host add --local --name dev --tag fast`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return hostAdd(HostAddOptions{
@@ -471,7 +480,8 @@ var hostListCmd = &cobra.Command{
 	Short:   "List configured hosts",
 	Long: `List all hosts configured in ~/.rr/config.yaml.
 
-Shows each host's name, SSH connections and directory.
+Shows each host's name, SSH connections and directory, and its slots when it
+has more than one.
 
 Examples:
   rr host list
@@ -497,9 +507,14 @@ unlocked; otherwise --pretty shows a picker and structured mode asks you to
 name one. With --all, releases locks on the project's hosts, or on every
 configured host when run outside a project.
 
+On a host with slots this releases every run there, live ones too. --slot
+releases only the run that has that slot, and 'rr ps' shows who has which. No
+command is stopped.
+
 Examples:
   rr unlock              # Unlock the only host, or pick one
   rr unlock dev-box      # Unlock specific host
+  rr unlock dev-box --slot 1  # Release only the run in slot 1
   rr unlock --all        # Unlock the project's hosts`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -507,10 +522,11 @@ Examples:
 		if len(args) > 0 {
 			hostArg = args[0]
 		}
-		return unlockCommand(UnlockOptions{
-			Host: hostArg,
-			All:  unlockAllFlag,
-		})
+		opts := UnlockOptions{Host: hostArg, All: unlockAllFlag}
+		if cmd.Flags().Changed("slot") {
+			opts.Slot = &unlockSlotFlag
+		}
+		return unlockCommand(opts)
 	},
 }
 
@@ -610,6 +626,7 @@ func init() {
 	runCmd.Flags().StringVar(&runCwdFlag, "cwd", "", "subdirectory to cd into on remote before running (relative to project root)")
 	runCmd.Flags().IntVar(&runTailFlag, "tail", 0, "print the last N lines of the run log after completion")
 	runCmd.Flags().BoolVar(&runTTYFlag, "tty", false, ttyFlagUsage)
+	addExclusiveFlag(runCmd, &runExclusiveFlag)
 
 	// exec command flags
 	execCmd.Flags().StringVar(&execHostFlag, "host", "", "target host name")
@@ -623,6 +640,7 @@ func init() {
 	execCmd.Flags().StringVar(&execCwdFlag, "cwd", "", "subdirectory to cd into on remote before running (relative to project root)")
 	execCmd.Flags().IntVar(&execTailFlag, "tail", 0, "print the last N lines of the run log after completion")
 	execCmd.Flags().BoolVar(&execTTYFlag, "tty", false, ttyFlagUsage)
+	addExclusiveFlag(execCmd, &execExclusiveFlag)
 
 	// sync command flags
 	syncCmd.Flags().StringVar(&syncHostFlag, "host", "", "target host name")
@@ -660,12 +678,14 @@ func init() {
 	hostAddCmd.Flags().BoolVar(&hostAddLocal, "local", false, "this machine: run in place in the project directory, no SSH or sync (needs --name)")
 	hostAddCmd.Flags().StringSliceVar(&hostAddTags, "tag", nil, "host tags (can be repeated)")
 	hostAddCmd.Flags().StringSliceVar(&hostAddEnv, "env", nil, "environment variables as KEY=VALUE (can be repeated)")
+	hostAddCmd.Flags().Func("slots", fmt.Sprintf("let `N` runs use the host at once, 1 to %d (default 1)", config.MaxSlots), setHostAddSlots)
 
 	// host list flags
 	hostListCmd.Flags().BoolVar(&hostListJSON, "json", false, "output in JSON format")
 
 	// unlock command flags
 	unlockCmd.Flags().BoolVarP(&unlockAllFlag, "all", "a", false, "unlock the project's hosts, or every configured host outside a project")
+	unlockCmd.Flags().IntVar(&unlockSlotFlag, "slot", 0, "release only the run with this slot, on a host that several share")
 
 	// tasks command flags
 	tasksCmd.Flags().BoolVar(&tasksJSON, "json", false, "output in JSON format")

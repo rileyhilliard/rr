@@ -126,7 +126,7 @@ func TestExcludeHost_RunsOnWhatIsLeft(t *testing.T) {
 		_, ran := excludeProject(t)
 		var err error
 		_, events := runCaptured(t, func() {
-			_, err = runRepeated("echo cmd >> ran.log", 2, "", "", []string{"box", "mini"}, false, "")
+			_, err = runRepeated("echo cmd >> ran.log", 2, "", "", []string{"box", "mini"}, false, "", nil)
 		})
 		require.NoError(t, err, events)
 		assert.Equal(t, "cmd\ncmd\n", ran())

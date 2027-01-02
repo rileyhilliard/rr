@@ -116,14 +116,9 @@ func reportCommandError(err error) int {
 	}
 
 	// Pretty mode: print human-readable error
-	var rrErr *errors.Error
-	if ok := errors.IsCode(err, ""); !ok {
-		if e, ok := err.(*errors.Error); ok {
-			rrErr = e
-		}
-	}
-
-	if rrErr != nil {
+	// One that wraps a structured error and reads the same has its heading already.
+	rrErr, ok := stderrors.AsType[*errors.Error](err)
+	if ok && rrErr.Code != "" && rrErr.Error() == err.Error() {
 		fmt.Fprintln(os.Stderr, err.Error())
 	} else {
 		wrapped := errors.Wrap(err, err.Error())
@@ -196,8 +191,12 @@ func registerTasksFromConfig(explicit string) {
 
 // findConfigFlag manually looks for --config flag in os.Args.
 // This is needed because we want to register task commands before Cobra parses flags.
+// What comes after -- is for the task's command.
 func findConfigFlag() string {
 	for i, arg := range os.Args {
+		if arg == "--" {
+			return ""
+		}
 		// Check for --config=value format
 		if len(arg) > 9 && arg[:9] == "--config=" {
 			return arg[9:]

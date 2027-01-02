@@ -8,29 +8,39 @@ import (
 
 // This file decides which task each host runs next. It does no I/O and starts
 // no goroutines: workers call in, and wait on changes() when there's nothing
-// for them yet.
+// for them yet. How it picks one is in placement.go, when a host may run one
+// beside others in beside.go, and how its lock is held for them in hold.go.
 
 // schedule owns every task's state for one parallel run: which are pending,
 // which are running, and which hosts can't run them and why. A task is always
 // in one place, so it can't be lost or run twice at once. It also decides
-// which hosts get a worker. It's safe for concurrent use.
+// which hosts get a worker.
+//
+// It's safe for concurrent use, also by several goroutines of one host. take
+// checks everything and takes the task in one step, so what outlookFor or
+// holdFor said before can be outdated without harm: take then returns nil.
 type schedule struct {
 	mu          sync.Mutex
 	hosts       []string
-	maxRunning  int              // tasks that may run at once, 0 for no limit
+	slots       map[string]int   // how many slots each host has, 1 when it's missing
+	maxRunning  int              // tasks that may run at once over all hosts, 0 for no limit
 	pending     []*scheduledTask // in the order hosts take them, within each group
 	running     map[*scheduledTask]runningOn
+	pulling     map[*scheduledTask]string // finished tasks whose files are still on that host
 	down        map[string]hostFault
 	heldUp      map[string]bool // hosts other runs have for now
 	working     map[string]bool // hosts that got a worker, even if it's gone
 	faultsSoFar int
 	changed     chan struct{}
+
+	pullsInTheWay string // see keptApart
 }
 
 // scheduledTask is a task a worker has in hand. The worker gives it back with
-// exactly one of finish, putBack or exclude.
+// exactly one of finish, putBack or exclude, and calls pulled after finish.
 type scheduledTask struct {
 	TaskInfo
+	pulls    []pullSource         // its Pull, as pullsOverlap compares it
 	excluded map[string]hostFault // hosts that refused this task
 }
 
@@ -64,22 +74,30 @@ type outlook int
 const (
 	nothingLeft outlook = iota // no unfinished task may run on the host
 	mustWait                   // nothing now, but a task may still come
+	otherHold                  // nothing with the lock held this way, but there is for the other
 	workNow                    // take has a task for the host
 )
 
 // newSchedule plans tasks over hosts, with at most maxRunning tasks running at
-// once across all of them (0 for no limit).
-func newSchedule(tasks []TaskInfo, hosts []string, maxRunning int) *schedule {
+// once across all of them (0 for no limit). slots has how many slots each host
+// has. One that's missing has 1. projectDir is the project on this machine.
+func newSchedule(tasks []TaskInfo, hosts []string, maxRunning int, slots map[string]int, projectDir string) *schedule {
 	pending := make([]*scheduledTask, len(tasks))
 	for i := range tasks {
-		pending[i] = &scheduledTask{TaskInfo: tasks[i], excluded: make(map[string]hostFault)}
+		pending[i] = &scheduledTask{
+			TaskInfo: tasks[i],
+			pulls:    pullSources(tasks[i].Pull, projectDir),
+			excluded: make(map[string]hostFault),
+		}
 	}
 	slices.SortStableFunc(pending, compareStartOrder)
 	return &schedule{
 		hosts:      hosts,
+		slots:      slots,
 		maxRunning: maxRunning,
 		pending:    pending,
 		running:    make(map[*scheduledTask]runningOn),
+		pulling:    make(map[*scheduledTask]string),
 		down:       make(map[string]hostFault),
 		heldUp:     make(map[string]bool),
 		working:    make(map[string]bool),
@@ -107,16 +125,18 @@ func compareStartOrder(a, b *scheduledTask) int {
 	}
 }
 
-// take hands host its next task: one pinned to hosts before one that can run
+// take hands host its next task, for a lock that's held as h: its first one, or
+// one beside those it runs. A task pinned to hosts comes before one that can run
 // anywhere, since other hosts can help with the latter, and of those one it
 // should run rather than another host (see planned). It returns nil when
-// there's nothing the host may start now, which can change (see changes).
-func (s *schedule) take(host string) *scheduledTask {
+// there's nothing the host may start now, which can change (see changes), and
+// when canStart, the host's own say, turns that task down.
+func (s *schedule) take(host string, h hold, canStart func(TaskInfo) bool) *scheduledTask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	next := s.nextFor(host)
-	if next < 0 || s.atLimit() {
+	next := s.nextToStart(host, h)
+	if next < 0 || !canStart(s.pending[next].TaskInfo) {
 		return nil
 	}
 	task := s.pending[next]
@@ -137,89 +157,16 @@ func (s *schedule) started(task *scheduledTask) {
 	}
 }
 
-// atLimit reports whether as many tasks run as may run at once. The caller
-// holds mu.
-func (s *schedule) atLimit() bool {
-	return s.maxRunning > 0 && len(s.running) >= s.maxRunning
-}
-
-// nextFor returns the index in pending of the task host should start next, or
-// -1 for none. The caller holds mu.
-func (s *schedule) nextFor(host string) int {
-	var pinned, unpinned []int
-	hostHasPinned := false
-	for i, task := range s.pending {
-		if len(task.AllowedHosts) > 0 {
-			pinned = append(pinned, i)
-			hostHasPinned = hostHasPinned || s.canRun(task, host)
-		} else {
-			unpinned = append(unpinned, i)
-		}
-	}
-	if hostHasPinned {
-		return s.planned(host, pinned)
-	}
-	return s.planned(host, append(pinned, unpinned...))
-}
-
-// planned goes through the pending tasks at order, gives each to the host that
-// would be done with it first, and returns the first one that falls to host.
-// When all of them fall to others, host helps with the one that would be done
-// last: it never idles while it can run something, since a faster host can
-// still get held up or drop out. It returns -1 when host can run none of them.
-// The caller holds mu.
-func (s *schedule) planned(host string, order []int) int {
-	busyFor := s.busyFor()
-	lastDone, lastDoneAt := -1, time.Duration(-1)
-	for _, i := range order {
-		task := s.pending[i]
-		best, doneAt := "", time.Duration(0)
-		if s.canRun(task, host) {
-			// First, so that host wins a tie.
-			best, doneAt = host, task.EstimateOn(host).Duration
-		}
-		for _, other := range s.hosts {
-			if other == host || !s.working[other] || s.heldUp[other] || !s.canRun(task, other) {
-				continue
-			}
-			if at := busyFor[other] + task.EstimateOn(other).Duration; best == "" || at < doneAt {
-				best, doneAt = other, at
-			}
-		}
-		if best == "" {
-			continue
-		}
-		if best == host {
-			return i
-		}
-		busyFor[best] = doneAt
-		if s.canRun(task, host) && doneAt > lastDoneAt {
-			lastDone, lastDoneAt = i, doneAt
-		}
-	}
-	return lastDone
-}
-
-// busyFor is how much longer each host's running task should take. The caller
-// holds mu.
-func (s *schedule) busyFor() map[string]time.Duration {
-	left := make(map[string]time.Duration)
-	for task, on := range s.running {
-		estimate := task.EstimateOn(on.host).Duration
-		if !on.since.IsZero() {
-			estimate -= time.Since(on.since)
-		}
-		left[on.host] = max(0, estimate)
-	}
-	return left
-}
-
 // setHeldUp notes whether host waits for other runs to finish with it. No task
 // is left to it meanwhile.
 func (s *schedule) setHeldUp(host string, heldUp bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.heldUp[host] == heldUp {
+		return
+	}
 	s.heldUp[host] = heldUp
+	s.announceChange() // others may take what was left to it
 }
 
 // canRun reports whether host is up, allowed for task and hasn't refused it.
@@ -244,17 +191,21 @@ func (s *schedule) nextPending(host string) (task TaskInfo, ok bool) {
 	return s.pending[next].TaskInfo, true
 }
 
-// outlookFor tells host's worker whether to take a task, wait or stop. Once
-// it's nothingLeft it stays that way, since hosts only ever lose tasks.
-func (s *schedule) outlookFor(host string) outlook {
+// outlookFor tells host's worker, whose lock is or will be held as h, whether to
+// take a task, wait, lock the other way or stop. A host goes on as it's locked
+// while there are tasks for that, so it doesn't switch back and forth. Once it's
+// nothingLeft it stays that way, since hosts only ever lose tasks.
+func (s *schedule) outlookFor(host string, h hold) outlook {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.nextFor(host) >= 0 {
-		if s.atLimit() {
-			return mustWait
-		}
+	switch {
+	case s.nextToStart(host, h) >= 0:
 		return workNow
+	case s.pendingFor(host, h):
+		return mustWait
+	case s.mayRunPending(host):
+		return otherHold
 	}
 	for task := range s.running {
 		if s.canRun(task, host) {
@@ -264,13 +215,40 @@ func (s *schedule) outlookFor(host string) outlook {
 	return nothingLeft
 }
 
-// finish records that a taken task has its result and won't run again.
+// finish records that a taken task has its result and won't run again. Its
+// lane is free, but until pulled is called no task that could write the files
+// it pulls starts on the host.
 func (s *schedule) finish(task *scheduledTask) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if on, isRunning := s.running[task]; isRunning && len(task.Pull) > 0 {
+		s.pulling[task] = on.host
+	}
 	delete(s.running, task)
 	s.announceChange()
+}
+
+// pulled notes that task's files are here, or that there's nothing to fetch, so
+// other tasks may write them. Call it after finish, for every finished task.
+func (s *schedule) pulled(task *scheduledTask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, isPulling := s.pulling[task]; !isPulling {
+		return
+	}
+	delete(s.pulling, task)
+	s.announceChange()
+}
+
+// keptApart names the first task that a host couldn't start beside another only
+// because both pull the same files, "" when there was none. It goes by the host's
+// slots in the config, so other runs can have had them all at the time.
+func (s *schedule) keptApart() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pullsInTheWay
 }
 
 // putBack returns a taken task that didn't run to the front of its group. It
@@ -388,7 +366,7 @@ func (s *schedule) firstWorkers() []string {
 	}
 	var first []string
 	for _, host := range s.hosts {
-		if len(first) < count && s.nextFor(host) >= 0 {
+		if len(first) < count && s.mayRunPending(host) {
 			s.working[host] = true
 			first = append(first, host)
 		}
@@ -407,7 +385,7 @@ func (s *schedule) spareWorkers() []string {
 		return needed
 	}
 	for _, host := range s.hosts {
-		if !s.working[host] && s.nextFor(host) >= 0 {
+		if !s.working[host] && s.mayRunPending(host) {
 			s.working[host] = true
 			return []string{host}
 		}

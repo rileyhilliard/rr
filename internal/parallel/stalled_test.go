@@ -5,11 +5,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,7 +80,7 @@ func TestStalledHostHandsOnTasks(t *testing.T) {
 			f.stall("a", func(cmd string) bool {
 				switch step {
 				case "claim":
-					return strings.HasPrefix(cmd, "cat ") && f.isLocked("a")
+					return sshtesting.LockCommand(cmd) == "read_holder" && f.isLocked("a")
 				case "check tools":
 					return cmd == "command -v go"
 				case "after command":
@@ -177,7 +178,7 @@ type markerTimeoutClient struct {
 }
 
 func (c *markerTimeoutClient) Exec(cmd string) ([]byte, []byte, int, error) {
-	if strings.Contains(cmd, ".rr-source") && strings.Contains(cmd, "then cat ") {
+	if readsMarker(cmd) {
 		if _, err := os.Stat(c.synced); err == nil {
 			return nil, nil, -1, sshutil.ErrNoAnswer
 		}

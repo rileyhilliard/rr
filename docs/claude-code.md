@@ -89,6 +89,12 @@ An agent that knows about rr still types `npx vitest run` or `go test ./...` out
 
 The agent can still run something locally by putting `RR_LOCAL=1` in front, which the message tells it. That covers the command and the rest of its line. Commands no task covers aren't affected, and neither is anything `rr hook` can't read. It also lets everything run when `CI` is set or the project has no host to run on. If you commit the hook and a teammate doesn't have rr installed, their agent shows a hook error but runs the command. To avoid the error, use `if command -v rr >/dev/null; then rr hook; fi` as the command.
 
+## Let several agents share a host
+
+A host takes one run at a time by default, so agents that test at once wait in line for it. If a run leaves most of the machine idle, set `slots` on the host in `~/.rr/config.yaml`, and that many runs can use it together. Give each agent its own git worktree, because two runs from the same checkout still take turns.
+
+Runs on one host share its ports, databases, CPU and memory. Ask Claude to check your tasks for that first. The skill has the steps, and [Running several things on one host](configuration.md#running-several-things-on-one-host) explains them.
+
 ## Plugin Structure
 
 ```
@@ -122,7 +128,7 @@ cp -r /path/to/rr/plugins/rr/skills/* ~/.claude/skills/
 | Configuration | Global vs project config, all fields, variable expansion |
 | Host management | Adding, removing, listing hosts, including this machine as a local host |
 | Sync | Exclude/preserve patterns, rsync flags |
-| Locking | How distributed locks work, seeing who holds a host, unlocking stuck locks |
+| Locking | How distributed locks work, sharing a host with `slots`, seeing who holds a host, unlocking stuck locks |
 | Tasks | Defining and running named tasks, passing args, parallel and sharded tasks, dependencies |
 | Output | JSON events, result details, error codes, exit codes |
 | Load balancing | Multi-host setup, failover behavior |

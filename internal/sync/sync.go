@@ -140,8 +140,8 @@ func Sync(ctx context.Context, conn *host.Connection, localDir string, cfg confi
 // SyncWithOptions is Sync with optional behavior (e.g. a warning callback
 // for provenance mismatches).
 //
-// Steps, in order: the remote directory check (see ensureRemoteDir), lockfile
-// invalidation (cfg.Invalidations), the provenance marker, rsync, then a prune
+// Steps, in order: the remote directory check (see ensureRemoteDir), the
+// provenance marker, lockfile invalidation (cfg.Invalidations), rsync, then a prune
 // pass (see Prune). Notices from each step go through the callbacks on opts;
 // see SyncOptions for the nil defaults and for what DryRun skips.
 //
@@ -181,12 +181,6 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 		return err
 	}
 
-	// Delete remote install dirs made stale by a changed lockfile, so rsync's
-	// preserve rules don't keep them around.
-	if err := invalidateStaleDirectories(conn, localDir, cfg.Invalidations, opts.Invalidated, opts.DryRun); err != nil {
-		return err
-	}
-
 	if opts.DryRun {
 		// Clone so the append never writes into the caller's backing array.
 		cfg.Flags = append(slices.Clone(cfg.Flags), "--dry-run")
@@ -197,7 +191,10 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 	_ = os.MkdirAll(controlSocketDir, 0700)
 
 	// Warn if the remote dir was last synced from a different tree/machine
-	shared := checkSourceMarker(conn, localDir, opts)
+	dest := checkSourceMarker(conn, localDir, opts)
+	if dest.mixed {
+		cfg.Flags = append(slices.Clone(cfg.Flags), "--checksum")
+	}
 
 	flags, refused := recordServer(conn, cfg.Flags)
 	cfg.Flags = flags
@@ -209,11 +206,19 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 
 	// The marker's age is what keeps another project's cleanup away from this
 	// directory (see Prune), so it has to be fresh before rsync starts. That
-	// project may not share our lock.
+	// project may not share our lock. It also names this tree from now on, so it
+	// has to say when the other tree's files aren't all replaced yet.
 	if !opts.DryRun {
-		if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared); err != nil {
+		if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), dest); err != nil {
 			return err
 		}
+	}
+
+	// Delete remote install dirs made stale by a changed lockfile, so rsync's
+	// preserve rules don't keep them around. A sync that couldn't be recorded has
+	// failed by now, without deleting anything.
+	if err := invalidateStaleDirectories(conn, localDir, cfg.Invalidations, opts.Invalidated, opts.DryRun); err != nil {
+		return err
 	}
 
 	stderr, err := runRsync(ctx, rsyncPath, args, progress)
@@ -231,12 +236,14 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 		return nil
 	}
 
-	// Again, in case the synced files had a marker of their own.
-	if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), shared); err != nil {
+	// Again, now that every file is this tree's. The synced files could also have
+	// had a marker of their own.
+	dest.mixed = false
+	if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), dest); err != nil {
 		return err
 	}
 
-	if opts.HoldsLock && ctx.Err() == nil && cfg.PruneWorktreesEnabled() {
+	if opts.GuardRemoval != nil && ctx.Err() == nil && cfg.PruneWorktreesEnabled() {
 		return pruneAfterSync(conn, localDir, opts)
 	}
 
@@ -257,7 +264,7 @@ func syncInterruptedError(cause error, hostName string) error {
 // host.Within's, when the host stopped answering: the connection is closed then,
 // so nothing that comes after the sync could run.
 func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) error {
-	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, Pruned: opts.Pruned})
+	_, err := Prune(conn, localDir, PruneOptions{IdleAfter: opts.PruneIdleAfter, GuardRemoval: opts.GuardRemoval, Pruned: opts.Pruned})
 	if lostHost(err) {
 		return err
 	}
@@ -277,7 +284,7 @@ func pruneAfterSync(conn *host.Connection, localDir string, opts *SyncOptions) e
 // that takes the host over can wait for it or stop it. It returns flags, the
 // user's own, changed to do that, and what to call with rsync's stderr once it's
 // over: that returns an error when the host kept rsync from starting, because
-// this run lost it.
+// this run lost it or the host couldn't record it.
 func recordServer(conn *host.Connection, flags []string) (recorded []string, refused func(stderr string) error) {
 	recorder, ok := conn.Client.(sshutil.JobRecorder)
 	if !ok {
@@ -315,8 +322,9 @@ func cutRsyncPath(flags []string) (program string, others []string) {
 
 // execRecorded runs program, shell words that name a program and its arguments,
 // on the host like Client.Exec does. It's for what changes the project's
-// directory: like rsync, it's on record while it runs, and returns an ErrLock
-// error instead of running when this run lost the host. ask is how long the host
+// directory: like rsync, it's on record while it runs. Instead of running it
+// returns an ErrLock error when this run lost the host, and an ErrLockFailed one
+// when the host can't record it. ask is how long the host
 // gets: untilLimit or conn.AskWhileAlive.
 func execRecorded(conn *host.Connection, ask func(cmd string) (host.Answer, error), program string) (stdout, stderr []byte, exitCode int, err error) {
 	refused := neverRefused

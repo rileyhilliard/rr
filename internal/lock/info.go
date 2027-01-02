@@ -3,6 +3,7 @@ package lock
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,21 +19,32 @@ type LockInfo struct {
 	// Dir is the directory the holder's run works in on the host. Empty in a
 	// lock written before this field existed.
 	Dir string `json:"dir,omitempty"`
-	// JobPGID is the process group of the job a local host is running under
-	// this lock, set once the job starts (see Lock.SetJobPGID). The job runs
-	// in its own session, so it outlives a killed rr; while the group exists
-	// the holder counts as alive. 0 when unknown (a remote host, or a lock
-	// written before this field existed).
+	// Jobs are the jobs a local host is running under this lock, each recorded
+	// once it has started (see Lock.SetJobPGID). A job runs in its own session,
+	// so it outlives a killed rr; while one of their groups exists the holder
+	// counts as alive. Empty for a remote host, and in a lock written before
+	// this field existed, which has only JobPGID.
+	Jobs []LocalJob `json:"jobs,omitempty"`
+	// JobPGID is the process group of the job that started last. An rr that
+	// doesn't know Jobs goes by this one. 0 when unknown (a remote host, or a
+	// lock written before this field existed).
 	JobPGID int `json:"job_pgid,omitempty"`
-	// JobStarted is when the job in JobPGID started, recorded with it. Once
-	// the job and rr are gone, a later process can get the job's pid and
-	// lead a group with the same id; its start time tells it apart (see
-	// jobGroupAlive). Zero in a lock written before this field existed,
-	// where any group with that id counts as the job.
+	// JobStarted is when the job in JobPGID started (see LocalJob.Started).
+	// Zero in a lock written before this field existed, where any group with
+	// that id counts as the job.
 	JobStarted time.Time `json:"job_started,omitzero"`
 	// Stopping is set by a run that has ended while a command it canceled was
 	// still cleaning up on the host. The lock is there for that command only.
 	Stopping bool `json:"stopping,omitempty"`
+}
+
+// LocalJob is a command running on this machine under a lock.
+type LocalJob struct {
+	PGID int `json:"pgid"` // its process group
+	// Started is when the job started. Once it and rr are gone, a later process
+	// can get the job's pid and lead a group with the same id; its start time
+	// tells it apart (see jobGroupAlive).
+	Started time.Time `json:"started,omitzero"`
 }
 
 // NewLockInfo creates a LockInfo with the current user, hostname, time, PID, and command.
@@ -83,12 +95,12 @@ func (i *LockInfo) SameMachine() bool {
 }
 
 // IsDeadLocalHolder reports whether the lock is held by a process on this
-// machine that is no longer running, and whose job (JobPGID, when recorded)
-// has stopped too. Such locks are safe to remove immediately instead of
-// waiting for the staleness threshold. A SIGKILLed rr leaves its local job
-// running in its own session; the lock stays held until that job is gone.
-// A group that now has the job's id but started after it (JobStarted) isn't
-// the job (see jobGroupAlive).
+// machine that is no longer running, and whose jobs (when recorded) have
+// stopped too. Such locks are safe to remove immediately instead of waiting
+// for the staleness threshold. A SIGKILLed rr leaves its local jobs running in
+// their own sessions; the lock stays held until the last one is gone. A group
+// that now has a job's id but started after it isn't the job (see
+// jobGroupAlive).
 func (i *LockInfo) IsDeadLocalHolder() bool {
 	if i.PID <= 0 || i.PID == os.Getpid() {
 		return false
@@ -99,7 +111,18 @@ func (i *LockInfo) IsDeadLocalHolder() bool {
 	if processAlive(i.PID) {
 		return false
 	}
-	return i.JobPGID <= 0 || !jobGroupAlive(i.JobPGID, i.JobStarted)
+	return !i.jobRuns()
+}
+
+// jobRuns reports whether a job recorded in the lock still runs on this machine.
+func (i *LockInfo) jobRuns() bool {
+	jobs := i.Jobs
+	if len(jobs) == 0 {
+		jobs = []LocalJob{{PGID: i.JobPGID, Started: i.JobStarted}}
+	}
+	return slices.ContainsFunc(jobs, func(job LocalJob) bool {
+		return job.PGID > 0 && jobGroupAlive(job.PGID, job.Started)
+	})
 }
 
 // Ended reports whether the run that took the lock is known to be over, so the
@@ -109,11 +132,11 @@ func (i *LockInfo) Ended() bool {
 }
 
 // HasLiveLocalJob reports whether the lock's holder is on this machine and
-// the job it recorded (JobPGID, JobStarted) is still running. Such a lock is
-// in use however old its heartbeat is: a SIGKILLed rr stops touching
-// info.json, but its job runs on in the checkout.
+// a job it recorded is still running. Such a lock is in use however old its
+// heartbeat is: a SIGKILLed rr stops touching info.json, but its jobs run on in
+// the checkout.
 func (i *LockInfo) HasLiveLocalJob() bool {
-	return i.JobPGID > 0 && i.SameMachine() && jobGroupAlive(i.JobPGID, i.JobStarted)
+	return i.SameMachine() && i.jobRuns()
 }
 
 // ShortCommand shows the first nonblank line in a holder message.

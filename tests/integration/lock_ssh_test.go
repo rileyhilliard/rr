@@ -112,8 +112,8 @@ func TestLockIsLocked(t *testing.T) {
 	assert.False(t, lock.IsLocked(conn, cfg))
 }
 
-// TestLockGetLockHolder tests getting lock holder information.
-func TestLockGetLockHolder(t *testing.T) {
+// TestLockGetLockInfo tests getting lock holder information.
+func TestLockGetLockInfo(t *testing.T) {
 	conn := GetSSHConnection(t)
 
 	cfg := config.LockConfig{
@@ -123,19 +123,17 @@ func TestLockGetLockHolder(t *testing.T) {
 	}
 
 	// No holder when not locked
-	holder := lock.GetLockHolder(conn, cfg)
-	assert.Empty(t, holder)
+	assert.Nil(t, lock.GetLockInfo(conn, cfg))
 
 	// Acquire lock
-	lck, err := lock.TryAcquire(conn, cfg, "")
+	lck, err := lock.TryAcquire(conn, cfg, "make test")
 	require.NoError(t, err)
 	defer lck.Release()
 
-	// Should have holder info
-	holder = lock.GetLockHolder(conn, cfg)
-	assert.NotEmpty(t, holder)
-	// Holder string should contain user info
-	assert.Contains(t, holder, "@")
+	holder := lock.GetLockInfo(conn, cfg)
+	require.NotNil(t, holder)
+	assert.Equal(t, "make test", holder.Command)
+	assert.Equal(t, lck.Info.String(), holder.String())
 }
 
 // TestLockForceRelease tests forcibly removing a lock.
@@ -154,8 +152,9 @@ func TestLockForceRelease(t *testing.T) {
 	lockDir := lck.Dir
 
 	// Force release without using the lock object
-	err = lock.ForceRelease(conn, lockDir)
+	released, err := lock.ReleaseRuns(conn, cfg, nil)
 	require.NoError(t, err)
+	assert.Len(t, released, 1)
 
 	// Lock should be gone
 	assert.False(t, RemoteDirExists(t, conn, lockDir))
@@ -284,28 +283,6 @@ func TestLockConcurrentAcquisition(t *testing.T) {
 	// Others might succeed after the first releases
 	t.Logf("Success: %d, Fail: %d", successCount, failCount)
 	assert.True(t, successCount >= 1, "At least one lock acquisition should succeed")
-}
-
-// TestLockHolder tests the Holder function.
-func TestLockHolder(t *testing.T) {
-	conn := GetSSHConnection(t)
-
-	cfg := config.LockConfig{
-		Dir:     "/tmp",
-		Timeout: 5 * time.Second,
-		Stale:   1 * time.Hour,
-	}
-
-	// Acquire lock
-	lck, err := lock.TryAcquire(conn, cfg, "")
-	require.NoError(t, err)
-	defer lck.Release()
-
-	// Get holder info using the Holder function
-	holder := lock.Holder(conn, lck.Dir)
-	assert.NotEmpty(t, holder)
-	assert.NotEqual(t, "unknown", holder)
-	assert.Contains(t, holder, "@")
 }
 
 // TestLockAcquireWithTimeout tests that Acquire times out correctly.

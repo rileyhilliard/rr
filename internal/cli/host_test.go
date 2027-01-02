@@ -12,6 +12,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
@@ -530,6 +531,32 @@ func TestRemoveSyncedFiles_LeavesABusyHostAlone(t *testing.T) {
 	assert.Contains(t, out, "nothing was deleted on 'box'")
 	assert.Contains(t, out, "rr test (other run)")
 	assert.Contains(t, out, "Synced files remain at: ~/rr/app")
+}
+
+// So may one that shares the host.
+func TestRemoveSyncedFiles_NeedsAllOfASharedHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "rr", "app"), 0o755))
+	lockCfg := cleanupLockConfig(t)
+	slots := 2
+	client := &noDeleteClient{SSHClient: host.NewLocalClient()}
+	conn := &host.Connection{Name: "box", Client: client, Host: config.Host{Dir: "~/rr/app", Slots: &slots}}
+	elsewhere := &host.Connection{Name: "box", Client: client, Host: config.Host{Dir: "~/rr/other", Slots: &slots}}
+	held, err := lock.TryAcquire(elsewhere, lockCfg, "rr test")
+	require.NoError(t, err)
+
+	out := captureStdout(t, func() {
+		require.NoError(t, removeSyncedFiles(context.Background(), conn, "~/rr/app", lockCfg))
+	})
+	assert.Empty(t, client.deletes)
+	assert.Contains(t, out, "nothing was deleted on 'box'")
+
+	require.NoError(t, held.Release())
+	captureStdout(t, func() {
+		require.NoError(t, removeSyncedFiles(context.Background(), conn, "~/rr/app", lockCfg))
+	})
+	assert.Len(t, client.deletes, 1)
 }
 
 // With lock.enabled: false, a lock that's there doesn't count.

@@ -106,6 +106,31 @@ func TestConfigDiscoveryState(t *testing.T) {
 	assert.Equal(t, []string{"test", "build"}, state.TasksAvailable)
 }
 
+// Task commands are registered before the flags are parsed. The config that they
+// come from has to be the one that the run goes by.
+func TestFindConfigFlag(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"none", []string{"test"}, ""},
+		{"two words", []string{"--config", "a.yaml", "test"}, "a.yaml"},
+		{"one word, after the task", []string{"test", "--config=a.yaml"}, "a.yaml"},
+		{"before the --", []string{"test", "--config", "a.yaml", "--", "--config", "b.yaml"}, "a.yaml"},
+		{"one of the task's args", []string{"test", "--", "--config", "b.yaml"}, ""},
+		{"one of the task's args, in one word", []string{"test", "--", "--config=b.yaml"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevArgs := os.Args
+			os.Args = append([]string{"rr"}, tt.args...)
+			t.Cleanup(func() { os.Args = prevArgs })
+			assert.Equal(t, tt.want, findConfigFlag())
+		})
+	}
+}
+
 // TestHandleUnknownCommand_Envelope checks an unknown command (typically a
 // task with no .rr.yaml to define it) reports through the active output
 // mode: the error envelope on stderr by default, plain text with --pretty.

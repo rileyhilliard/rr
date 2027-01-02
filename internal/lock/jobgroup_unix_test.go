@@ -223,6 +223,44 @@ func TestAcquire_ReusedJobPGIDDoesNotHoldLock(t *testing.T) {
 	require.NoError(t, lck.Release())
 }
 
+// The commands of a depends group run side by side. When rr is killed, the host
+// stays taken until the last of them is done, whichever started or ended first.
+func TestAcquire_KilledHolderWithSeveralJobsKeepsLock(t *testing.T) {
+	cfg := config.LockConfig{Enabled: true, Timeout: 200 * time.Millisecond, Stale: 10 * time.Minute, Dir: filepath.Join(t.TempDir(), "locks")}
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	conn := host.NewLocalHostConnection("dev", config.Host{Local: true})
+	kill := func(pgid int) {
+		require.NoError(t, syscall.Kill(-pgid, syscall.SIGKILL))
+		require.Eventually(t, func() bool { return !processGroupAlive(pgid) }, 10*time.Second, 20*time.Millisecond)
+	}
+
+	held, err := Acquire(conn, cfg, "lint and typecheck")
+	require.NoError(t, err)
+	over, slow, quick := startJobGroup(t), startJobGroup(t), startJobGroup(t)
+	require.NoError(t, held.SetJobPGID(over))
+	kill(over)
+	require.NoError(t, held.SetJobPGID(slow))
+	require.NoError(t, held.SetJobPGID(quick))
+	assert.Len(t, held.Info.Jobs, 2, "a finished job doesn't stay on record")
+
+	// The run is killed: its lock is as it left it, with a pid that's gone.
+	killed := *held.Info
+	killed.PID = deadPid(t)
+	data, err := killed.Marshal()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(LockDir(cfg), "info.json"), data, 0o644))
+
+	kill(quick)
+	assert.True(t, IsHeld(conn, cfg))
+	_, err = Acquire(conn, cfg, "next run")
+	assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "the slow command still runs: %v", err)
+
+	kill(slow)
+	next, err := Acquire(conn, cfg, "next run")
+	require.NoError(t, err)
+	require.NoError(t, next.Release())
+}
+
 // A lock written before job_pgid existed, or by a remote run, has no job to
 // check: a dead holder pid alone frees it, as before.
 func TestIsDeadLocalHolder_JobPGID(t *testing.T) {

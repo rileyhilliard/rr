@@ -189,7 +189,7 @@ func TestStalled_LateLockNamesItsHolder(t *testing.T) {
 				defer SetAnswerLimitForTesting(100 * time.Millisecond)()
 				cfg, conn := freeLocalLock(t, time.Minute)
 				client := stalling(t, conn)
-				client.stallWhen(func(cmd string) bool { return makesLockDir(cfg, cmd) })
+				client.stallWhen(makesLockDir)
 				soon(t, name, func() {
 					_, err := acquire(conn, cfg, "make test")
 					require.ErrorIs(t, err, sshutil.ErrNoAnswer)
@@ -215,7 +215,7 @@ func TestFailedLockCommandLeavesTheHoldersLock(t *testing.T) {
 			cfg, conn := freeLocalLock(t, time.Minute)
 			other := host.NewLocalHostConnection("dev", config.Host{Local: true})
 			scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-				if !makesLockDir(cfg, cmd) {
+				if !makesLockDir(cmd) {
 					return local.Exec(cmd)
 				}
 				_, err := TryAcquire(other, cfg, "other run") // it gets there first
@@ -360,7 +360,7 @@ func TestStalled_JoiningTheQueueEnds(t *testing.T) {
 		stalling(t, conn).stallWhen(everyCommand)
 
 		var ticket *Ticket
-		soon(t, "JoinQueue", func() { ticket = JoinQueue(t.Context(), conn, cfg, "make test", nil) })
+		soon(t, "JoinQueue", func() { ticket = JoinQueue(t.Context(), conn, cfg, "make test") })
 
 		assert.Empty(t, ticket.name, "it has no place in line")
 		soon(t, "Leave", func() { ticket.Leave(t.Context()) })
@@ -373,6 +373,6 @@ func TestStalled_JoiningTheQueueEnds(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		stalling(t, conn).stallWhen(nthCommand(1, cancel))
 
-		soon(t, "JoinQueue", func() { JoinQueue(ctx, conn, cfg, "make test", nil) })
+		soon(t, "JoinQueue", func() { JoinQueue(ctx, conn, cfg, "make test") })
 	})
 }

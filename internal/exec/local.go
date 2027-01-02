@@ -43,6 +43,7 @@ func ExecuteLocalContext(ctx context.Context, cmd string, workDir string, stdout
 	if workDir != "" {
 		command.Dir = workDir
 	}
+	command.Env = Slot{}.addTo(command.Environ()) // no lock coordinates a bare local run
 
 	// Connect stdout/stderr
 	command.Stdout = stdout
@@ -66,6 +67,7 @@ func ExecuteLocalTTYContext(ctx context.Context, cmd string, workDir string) (ex
 	if workDir != "" {
 		command.Dir = workDir
 	}
+	command.Env = Slot{}.addTo(command.Environ()) // no lock coordinates a bare local run
 	command.Stdin = os.Stdin
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr

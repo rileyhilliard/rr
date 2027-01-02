@@ -74,10 +74,10 @@ internal/
   host/              # Host selection with ordered SSH fallback, probing, caching
   sync/              # Rsync wrapper with progress parsing
   exec/              # Command execution (SSH and local), task runner
-  parallel/          # Parallel and sharded runs: schedule, host workers, summaries
+  parallel/          # Parallel and sharded runs: schedule, host sessions and lanes, summaries
   deps/              # `depends:` resolution into stages, and running them
   hook/              # Judges agents' shell commands for `rr hook`
-  lock/              # Distributed locking via atomic mkdir on remote
+  lock/              # Distributed locking via atomic mkdir on remote, whole hosts or slots
   require/           # `require:` tool checks, cached per host
   doctor/            # Diagnostic checks (SSH, rsync, config, hosts)
   monitor/           # Real-time TUI dashboard (Bubble Tea)
@@ -91,13 +91,17 @@ pkg/sshutil/         # Reusable SSH client utilities
 
 ### Key Flows
 
-1. **Host Selection** (`internal/host/selector.go`, `dial.go`): Tries a host's SSH aliases in order. The next one starts when one fails or hasn't shown its host key after 500ms, and only one logs in at a time, because every login costs the host. Caches connections within a session. With several hosts, `internal/cli/loadbalance.go` walks them in project `hosts:` order (alphabetical global order otherwise) and takes the first unlocked one. A `local: true` host skips the dial and runs through `LocalClient` (`internal/host/local.go`), in place in the project dir.
+1. **Host Selection** (`internal/host/selector.go`, `dial.go`): Tries a host's SSH aliases in order. The next one starts when one fails or hasn't shown its host key after 500ms, and only one logs in at a time, because every login costs the host. Caches connections within a session. With several hosts, `internal/cli/loadbalance.go` walks them in project `hosts:` order (alphabetical global order otherwise) and takes the first idle one, else the first with a free slot. A `local: true` host skips the dial and runs through `LocalClient` (`internal/host/local.go`), in place in the project dir.
 
 2. **Run Command** (`internal/cli/workflow.go`, `run.go`): Decide the execution target (`internal/cli/target.go`: `--local`, local mode, or remote) -> Connect -> Acquire lock -> Check requirements -> Sync files -> Execute command -> Release lock. Locking before sync avoids syncing to a host that's busy. Each phase has spinner/progress UI in `--pretty` and emits phase events in structured mode. `--local`, local mode and fallbacks get their connection from `host.LocalRunConnection`: the global local host's (lock, setup, `require`, reported by its name, `LocalReason` set) when there is one, else a bare `IsLocal` connection (no lock, host `local`).
 
 3. **Lock System** (`internal/lock/`): Creates a `<lock.dir>/rr.lock/` directory on the remote (default `/tmp/rr-locks/rr.lock/`) with holder info in `info.json`. The lock is per host, not per project. A heartbeat touches `info.json` every 30s, and a lock is stale when that file's mtime is older than `lock.stale`. A dead holder on this machine is reclaimed at once, unless its local-host job (`job_pgid`) is still running; such a lock is never stale. Over SSH, each command and rsync server is on record in the lock directory (`pkg/sshutil/jobs.go`): a run that takes the lock over waits for those of an ended holder, stops those of a stale one, and keeps the old run from starting more. Waiting runs queue in `rr.queue/` and the longest waiter goes next (`queue.go`). `Acquire` polls every 2s, reports the holder once (`WithWaitFunc` -> `lock` `waiting` event), and stops with `ErrInterrupted` (exit 130) when its context ends (`WithContext`). `Release` is idempotent.
 
-4. **Parallel Runs** (`internal/parallel/`): `schedule.go` decides which subtask a host runs next (pinned to it first, then never timed, then longest) and does no I/O. `host_loop.go` is what a host does: connect, lock, run subtasks, yield to waiting runs between them (`Lock.Yield`), release as soon as it has nothing to run. A worker never holds a subtask while it waits for a lock. `history.go` keeps durations in `~/.rr/history`. Shards (`shards: N`, `internal/cli/sharded.go`) and `--repeat` runs become ordinary subtasks before they get here.
+   A host with `slots: N` can be shared: `rr.lock/` then has `shared` (the number) and a directory per run in `runs/`, with its own `info.json`, job records, `dir` and `slot.<n>` files. Changes happen under `rr.mutex.<n>`. Two runs never share a resolved directory, and an `exclusive` run, another `slots` value or an older rr needs the host empty. A run that takes the whole host leaves the same files as before slots. `RR_SLOT`/`RR_SLOTS` come from `internal/exec/slot.go`.
+
+   Everything that runs on a host is a `.sh` file in `internal/lock/script`, and `internal/lock` decides which one to run. Read both packages' `doc.go` before you change the lock. A new operation on a host goes into the list in `every_step_unix_test.go`, which kills it after each of its steps.
+
+4. **Parallel Runs** (`internal/parallel/`): `schedule.go` decides which subtask a host runs next (pinned to it first, then never timed, then longest) and does no I/O. `host_loop.go` is what a host's session does: connect, lock, run subtasks, yield to waiting runs between them (`Lock.Yield`), release as soon as it has nothing to run. A session never holds a subtask while it waits for a lock. On a host with slots it runs one lane per slot, at most 5. Subtasks spread over hosts before they double up, ones with overlapping `pull:` paths stay apart, and setup runs while no lane does. `history.go` keeps durations in `~/.rr/history`. Shards (`shards: N`, `internal/cli/sharded.go`) and `--repeat` runs become ordinary subtasks before they get here.
 
 5. **Output Formatters** (`internal/output/formatters/`): `ParseRunOutcome` detects the test framework from the command and run log, and extracts counts, failures, and the no-tests signal once. The JSON result details and the `--pretty` failure block both render from that outcome.
 

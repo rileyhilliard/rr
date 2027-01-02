@@ -43,6 +43,7 @@ defaults:
 | `shell` | For `rr run` and `rr exec`, not tasks: shell invocation the command is appended to (default: `${SHELL:-/bin/bash} -c`, after sourcing `~/.bashrc` and `~/.zshrc` if present; a local host skips the sourcing and keeps rr's environment). Use `"zsh -l -c"` for a login shell or `"bash -o pipefail -c"` to catch failures inside pipes |
 | `setup_commands` | Commands run before every remote command (`run`, `exec`, tasks) |
 | `require` | Tools that must exist on this host |
+| `slots` | How many runs, or subtasks of a parallel one, may use the host at once (default `1`, at least 1). See [Host Slots](#host-slots) |
 
 ### Local Host
 
@@ -55,15 +56,57 @@ hosts:
     tags: [fast]
 ```
 
-It's selected in host order, takes the same lock (on this machine, so two rr runs don't pile onto it), gets a worker in parallel tasks, and works with `--host dev`, `--tag`, `rr status`, `rr doctor`, `rr monitor`, and `rr unlock dev`. Commands get its `setup_commands` and `require` checks like a remote host, `rr run` and `rr exec` its `shell`, and tasks its `env` (`rr run` doesn't apply host `env` on any host). Commands start in your home dir like an SSH session, and don't re-source `~/.bashrc`/`~/.zshrc`, so an activated venv or `nvm use` stays in effect.
+It's selected in host order, takes the same lock (on this machine, so two rr runs don't pile onto it unless it has `slots`), takes subtasks of parallel tasks, and works with `--host dev`, `--tag`, `rr status`, `rr doctor`, `rr monitor`, and `rr unlock dev`. Commands get its `setup_commands` and `require` checks like a remote host, `rr run` and `rr exec` its `shell`, and tasks its `env` (`rr run` doesn't apply host `env` on any host). Commands start in your home dir like an SSH session, and don't re-source `~/.bashrc`/`~/.zshrc`, so an activated venv or `nvm use` stays in effect.
 
 It runs **in place** in the local project dir: no sync, no path rewriting, and output files land in your checkout. `pull:`/`--pull` copy from the project dir to the dest (skipped, `reason: same_dir`, when the dest is the project dir), and parallel subtasks get their own `<dest>/<name>_<index>/` copy. `rr sync` and `rr pull` never default to it, and `--host dev` with them is a config error. Only one host can be local, it can't be named `local` (reserved for bare local runs), and `local: true` fails validation on Windows.
 
-Locking: as the only candidate (sole host, or picked by `--host`/`--tag`) a busy local host makes rr wait up to `lock.timeout` (5m); among several busy hosts rr cycles for up to `lock.wait_timeout` (5m), then fails. `--local`, local mode, and `local_fallback` runs go through the local host when one is configured, as `--host` would: its lock, setup, shell, `require` and (for tasks) env, no TTY, tasks at the project root, and output naming the host (`local_reason`/`fallback` still say why). When the local host is busy (even if `hosts:` or `--tag` left it out of the run), rr never falls back locally, even with `local_fallback: always`. If rr is killed mid-run, its job keeps running in the checkout, and the lock (which records the job's process group as `job_pgid`) stays held until the job exits. Projects only share this lock when they use the same `lock.dir`.
+Locking: as the only candidate (sole host, or picked by `--host`/`--tag`) a busy local host makes rr wait up to `lock.timeout` (5m); among several busy hosts rr cycles for up to `lock.wait_timeout` (5m), then fails. `--local`, local mode, and `local_fallback` runs go through the local host when one is configured, as `--host` would: its lock, setup, shell, `require` and (for tasks) env, no TTY, tasks at the project root, and output naming the host (`local_reason`/`fallback` still say why). When the local host is busy (even if `hosts:` or `--tag` left it out of the run), rr never falls back locally, even with `local_fallback: always`. If rr is killed mid-run, its jobs keep running in the checkout, and the lock (which records their process groups under `jobs`) stays held until the last one exits. Projects only share this lock when they use the same `lock.dir`.
 
 Add one with `rr host add --local --name dev [--tag fast] [--env K=V]` (not combined with `--ssh`/`--dir`); interactive `rr host add` and `rr init` offer "This machine" when no host is local yet.
 
 A project with no `hosts:` list uses every global host in alphabetical order, so adding a local host puts this machine in every such project's rotation. Add `hosts:` lists to projects that shouldn't use it.
+
+### Host Slots
+
+`slots: N` lets N runs use a host at once. It suits suites that wait a lot or use a few cores, when several agents work in separate git worktrees. A suite that uses every core only gets slower.
+
+```yaml
+# ~/.rr/config.yaml
+hosts:
+  mini:
+    ssh: [mac-mini.local]
+    dir: ~/rr/${PROJECT}
+    slots: 3
+```
+
+```yaml
+# .rr.yaml
+tasks:
+  test:
+    run: pytest -n $(( $(nproc) / RR_SLOTS )) {args}     # a share of the cores (macOS: sysctl -n hw.ncpu)
+    env:
+      PORT: "$((5400 + RR_SLOT))"                        # a port per run
+      DATABASE_URL: "postgres://localhost/app_test_$RR_SLOT"
+  bench:
+    run: go test -bench=. ./...
+    exclusive: true                                      # waits until the host is empty, has it alone
+```
+
+- `RR_SLOT` (from 0) is a number that nothing else on the host has at the same time. `RR_SLOTS` is how many there are, and 1 in an exclusive run. Every command has both, on every host and before any setup, and they win over `env:`. Without a lock they're 0 and 1 and mean nothing.
+- Create what belongs to one slot in the task's `run`: `createdb "app_test_$RR_SLOT" 2>/dev/null; pytest {args}`. `setup:` runs once per host and run, not once per slot, and other runs may be testing meanwhile. Keep it to what all slots share, like installing dependencies.
+- Tasks of a `parallel` group under `depends` share one slot. Add an offset per task.
+- These take turns even with slots free: runs that use the same directory on the host (the same checkout, `rr exec` included, worktrees with `worktree_isolation: false`, or a `dir` without `${PROJECT}`), runs whose machines have another `slots` number for the host, and runs of an rr that doesn't know slots. So set the same number everywhere, after updating rr on every machine.
+- Subtasks and shards fill free slots too, at most 5 on a host, in one directory. See [tasks.md](tasks.md#hosts-with-slots).
+
+To turn it on for a project:
+
+1. Update rr on every machine that uses the host.
+2. Look for what two runs would share: fixed ports, database names, container names, paths under `/tmp`. Let servers listen on port 0, and put `$RR_SLOT` in the rest. Give each shard its own output paths with `{shard}`. A server that can't get its port has to fail the run: with Playwright's `reuseExistingServer: true`, the tests pass or fail against another checkout's server.
+3. Move installs from `defaults.setup` (and a host's `setup_commands`) to each task's `setup`. Those run before every command, so two shards install into one directory at once. `setup` runs once per host. Subtasks overlap only if they have the same `setup` and `env`, so set what differs in `run`.
+4. Mark what can't run beside anything else `exclusive: true`. For a suite that needs most of the memory, add `exclusive_with_args: false`: `rr test` has the host alone, and `rr test <path>` shares it. Short runs wait for an exclusive suite, so leave it off long suites that leave room.
+5. Run the suite alone and read `load` in the result (`cpu_peak_pct`, `mem_peak_pct`). N runs need about N times the memory, and a host that runs out of it kills processes. `mem_peak_pct` is of the whole machine. A systemd slice or container with a lower limit slows down or stalls before that.
+6. Set `slots: 2` on every machine that uses the host. It's in the user's `~/.rr/config.yaml`, so ask first.
+7. Start two runs at once from two git worktrees. Compare their times and failures with the run alone before you go higher.
 
 ### SSH Entries
 
@@ -192,7 +235,7 @@ When `respect_gitignore` is true, rr reads the repo-root `.gitignore` (nested `.
 | `stale` | `90s` | Time without a heartbeat before a lock is considered dead. At least `1m`; `0` means never |
 | `dir` | `/tmp/rr-locks` | Remote directory holding the lock (`<dir>/rr.lock/`) |
 
-There is one lock per host, shared by every project that uses the same `lock.dir`. The holder refreshes it every 30 seconds. A lock without a heartbeat for the `stale` duration is reclaimed automatically, after stopping what its run left running on the host. A lock held by a dead rr process on your own machine is reclaimed as soon as its command is gone. After Ctrl+C, a command that's still cleaning up keeps the host for up to 90 seconds. A waiting run emits a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) naming the holder, retries every 2 seconds, and stops with `INTERRUPTED` (exit 130) on Ctrl+C. Waiters queue, and the one that has waited longest goes next (rr 0.30 and older don't queue and can cut in).
+There is one lock per host, shared by every project that uses the same `lock.dir`. It lets one run in at a time, or as many as the host has [`slots`](#host-slots). The holder refreshes it every 30 seconds. A lock without a heartbeat for the `stale` duration is reclaimed automatically, after stopping what its run left running on the host. A lock held by a dead rr process on your own machine is reclaimed as soon as its command is gone. After Ctrl+C, a command that's still cleaning up keeps the host for up to 90 seconds. A waiting run emits a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) naming the holder, retries every 2 seconds, and stops with `INTERRUPTED` (exit 130) on Ctrl+C. Waiters queue, and the one that has waited longest goes next (rr 0.30 and older don't queue and can cut in).
 
 ## Where `.rr.yaml` Is Found
 

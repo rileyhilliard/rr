@@ -118,6 +118,9 @@ ssh your-host "ls -la /tmp/rr-locks/rr.lock/"
 # See lock holder
 ssh your-host "cat /tmp/rr-locks/rr.lock/info.json"
 
+# See the runs that share a host with slots, one directory each
+ssh your-host "ls -la /tmp/rr-locks/rr.lock/runs/*/"
+
 # See the waiting runs' tickets
 ssh your-host "ls -la /tmp/rr-locks/rr.queue/"
 
@@ -236,7 +239,7 @@ The design is documented in [ARCHITECTURE.md](ARCHITECTURE.md), including:
 - The config schema and the global/project config split
 - The `rr run` flow (connect, lock, sync, execute)
 - Host selection and fallback
-- Lock management (atomic mkdir, stale detection, queue)
+- Lock management (atomic mkdir, stale detection, queue, hosts with slots)
 - Parallel and sharded tasks, and the agent hook
 - Output formatter detection
 - The `rr monitor` collection architecture

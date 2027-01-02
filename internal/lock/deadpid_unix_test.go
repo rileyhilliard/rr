@@ -18,6 +18,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script/shelltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,11 +27,7 @@ import (
 // guaranteed dead.
 func deadPid(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command("true")
-	require.NoError(t, cmd.Start())
-	pid := cmd.Process.Pid
-	require.NoError(t, cmd.Wait())
-	return pid
+	return shelltest.DeadPID(t)
 }
 
 func TestProcessAlive_DeadPID(t *testing.T) {
@@ -236,8 +233,7 @@ func TestQueue_KilledWaiterLosesItsPlace(t *testing.T) {
 			name := fmt.Sprintf("1000000000-%d-0a1b2c3d%s-w%s", tt.pid, tt.machine, dirHash(otherDir))
 			writeTicket(t, cfg, name, "")
 
-			waiting, err := ListQueue(conn, cfg)
-			require.NoError(t, err)
+			waiting := waitingFor(t, conn, cfg)
 			next, err := TryAcquire(conn, cfg, "next")
 			if tt.gone {
 				assert.Empty(t, waiting)

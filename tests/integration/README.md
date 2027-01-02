@@ -91,6 +91,14 @@ These tests require SSH access:
 - Actual file synchronization
 - Remote lock acquisition/release
 
+### Host slots (`slots_*_test.go`)
+
+These run several rr processes at once against one host, each with a home directory and machine token of its own, so that they count as different machines. Their commands write a journal on the host, and the tests check that for slots or directories that two runs had at the same time.
+
+Some of them put rr 0.32.2, the last version without slots, next to the current one. It's installed with `go install` into a temp directory, so the first run needs the Go module proxy.
+
+`TestSlots_Stress` picks its runs at random and logs the seed.
+
 ## Manual Testing Steps
 
 Some scenarios benefit from manual testing:

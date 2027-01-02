@@ -110,15 +110,52 @@ func inPlaceDests(src string, groups map[string][]string) []string {
 // expands it for a remote pull, returning nothing when nothing matches. A
 // trailing slash is kept, so "dir/" copies the directory's contents, as it
 // does remotely.
+//
+// It goes name by name, because filepath.Glob and filepath.Join take link/.. out of
+// a path, and a shell goes up from where the link leads.
 func inPlaceSources(dir, pattern string) []string {
-	trailing := strings.HasSuffix(pattern, "/")
-	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	matches := []string{dir}
+	for _, name := range strings.Split(pattern, "/") {
+		var next []string
+		for _, at := range matches {
+			next = append(next, inPlaceMatches(at, name)...)
+		}
+		matches = next
+	}
+	if strings.HasSuffix(pattern, "/") {
+		for i := range matches {
+			matches[i] += string(filepath.Separator)
+		}
+	}
+	return matches
+}
+
+// inPlaceMatches returns what name, one name of a pull pattern, stands for in dir.
+func inPlaceMatches(dir, name string) []string {
+	switch {
+	case name == "" || name == ".":
+		return []string{dir}
+	case name == "..":
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return nil
+		}
+		return []string{filepath.Dir(resolved)}
+	case !strings.ContainsAny(name, `*?[\`):
+		file := filepath.Join(dir, name)
+		if _, err := os.Lstat(file); err != nil {
+			return nil
+		}
+		return []string{file}
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	if trailing {
-		for i := range matches {
-			matches[i] += string(filepath.Separator)
+	var matches []string
+	for _, entry := range entries {
+		if ok, err := filepath.Match(name, entry.Name()); err == nil && ok {
+			matches = append(matches, filepath.Join(dir, entry.Name()))
 		}
 	}
 	return matches

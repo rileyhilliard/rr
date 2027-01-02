@@ -223,8 +223,10 @@ func (c *Client) ExecStreamContext(ctx context.Context, cmd string, stdout, stde
 		if !IsConnectionLost(runErr) { // else the host is still stopping it
 			job.over()
 		}
-		if reporter != nil && reporter.refused.Load() {
-			return -1, job.dir.Refused
+		if reporter != nil {
+			if refusal := reporter.refusal(job); refusal != nil {
+				return -1, refusal
+			}
 		}
 		return waitResult(runErr)
 	}
@@ -236,7 +238,7 @@ type pidReporter struct {
 	marker   string
 	reported func(shell, guard int) // called once, when the shell has said its pid
 	pid      atomic.Int64           // the shell's; outside mu, which a Write that blocks holds
-	refused  atomic.Bool            // the command didn't start: its run lost the host (see JobDir)
+	refused  atomic.Value           // the mark that says why the command didn't start (see JobDir.refusal)
 
 	mu      sync.Mutex
 	out     io.Writer
@@ -260,14 +262,20 @@ func newPIDReporter(out io.Writer, reported func(shell, guard int)) *pidReporter
 // shell was starting. Then cmd doesn't run at all.
 func (r *pidReporter) wrap(cmd string, job *recordedJob) string {
 	script := fmt.Sprintf(`%s %s %s echo "%s$PPID $!" >&2`, oneLine(stopFunction),
-		job.start("$PPID", fmt.Sprintf(`echo "%s%s" >&2; exit 1`, r.marker, refusedMark)),
+		job.start("$PPID", fmt.Sprintf(`echo "%s$why" >&2; exit 1`, r.marker)),
 		oneLine(guardScript), r.marker)
 	return fmt.Sprintf(`sh -c %s rr-guard '%s' || exit 1; %s`, util.ShellQuote(script), oneLine(watchedTargets), cmd)
 }
 
-// refusedMark is what comes after the marker, in place of the process IDs, when
-// the command was refused.
-const refusedMark = "refused"
+// refusal is why job's command didn't start, nil if it did. The reason comes
+// after the marker, in place of the process IDs.
+func (r *pidReporter) refusal(job *recordedJob) error {
+	mark, _ := r.refused.Load().(string)
+	if job == nil || mark == "" {
+		return nil
+	}
+	return job.dir.refusal(mark)
+}
 
 func (r *pidReporter) Write(p []byte) (int, error) {
 	r.mu.Lock()
@@ -285,7 +293,9 @@ func (r *pidReporter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	r.seen = true
-	r.refused.Store(strings.TrimSpace(string(pids)) == refusedMark)
+	if mark := strings.TrimSpace(string(pids)); mark == refusedMark || mark == unrecordedMark {
+		r.refused.Store(mark)
+	}
 	var shell, guard int // 0 means unknown
 	_, _ = fmt.Sscan(string(pids), &shell, &guard)
 	r.pid.Store(int64(shell))

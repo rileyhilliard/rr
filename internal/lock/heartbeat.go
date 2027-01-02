@@ -1,14 +1,12 @@
 package lock
 
+// The heartbeat: how a run shows, while it runs, that it's still there.
+
 import (
 	"context"
-	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // heartbeatInterval is how often a holder touches its info.json. A var so
@@ -67,8 +65,8 @@ func (l *Lock) heartbeat(stop <-chan struct{}, interval, limit time.Duration) {
 // stay fresh after its holder died. That's not a reason to stop: a read that
 // failed once looks the same.
 func (l *Lock) touchInfo(stop <-chan struct{}, limit time.Duration) error {
-	file := filepath.Join(l.Dir, "info.json")
-	answer, err := l.heartbeatCommand(stop, limit, fmt.Sprintf("cat %q", file))
+	dir, shared := l.place()
+	answer, err := l.heartbeatCommand(stop, limit, on(l.cfg).ReadHolder(dir))
 	if err != nil || answer.ExitCode != 0 {
 		return err
 	}
@@ -77,12 +75,8 @@ func (l *Lock) touchInfo(stop <-chan struct{}, limit time.Duration) error {
 		return err
 	}
 
-	// A delayed touch can reach the host after the lock changed hands.
-	// Check the file again there. -c never creates it: an empty file would
-	// keep the next holder from claiming its new lock dir.
-	cmd := fmt.Sprintf(`f=%q; [ "$(cat "$f")" = %s ] && touch -c "$f"`, file,
-		util.ShellQuote(strings.TrimRight(string(answer.Stdout), "\n")))
-	_, err = l.heartbeatCommand(stop, limit, cmd)
+	// The lock can change hands before this gets there, so the host looks again.
+	_, err = l.heartbeatCommand(stop, limit, on(l.cfg).Touch(dir, answer.Stdout, shared))
 	return err
 }
 

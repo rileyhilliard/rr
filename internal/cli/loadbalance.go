@@ -1,13 +1,14 @@
 package cli
 
+// Which of several hosts a run gets: an idle one first, then a free slot on a
+// busy one. When there's neither it waits (loadbalance_wait.go) or runs here.
+
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -20,35 +21,11 @@ import (
 
 // hostAttempt tracks the result of trying to connect and lock a host.
 type hostAttempt struct {
-	hostName   string
-	conn       *host.Connection
-	connErr    error
-	lockErr    error          // Lock failure other than lock.ErrLocked (host connected)
-	lockHolder string         // Who holds the lock (if locked)
-	lockInfo   *lock.LockInfo // Structured holder info (nil if unreadable)
-}
-
-// lockHolderDetail describes a lock holder in the result envelope.
-type lockHolderDetail struct {
-	Host        string  `json:"host"`
-	User        string  `json:"user,omitempty"`
-	Pid         int     `json:"pid,omitempty"`
-	Command     string  `json:"command,omitempty"`
-	AgeS        float64 `json:"age_s,omitempty"`
-	SameMachine bool    `json:"same_machine"`
-}
-
-// MarshalJSON leaves same_machine out for a holder whose lock info couldn't
-// be read: rr doesn't know where it runs, and false would say it does.
-func (d lockHolderDetail) MarshalJSON() ([]byte, error) {
-	type detail lockHolderDetail // no methods, so no recursion
-	if d.Pid != 0 || d.User != "" {
-		return json.Marshal(detail(d))
-	}
-	return json.Marshal(struct {
-		detail
-		SameMachine *bool `json:"same_machine,omitempty"`
-	}{detail: detail(d)})
+	hostName string
+	conn     *host.Connection // nil once the run has given up on the host
+	connErr  error
+	lockErr  error     // Lock failure other than lock.ErrLocked (host connected)
+	wait     lock.Wait // Why the run can't have the host yet, and who has it
 }
 
 // fallbackDetail explains a local fallback in the result envelope.
@@ -91,43 +68,6 @@ func resolveAllLockedAction(mode config.LocalFallbackMode, holders []lockHolderD
 		}
 	}
 	return actionFallbackImmediately
-}
-
-// holderDetails converts locked-host attempts into envelope-ready holder info.
-func holderDetails(lockedHosts []hostAttempt) []lockHolderDetail {
-	details := make([]lockHolderDetail, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		d := lockHolderDetail{Host: a.hostName}
-		if a.lockInfo != nil {
-			d.User = a.lockInfo.User
-			d.Pid = a.lockInfo.PID
-			d.Command = a.lockInfo.Command
-			d.AgeS = a.lockInfo.Age().Round(time.Second).Seconds()
-			d.SameMachine = a.lockInfo.SameMachine()
-		}
-		details = append(details, d)
-	}
-	return details
-}
-
-// describeHolders renders holder details for human-facing messages.
-func describeHolders(holders []lockHolderDetail) string {
-	parts := make([]string, 0, len(holders))
-	for _, h := range holders {
-		desc := h.Host
-		if command := lock.ShortCommand(h.Command); command != "" {
-			desc += fmt.Sprintf(": '%s'", command)
-		}
-		if h.Pid != 0 {
-			desc += fmt.Sprintf(" (pid %d", h.Pid)
-			if h.SameMachine {
-				desc += ", this machine"
-			}
-			desc += ")"
-		}
-		parts = append(parts, desc)
-	}
-	return strings.Join(parts, "; ")
 }
 
 // lockStealWarn surfaces lock-steal warnings from TryAcquire in the active
@@ -206,8 +146,9 @@ func emitFallbackWarning(fb fallbackDetail, hostName string) {
 // connect and acquire a non-blocking lock on each.
 //
 // The function implements load balancing by:
-//  1. Trying each host sequentially with non-blocking lock acquisition
-//  2. If a host is locked, immediately trying the next host
+//  1. Trying each host sequentially with non-blocking lock acquisition, and
+//     taking the first one that nobody uses
+//  2. If there's none, taking the first free slot on a host that's shared
 //  3. If all hosts are locked, following local_fallback: run locally right
 //     away, wait (lock.wait_timeout) and then run locally, or round-robin
 //     wait and error when fallback is off
@@ -237,7 +178,8 @@ func findAvailableHost(ctx *WorkflowContext, opts WorkflowOptions) (*findAvailab
 	return tryHosts(ctx, opts, hostNames, ctx.selector.SelectHost)
 }
 
-// tryHosts connects to the candidates in order, keeping busy hosts for the wait.
+// tryHosts connects to the candidates in order and takes the first idle one. If
+// there's none it goes on with the busy ones, whose connections it kept.
 func tryHosts(ctx *WorkflowContext, opts WorkflowOptions, hostNames []string, connect func(string) (*host.Connection, error)) (*findAvailableHostResult, error) {
 	// Get lock config from project or use defaults
 	lockCfg := config.DefaultConfig().Lock
@@ -262,7 +204,7 @@ func tryHosts(ctx *WorkflowContext, opts WorkflowOptions, hostNames []string, co
 		}
 		if attempt.connErr == nil && needsLock {
 			var err error
-			lck, err = attempt.tryLock(ctx, lockCfg, opts.Command)
+			lck, err = attempt.tryLock(ctx, lockCfg, opts.Command, len(hostNames) > 1)
 			if err != nil {
 				closeHostsExcept(lockedHosts, nil)
 				return nil, err
@@ -286,27 +228,63 @@ func tryHosts(ctx *WorkflowContext, opts WorkflowOptions, hostNames []string, co
 		closeHostsExcept(lockedHosts, nil)
 		return nil, lock.InterruptedError(strings.Join(hostNames, ", "), err)
 	}
-	return afterFirstPass(ctx, opts, lockCfg, lockedHosts, attempts)
+	if result, err := takeFreeSlot(ctx, lockCfg, opts.Command, lockedHosts, attempts); result != nil || err != nil {
+		return result, err
+	}
+	return afterBothPasses(ctx, opts, lockCfg, stillWaitedOn(lockedHosts), attempts)
+}
+
+// takeFreeSlot is the second pass, for when no host is idle: it takes the first
+// slot it gets on a host that the first pass found shared. It returns nil when
+// there's none. The busy hosts it gives up on lose their connection.
+func takeFreeSlot(ctx *WorkflowContext, lockCfg config.LockConfig, command string, busy, attempts []hostAttempt) (*findAvailableHostResult, error) {
+	for i := range busy {
+		a := &busy[i]
+		if !onlyNotIdle(a.wait) {
+			continue
+		}
+		lck, err := a.tryLock(ctx, lockCfg, command, false)
+		if err != nil {
+			closeHostsExcept(busy, nil)
+			return nil, err
+		}
+		a.record(attempts)
+		if lck != nil {
+			closeHostsExcept(busy, a.conn)
+			lck.StartHeartbeat()
+			return &findAvailableHostResult{conn: a.conn, lock: lck, hostsState: attempts}, nil
+		}
+		if a.conn == nil {
+			a.warnHostSkipped()
+		}
+	}
+	return nil, nil
+}
+
+// onlyNotIdle reports whether the run could have joined a host that the first pass
+// turned down. Any other reason still holds in the second pass.
+func onlyNotIdle(wait lock.Wait) bool {
+	return wait.Reason == lock.WaitHeld && wait.Slots > 1
 }
 
 // tryLock keeps a busy connection open for the wait. Only an interruption
-// stops the search. Other failures belong to this host alone.
-func (a *hostAttempt) tryLock(ctx *WorkflowContext, cfg config.LockConfig, command string) (*lock.Lock, error) {
-	lck, err := lock.TryAcquire(a.conn, cfg, command, lock.WithContext(ctx.Context()),
-		ctx.lockWarnings(lockStealWarn), ctx.slowCandidate(a.hostName, nil))
+// stops the search. Other failures belong to this host alone. With idleFirst a
+// run that would share the host only takes it if nobody else is there.
+func (a *hostAttempt) tryLock(ctx *WorkflowContext, cfg config.LockConfig, command string, idleFirst bool) (*lock.Lock, error) {
+	opts := []lock.AcquireOption{lock.WithContext(ctx.Context()), lock.WithExclusive(ctx.exclusive),
+		ctx.lockWarnings(lockStealWarn), ctx.slowCandidate(a.hostName, nil)}
+	if idleFirst && !ctx.exclusive && a.conn.Host.SlotCount() > 1 {
+		opts = append(opts, lock.WithIdleOnly())
+	}
+	lck, err := lock.TryAcquire(a.conn, cfg, command, opts...)
 	if err == nil {
 		return lck, nil
 	}
-	if errors.Is(err, lock.ErrLocked) {
-		a.lockInfo = lock.GetLockInfo(a.conn, cfg)
-		if a.lockInfo != nil {
-			a.lockHolder = a.lockInfo.Describe()
-		} else {
-			a.lockHolder = lock.GetLockHolder(a.conn, cfg)
-		}
+	if a.noteHolders(err) {
 		return nil, nil
 	}
 	a.conn.Close()
+	a.conn = nil
 	if rrerrors.IsCode(err, rrerrors.ErrInterrupted) {
 		return nil, err
 	}
@@ -318,16 +296,45 @@ func (a *hostAttempt) tryLock(ctx *WorkflowContext, cfg config.LockConfig, comma
 	return nil, nil
 }
 
+// noteHolders keeps why the run can't have the host yet. It reports whether err
+// is about that, and not about a host that can't be used.
+func (a *hostAttempt) noteHolders(err error) bool {
+	var held *lock.HeldError
+	if !errors.As(err, &held) {
+		return false
+	}
+	a.wait = a.heldMeanwhile(held.Wait)
+	return true
+}
+
+// heldMeanwhile is wait as lock.Wait.AsHeld has it, by the run that had the host
+// last if this one saw that.
+func (a *hostAttempt) heldMeanwhile(wait lock.Wait) lock.Wait {
+	held, ok := wait.AsHeld()
+	if ok && heldByOneRun(a.wait) {
+		return a.wait
+	}
+	return held
+}
+
+// record puts what became of the host in the run's history.
+func (a *hostAttempt) record(attempts []hostAttempt) {
+	i := slices.IndexFunc(attempts, func(b hostAttempt) bool { return b.hostName == a.hostName })
+	if i >= 0 {
+		attempts[i] = *a
+	}
+}
+
 func closeHostsExcept(hosts []hostAttempt, keep *host.Connection) {
-	for _, a := range hosts {
-		if a.conn != nil && a.conn != keep {
-			a.conn.Close()
+	for i := range hosts {
+		if conn := hosts[i].conn; conn != nil && conn != keep {
+			conn.Close()
 		}
 	}
 }
 
-// afterFirstPass decides whether to wait, fall back locally or report a failure.
-func afterFirstPass(ctx *WorkflowContext, opts WorkflowOptions, lockCfg config.LockConfig, lockedHosts, attempts []hostAttempt) (*findAvailableHostResult, error) {
+// afterBothPasses decides whether to wait, fall back locally or report a failure.
+func afterBothPasses(ctx *WorkflowContext, opts WorkflowOptions, lockCfg config.LockConfig, lockedHosts, attempts []hostAttempt) (*findAvailableHostResult, error) {
 	if len(lockedHosts) > 0 {
 		mode := localFallbackMode(ctx, opts.TaskName)
 		// A busy local host means this machine is already running an rr
@@ -389,9 +396,9 @@ func afterFirstPass(ctx *WorkflowContext, opts WorkflowOptions, lockCfg config.L
 
 // firstNoAnswer preserves the host's own timeout and advice.
 func firstNoAnswer(attempts []hostAttempt) error {
-	for _, a := range attempts {
-		if errors.Is(a.connErr, sshutil.ErrNoAnswer) {
-			return a.connErr
+	for i := range attempts {
+		if err := attempts[i].connErr; errors.Is(err, sshutil.ErrNoAnswer) {
+			return err
 		}
 	}
 	return nil
@@ -400,9 +407,9 @@ func firstNoAnswer(attempts []hostAttempt) error {
 // firstLockErr returns the first lock failure among attempts that wasn't a
 // held lock, or nil.
 func firstLockErr(attempts []hostAttempt) error {
-	for _, a := range attempts {
-		if a.lockErr != nil {
-			return a.lockErr
+	for i := range attempts {
+		if err := attempts[i].lockErr; err != nil {
+			return err
 		}
 	}
 	return nil
@@ -450,207 +457,6 @@ func fallBackLocally(ctx *WorkflowContext, fb fallbackDetail, attempts []hostAtt
 	return &findAvailableHostResult{conn: conn, hostsState: attempts}
 }
 
-// joinQueues gives every host a chance to put us in line while the others
-// answer. Even several stalled hosts cost only one answer limit.
-func joinQueues(ctx *WorkflowContext, hosts []hostAttempt, cfg config.LockConfig, command string) []*lock.Ticket {
-	tickets := make([]*lock.Ticket, len(hosts))
-	var joins sync.WaitGroup
-	for i, a := range hosts {
-		if a.conn != nil {
-			joins.Go(func() {
-				tickets[i] = lock.JoinQueue(ctx.Context(), a.conn, cfg, command, ctx.reportSlowOnce(a.hostName))
-			})
-		}
-	}
-	joins.Wait()
-	return tickets
-}
-
-// startHostWait reports the wait once all hosts have had a chance to queue us.
-func startHostWait(holders []lockHolderDetail, waitTimeout time.Duration) *ui.Spinner {
-	waitMsg := waitMessage(holders, waitTimeout)
-	var spinner *ui.Spinner
-	if PrettyMode() {
-		spinner = ui.NewSpinner(waitMsg)
-		spinner.Start()
-	} else {
-		WritePhaseEvent(PhaseEvent{
-			Type:   "phase",
-			Phase:  "connect",
-			Status: "waiting",
-			Details: map[string]interface{}{
-				"message":        waitMsg,
-				"holders":        holders,
-				"wait_timeout_s": waitTimeout.Seconds(),
-			},
-		})
-	}
-
-	return spinner
-}
-
-// finishHostWait leaves every queue before closing the connections it needs.
-// It leaves them at the same time, so hung hosts cost one answer limit.
-func finishHostWait(ctx context.Context, hosts []hostAttempt, tickets []*lock.Ticket, spinner *ui.Spinner, chosen *host.Connection) {
-	var leaves sync.WaitGroup
-	for _, ticket := range tickets {
-		leaves.Go(func() { ticket.Leave(ctx) })
-	}
-	leaves.Wait()
-	closeHostsExcept(hosts, chosen)
-	if spinner == nil {
-		return
-	}
-	if chosen == nil {
-		spinner.Fail()
-	} else {
-		spinner.Success()
-	}
-}
-
-const (
-	defaultHostWait   = 5 * time.Minute
-	hostRetryInterval = 2 * time.Second
-)
-
-// roundRobinWait tries the busy hosts in order until one is free or the wait
-// ends. Queue joins count towards the wait timeout.
-func roundRobinWait(ctx *WorkflowContext, lockedHosts []hostAttempt, lockCfg config.LockConfig, command string, allAttempts []hostAttempt, holders []lockHolderDetail) (*findAvailableHostResult, error) {
-	waitTimeout := lockCfg.WaitTimeout
-	if waitTimeout <= 0 {
-		waitTimeout = defaultHostWait
-	}
-	waitStart := time.Now()
-	deadline := waitStart.Add(waitTimeout)
-	tickets := joinQueues(ctx, lockedHosts, lockCfg, command)
-	spinner := startHostWait(holders, waitTimeout)
-	var chosen *host.Connection
-	defer func() {
-		ctx.durations.Queue += time.Since(waitStart)
-		finishHostWait(ctx.Context(), lockedHosts, tickets, spinner, chosen)
-	}()
-
-	waitCtx := ctx.Context()
-	for {
-		waiting := stillWaitedOn(lockedHosts)
-		if err := waitCtx.Err(); err != nil {
-			return nil, lock.InterruptedError(lockedHostNames(waiting), err)
-		}
-		if len(waiting) == 0 {
-			return nil, waitFailure(lockedHosts, allAttempts)
-		}
-		if time.Until(deadline) <= 0 {
-			return nil, buildAllHostsLockedError(waiting, waitTimeout)
-		}
-
-		for i, attempt := range lockedHosts {
-			if waitCtx.Err() != nil {
-				break
-			}
-			if attempt.conn == nil {
-				continue
-			}
-			lck, err := lock.TryAcquire(attempt.conn, lockCfg, command,
-				ctx.lockWarnings(lockStealWarn), lock.WithTicket(tickets[i]), lock.WithContext(waitCtx),
-				ctx.slowCandidate(attempt.hostName, spinner))
-			if spinner != nil {
-				spinner.SetLabel(waitMessage(holders, waitTimeout))
-			}
-			if err == nil {
-				lck.StartHeartbeat()
-				chosen = attempt.conn
-				return &findAvailableHostResult{conn: chosen, lock: lck, hostsState: allAttempts}, nil
-			}
-			if rrerrors.IsCode(err, rrerrors.ErrInterrupted) && errors.Is(err, sshutil.ErrNoAnswer) {
-				return nil, err
-			}
-			if waitCtx.Err() == nil && !errors.Is(err, lock.ErrLocked) {
-				lockedHosts[i].dropFromWait(waitCtx, tickets[i], err, allAttempts)
-			}
-		}
-
-		if len(stillWaitedOn(lockedHosts)) == 0 {
-			continue
-		}
-		timer := time.NewTimer(min(hostRetryInterval, time.Until(deadline)))
-		select {
-		case <-waitCtx.Done():
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
-// dropFromWait records a host's failure in both the wait and the run's
-// history. A dead connection tells us nothing about the host's lock.
-func (a *hostAttempt) dropFromWait(ctx context.Context, ticket *lock.Ticket, err error, attempts []hostAttempt) {
-	if errors.Is(err, sshutil.ErrNoAnswer) || !a.conn.Alive() {
-		a.connErr = err
-	} else {
-		a.lockErr = err
-	}
-	a.warnHostSkipped()
-	ticket.Leave(ctx)
-	a.conn.Close()
-	a.conn = nil
-	for i := range attempts {
-		if attempts[i].hostName == a.hostName {
-			attempts[i] = *a
-			break
-		}
-	}
-}
-
-// waitFailure prefers a lock failure to a timeout, then a generic disconnect.
-func waitFailure(lockedHosts, attempts []hostAttempt) error {
-	if err := firstLockErr(lockedHosts); err != nil {
-		return err
-	}
-	if err := firstLockErr(attempts); err != nil {
-		return err
-	}
-	if err := firstNoAnswer(lockedHosts); err != nil {
-		return err
-	}
-	if err := firstNoAnswer(attempts); err != nil {
-		return err
-	}
-	return rrerrors.New(rrerrors.ErrSSH,
-		"All host connections lost while waiting",
-		"Check network connectivity and try again.")
-}
-
-// stillWaitedOn returns the hosts that haven't dropped out of the wait.
-func stillWaitedOn(lockedHosts []hostAttempt) []hostAttempt {
-	waiting := make([]hostAttempt, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		if a.conn != nil {
-			waiting = append(waiting, a)
-		}
-	}
-	return waiting
-}
-
-// lockedHostNames lists the hosts a wait is on, for messages.
-func lockedHostNames(lockedHosts []hostAttempt) string {
-	names := make([]string, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		names = append(names, a.hostName)
-	}
-	return strings.Join(names, ", ")
-}
-
-// waitMessage says exactly what the round-robin wait is waiting on.
-func waitMessage(holders []lockHolderDetail, timeout time.Duration) string {
-	for _, h := range holders {
-		if h.SameMachine {
-			desc := describeHolders([]lockHolderDetail{h})
-			return fmt.Sprintf("All hosts locked by your own runs: %s; waiting up to %s", desc, timeout)
-		}
-	}
-	return fmt.Sprintf("All hosts locked; waiting up to %s", timeout)
-}
-
 // buildConnectionError builds an error message for when no hosts could connect.
 func buildConnectionError(attempts []hostAttempt) error {
 	if len(attempts) == 0 {
@@ -662,8 +468,8 @@ func buildConnectionError(attempts []hostAttempt) error {
 	// Build list of hosts and their errors
 	var failedHosts []string
 	var failures []error
-	for _, a := range attempts {
-		if a.connErr != nil {
+	for i := range attempts {
+		if a := &attempts[i]; a.connErr != nil {
 			failedHosts = append(failedHosts, a.hostName)
 			failures = append(failures, a.connErr)
 		}
@@ -680,22 +486,6 @@ func buildConnectionError(attempts []hostAttempt) error {
 	return rrerrors.WrapWithCode(errors.Join(failures...), rrerrors.ErrSSH,
 		fmt.Sprintf("Couldn't connect to any host (tried: %s)", strings.Join(failedHosts, ", ")),
 		"Check if your hosts are reachable and your SSH configuration.")
-}
-
-// buildAllHostsLockedError builds an error message for when all hosts are locked.
-func buildAllHostsLockedError(lockedHosts []hostAttempt, timeout time.Duration) error {
-	holders := make([]string, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		holder := a.lockHolder
-		if holder == "" {
-			holder = "unknown"
-		}
-		holders = append(holders, fmt.Sprintf("%s (held by %s)", a.hostName, holder))
-	}
-
-	return rrerrors.New(rrerrors.ErrLock,
-		fmt.Sprintf("All hosts are locked - timed out after %s", timeout),
-		fmt.Sprintf("Locked hosts: %v. Run it again later, or raise lock.wait_timeout to wait longer. 'rr ps' shows who holds each host.", holders))
 }
 
 // setupWorkflowLoadBalanced performs workflow setup with load balancing.

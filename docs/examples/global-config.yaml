@@ -56,6 +56,10 @@ hosts:
     tags:
       - linux
       - docker
+    # Up to 2 runs or subtasks at once (default 1). Use the same number on every
+    # machine that shares the host, and RR_SLOT in tasks that need a port or a
+    # database of their own
+    slots: 2
 
   raspberry-pi:
     ssh:

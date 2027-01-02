@@ -212,6 +212,8 @@
         "parallel": { "allOf": [{ "$ref": "#/definitions/strings" }], "description": "Tasks to run at the same time, spread over the hosts." },
         "setup": { "type": "string", "description": "Command to run before the task's own, once per host." },
         "fail_fast": { "type": "boolean", "default": false, "description": "Stop the other tasks when one fails." },
+        "exclusive": { "type": "boolean", "default": false, "description": "Whether the task needs its host to itself. Only matters on hosts with slots above 1." },
+        "exclusive_with_args": { "type": "boolean", "default": true, "description": "Set to false to let an exclusive task share its host when arguments are given, which usually pick a few tests. Requires exclusive: true." },
         "max_parallel": { "type": "integer", "default": 0, "description": "How many subtasks or shards may run at once. 0 means no limit." },
         "timeout": {
           "description": "Time limit for the task's command, such as 10m.",
@@ -263,6 +265,10 @@
         {
           "if": { "required": ["shard_with_args"], "properties": { "shard_with_args": { "const": true } } },
           "then": { "required": ["shards"], "properties": { "shards": { "minimum": 2 } } }
+        },
+        {
+          "if": { "required": ["exclusive_with_args"] },
+          "then": { "required": ["exclusive"], "properties": { "exclusive": { "const": true } } }
         }
       ],
       "if": { "required": ["depends"], "properties": { "depends": { "minItems": 1 } } },
