@@ -249,6 +249,38 @@ func TestSync_PrunesOnlyWithTheLock(t *testing.T) {
 	}
 }
 
+// Another run can sync to a directory after it was listed and be done with it
+// before its turn comes. Nobody uses it then, but it isn't garbage any more.
+func TestPrune_KeepsADirectorySyncedMeanwhile(t *testing.T) {
+	deleted := filepath.Join(t.TempDir(), "deleted")
+	old := SourceMarker{SourcePath: deleted, MachineID: util.MachineID(), SyncedAt: time.Now().Add(-time.Hour)}
+	old.Hostname, _ = os.Hostname()
+	for name, before := range map[string]*SourceMarker{"it had a marker": &old, "it had none": nil} {
+		t.Run(name, func(t *testing.T) {
+			f := newPruneHost(t)
+			first, second := f.goneWorktree(t, "a"), f.goneWorktree(t, "b")
+			reused := filepath.Join(f.parent, second)
+			if before != nil {
+				writeMarkerFile(t, filepath.Join(f.parent, first), *before)
+				writeMarkerFile(t, reused, *before)
+			}
+			syncNow := func(_, script string, _ int) string { // as soon as the first one goes
+				fresh := old
+				fresh.SyncedAt = time.Now()
+				writeMarkerFile(t, reused, fresh)
+				return script
+			}
+
+			pruned, _, err := f.prune(t, PruneOptions{Requested: true, GuardRemoval: syncNow})
+
+			require.NoError(t, err)
+			require.Len(t, pruned, 1)
+			assert.Equal(t, f.parent+"/"+first, pruned[0].Dir)
+			assert.FileExists(t, filepath.Join(reused, sourceMarkerFile))
+		})
+	}
+}
+
 // On a host that several runs share, a sync passes over the directories of the
 // others: that's neither a removal nor a problem.
 func TestSync_LeavesDirectoriesOfOtherRuns(t *testing.T) {
@@ -338,6 +370,10 @@ func TestListRemoteDirs(t *testing.T) {
 
 		dirs, trash, err := listRemoteDirs(conn, parent)
 		require.NoError(t, err)
+		for i := range dirs {
+			assert.Equal(t, dirs[i].marker != nil || dirs[i].name == "nul", dirs[i].markerText != "", dirs[i].name)
+			dirs[i].markerText = ""
+		}
 		assert.ElementsMatch(t, []syncedDir{
 			{name: "plain"},
 			{name: "with marker", marker: &marker},

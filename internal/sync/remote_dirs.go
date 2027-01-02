@@ -22,6 +22,8 @@ type syncedDir struct {
 	// markerBroken means there is a marker but it couldn't be read, so nobody
 	// can say whose directory it is.
 	markerBroken bool
+	// markerText is what the marker says, "" when there is none.
+	markerText string
 }
 
 // What listScript says each record is.
@@ -118,7 +120,7 @@ func parseListing(listing string) ([]syncedDir, []trashEntry, error) {
 func newMarkedDir(name, markerText string) syncedDir {
 	var marker SourceMarker
 	if err := json.Unmarshal([]byte(markerText), &marker); err != nil {
-		return syncedDir{name: name, markerBroken: true}
+		return syncedDir{name: name, markerBroken: true, markerText: markerText}
 	}
-	return syncedDir{name: name, marker: &marker}
+	return syncedDir{name: name, marker: &marker, markerText: markerText}
 }

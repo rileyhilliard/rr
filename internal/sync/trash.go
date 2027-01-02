@@ -27,7 +27,8 @@ const trashDir = `.rr-trash-$(id -u)`
 const trashOverdue = 24 * time.Hour
 
 // exitNotNeeded is how moving a directory to the trash exits when there's
-// nothing to do: another run uses the directory, or has just removed it. It's a
+// nothing to do: another run uses the directory, or has used or removed it since
+// it was listed. It's a
 // number that neither a shell nor a command on the lock exits with.
 const exitNotNeeded = 90
 
@@ -40,9 +41,11 @@ const exitNotNeeded = 90
 // a 'dir' could have left a marker there before rr refused those.
 //
 // On a host that several runs share, another one can have removed the directory
-// since it was listed.
+// since it was listed, or synced to it. $3 is what the marker said then, without
+// line breaks at the end, and every sync writes another one.
 var moveToTrashScript = `CDPATH= cd "$1" || exit 1
 [ -e "./$2" ] || [ -L "./$2" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
+[ "$(LC_ALL=C tr -d '\000' 2>/dev/null <"./$2/` + sourceMarkerFile + `")" = "$3" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
 home=$(cd 2>/dev/null && pwd -P)
 while [ -n "$home" ]; do
   if [ "./$2" -ef "$home" ]; then
@@ -75,17 +78,18 @@ trash="` + trashDir + `"
   rm -rf "$trash"/*
 ) </dev/null >/dev/null 2>&1 &`
 
-// moveToTrash moves the directory called name in parent into the trash. When
+// moveToTrash moves dir, listed in parent, into the trash. When
 // moved is true the directory is out of the way, though not deleted yet. It's
 // false without an error when guard says that another run uses the directory, or
-// when it's gone already. guard is PruneOptions.GuardRemoval.
+// when one has used or removed it since it was listed. guard is PruneOptions.GuardRemoval.
 //
 // The guard keeps every other run from joining or leaving the host meanwhile.
 // That's fine for this script: moving the directory is only a rename.
 //
 // It returns an ErrSync error when checkRemovable refuses the name, the
 // directory is or holds the login user's home, or the host couldn't move it.
-func moveToTrash(conn *host.Connection, parent, currentDir, name string, guard RemovalGuard) (moved bool, err error) {
+func moveToTrash(conn *host.Connection, parent, currentDir string, dir syncedDir, guard RemovalGuard) (moved bool, err error) {
+	name := dir.name
 	if err := checkRemovable(parent, currentDir, name); err != nil {
 		return false, err
 	}
@@ -93,7 +97,7 @@ func moveToTrash(conn *host.Connection, parent, currentDir, name string, guard R
 	if guard != nil {
 		script = guard(`"$1/$2"`, script, exitNotNeeded)
 	}
-	_, err = runScript(conn, script, parent, name)
+	_, err = runScript(conn, script, parent, name, strings.TrimRight(dir.markerText, "\n"))
 	var failed *scriptFailure
 	if stderrors.As(err, &failed) && failed.exitCode == exitNotNeeded {
 		return false, nil

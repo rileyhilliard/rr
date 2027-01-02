@@ -134,9 +134,15 @@ func holdsSyncedDirs(parent string) bool {
 	return parent != "" && parent != "." && parent != "/"
 }
 
+// garbageDir is a directory the rules say can go.
+type garbageDir struct {
+	PrunedDir
+	listed syncedDir // as it was when they said so
+}
+
 // findGarbage returns the directories the rules say can go.
-func findGarbage(parent string, dirs []syncedDir, rules cleanupRules) []PrunedDir {
-	var garbage []PrunedDir
+func findGarbage(parent string, dirs []syncedDir, rules cleanupRules) []garbageDir {
+	var garbage []garbageDir
 	for _, dir := range dirs {
 		reason, ok := rules.garbageReason(dir)
 		if !ok {
@@ -147,22 +153,21 @@ func findGarbage(parent string, dirs []syncedDir, rules cleanupRules) []PrunedDi
 			found.Source = dir.marker.SourcePath
 			found.SyncedAt = dir.marker.SyncedAt
 		}
-		garbage = append(garbage, found)
+		garbage = append(garbage, garbageDir{PrunedDir: found, listed: dir})
 	}
 	return garbage
 }
 
 // pruneDirs removes the given directories and reports each one once it's out
 // of the way, so a failed removal never shows up as pruned. One that another run
-// uses, or has just removed, is passed over. In dry-run mode
+// uses, or has used or removed since it was listed, is passed over. In dry-run mode
 // nothing is removed and every directory is reported.
-func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []PrunedDir, opts PruneOptions) ([]PrunedDir, error) {
+func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []garbageDir, opts PruneOptions) ([]PrunedDir, error) {
 	var pruned []PrunedDir
 	var failures []error
 	for _, dir := range garbage {
 		if !opts.DryRun {
-			name := strings.TrimPrefix(dir.Dir, parent+"/")
-			moved, err := moveToTrash(conn, parent, currentDir, name, opts.GuardRemoval)
+			moved, err := moveToTrash(conn, parent, currentDir, dir.listed, opts.GuardRemoval)
 			if err != nil {
 				failures = append(failures, err)
 				if lostHost(err) {
@@ -174,9 +179,9 @@ func pruneDirs(conn *host.Connection, parent, currentDir string, garbage []Prune
 				continue
 			}
 		}
-		pruned = append(pruned, dir)
+		pruned = append(pruned, dir.PrunedDir)
 		if opts.Pruned != nil {
-			opts.Pruned(dir)
+			opts.Pruned(dir.PrunedDir)
 		}
 	}
 	return pruned, stderrors.Join(failures...)

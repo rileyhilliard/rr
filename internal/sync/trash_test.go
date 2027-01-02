@@ -104,7 +104,7 @@ func makeTree(t *testing.T, dir string) {
 // requireTrashed moves a directory to the trash, which has to work.
 func requireTrashed(t *testing.T, conn *host.Connection, parent, currentDir, name string) {
 	t.Helper()
-	moved, err := moveToTrash(conn, parent, currentDir, name, nil)
+	moved, err := moveToTrash(conn, parent, currentDir, syncedDir{name: name}, nil)
 	require.NoError(t, err)
 	require.True(t, moved)
 }
@@ -146,7 +146,7 @@ func TestTrash_KeepsTheHomeDirectory(t *testing.T) {
 		}
 
 		for parent, name := range map[string]string{users: "me", filepath.Join(users, "me"): "nested", users + "/": "link"} {
-			_, err := moveToTrash(conn, parent, "current", name, nil)
+			_, err := moveToTrash(conn, parent, "current", syncedDir{name: name}, nil)
 			require.ErrorContains(t, err, "home directory", "%s/%s", parent, name)
 		}
 		assert.DirExists(t, home)
@@ -195,7 +195,7 @@ func TestTrash_DoesNotFollowSymlinks(t *testing.T) {
 		require.NoError(t, os.Symlink(outside, filepath.Join(parent, trashName())))
 		require.NoError(t, os.Mkdir(filepath.Join(parent, "app"), 0o755))
 
-		_, err := moveToTrash(conn, parent, "current", "app", nil)
+		_, err := moveToTrash(conn, parent, "current", syncedDir{name: "app"}, nil)
 		require.Error(t, err)
 		assert.True(t, errors.IsCode(err, errors.ErrSync))
 		assert.Contains(t, err.Error(), trashName()+" is a symlink")
@@ -281,7 +281,7 @@ func TestTrash_RefusesAnythingButASibling(t *testing.T) {
 				parent = siblings
 			}
 
-			_, err := moveToTrash(conn, parent, "current", tt.dir, nil)
+			_, err := moveToTrash(conn, parent, "current", syncedDir{name: tt.dir}, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "Refusing to remove")
 			assert.Equal(t, []string{"app", "current"}, dirNames(t, siblings), "nothing moved")
@@ -290,7 +290,7 @@ func TestTrash_RefusesAnythingButASibling(t *testing.T) {
 
 	t.Run("no parent", func(t *testing.T) {
 		conn := shellHostConn(t, "sh", "current")
-		_, err := moveToTrash(conn, "", "current", "app", nil)
+		_, err := moveToTrash(conn, "", "current", syncedDir{name: "app"}, nil)
 		require.ErrorContains(t, err, "Refusing to remove")
 	})
 }
