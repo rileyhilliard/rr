@@ -159,7 +159,7 @@ func TestHostSlots_SetupSeesEverySlotOfTheHost(t *testing.T) {
 // the next one meanwhile. It has to watch for the lock it was started for. The
 // race detector sees it when it doesn't.
 func TestHostWorker_NextWaitWhileAnEarlierWatcherLingers(t *testing.T) {
-	o := &Orchestrator{schedule: newSchedule([]TaskInfo{{Name: "test"}, {Name: "bench", Index: 1, Exclusive: true}}, []string{"a"}, 0, map[string]int{"a": 4})}
+	o := &Orchestrator{schedule: newSchedule([]TaskInfo{{Name: "test"}, {Name: "bench", Index: 1, Exclusive: true}}, []string{"a"}, 0, map[string]int{"a": 4}, "")}
 	w := &hostWorker{orchestrator: o, hostName: "a"}
 	for range 200 {
 		for _, next := range []hold{holdShared, holdWhole} {

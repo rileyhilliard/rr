@@ -458,8 +458,10 @@ func TestLanes_IdleSlotGoesToAnotherRun(t *testing.T) {
 // in its slot, so nothing else starts there either.
 func TestLanes_PullsOfTheSameFilesStayApart(t *testing.T) {
 	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
-	report := filepath.Join(f.hosts["a"].Dir, "report.txt")
-	tasks := []TaskInfo{pulling("one", "report.txt"), pulling("two", "./report.txt"), pulling("three", "report.txt"), {Name: "lint"}}
+	f.projectRoot = f.hosts["a"].Dir
+	report := filepath.Join(f.projectRoot, "report.txt")
+	require.NoError(t, os.Symlink(".", filepath.Join(f.projectRoot, "latest")))
+	tasks := []TaskInfo{pulling("one", "report.txt"), pulling("two", "./report.txt"), pulling("three", "latest/report.txt"), {Name: "lint"}}
 	for i := range tasks {
 		body := "sleep 0.1"
 		if len(tasks[i].Pull) > 0 {

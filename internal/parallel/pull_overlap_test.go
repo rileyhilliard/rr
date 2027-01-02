@@ -1,9 +1,12 @@
 package parallel
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/config"
 )
@@ -51,7 +54,7 @@ func TestPullsOverlap(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, b := []config.PullItem{{Src: tt.a}}, []config.PullItem{{Src: tt.b}}
+			a, b := sourcesOf(tt.a), sourcesOf(tt.b)
 			assert.Equal(t, tt.want, pullsOverlap(a, b))
 			assert.Equal(t, tt.want, pullsOverlap(b, a), "the other way around")
 		})
@@ -59,9 +62,63 @@ func TestPullsOverlap(t *testing.T) {
 }
 
 func TestPullsOverlap_AnyOfSeveralItems(t *testing.T) {
-	junit := []config.PullItem{{Src: "junit.xml"}, {Src: "coverage/"}}
-	assert.True(t, pullsOverlap(junit, []config.PullItem{{Src: "log.txt"}, {Src: "coverage/a.out"}}))
-	assert.False(t, pullsOverlap(junit, []config.PullItem{{Src: "log.txt", Dest: "coverage"}}), "dest is on this machine")
+	junit := sourcesOf("junit.xml", "coverage/")
+	assert.True(t, pullsOverlap(junit, sourcesOf("log.txt", "coverage/a.out")))
+	toCoverage := pullSources([]config.PullItem{{Src: "log.txt", Dest: "coverage"}}, "")
+	assert.False(t, pullsOverlap(junit, toCoverage), "dest is on this machine")
 	assert.False(t, pullsOverlap(junit, nil), "nothing to pull")
 	assert.False(t, pullsOverlap(nil, nil))
+}
+
+// sourcesOf is the sources of a task with these paths in its pull.
+func sourcesOf(paths ...string) []pullSource { return sourcesIn("", paths...) }
+
+// sourcesIn is sourcesOf for the project in dir.
+func sourcesIn(dir string, paths ...string) []pullSource {
+	items := make([]config.PullItem, len(paths))
+	for i, src := range paths {
+		items[i].Src = src
+	}
+	return pullSources(items, dir)
+}
+
+func TestPullsOverlap_ThroughSymlinks(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "link-to-project")
+	require.NoError(t, os.Symlink(t.TempDir(), project))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "out", "web"), 0o755))
+	for name, target := range map[string]string{
+		"current":      "reports", // which is only on the host
+		"latest":       "current",
+		"out/web/up":   "../../reports",
+		"report.xml":   "reports/a.xml",
+		"elsewhere":    "/srv/reports",
+		"circle":       "circle",
+		"out/Current2": "../current",
+	} {
+		require.NoError(t, os.Symlink(target, filepath.Join(project, name)))
+	}
+	tests := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"linked directory", "reports/a.xml", "current/a.xml", true},
+		{"other file through a link", "reports/a.xml", "current/b.xml", false},
+		{"link to a link", "reports/a.xml", "latest/a.xml", true},
+		{"link that goes up", "reports/a.xml", "out/web/up/a.xml", true},
+		{"linked file", "reports/a.xml", "report.xml", true},
+		{"the whole directory", "reports/", "current", true},
+		{"wildcard behind a link", "reports/a.xml", "latest/*.xml", true},
+		{"two wildcards", "reports/web-*.xml", "current/api-*.xml", false},
+		{"up from a link", "other/a.xml", "current/../other/a.xml", true},
+		{"link out of the project, which could lead anywhere", "reports/a.xml", "elsewhere/a.xml", true},
+		{"circle", "reports/a.xml", "circle/a.xml", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := sourcesIn(project, tt.a), sourcesIn(project, tt.b)
+			assert.Equal(t, tt.want, pullsOverlap(a, b))
+			assert.Equal(t, tt.want, pullsOverlap(b, a), "the other way around")
+		})
+	}
 }

@@ -78,6 +78,8 @@ type lockFleet struct {
 	wrap    map[string]func(sshutil.SSHClient) sshutil.SSHClient // what changes the host's client, nil for none
 	lockCfg config.LockConfig
 
+	projectRoot string // the project on this machine, "" for the current directory
+
 	mu       sync.Mutex
 	finished int      // subtask commands that have ended
 	waits    []string // hosts reported as waiting for a lock
@@ -226,7 +228,7 @@ func (f *lockFleet) run(ctx context.Context, cfg Config, order []string, tasks .
 		f.reasons[name] = reason
 		f.causes[name] = cause
 	}
-	orch := NewOrchestrator(tasks, f.hosts, order, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, cfg)
+	orch := NewOrchestrator(tasks, f.hosts, order, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}, ProjectRoot: f.projectRoot}, cfg)
 	orch.connect = f.connect
 
 	type outcome struct {

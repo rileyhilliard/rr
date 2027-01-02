@@ -85,7 +85,7 @@ func TestScheduleSlots_HowManyTasksAHostGets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newSchedule(tt.tasks, tt.hosts, tt.maxRunning, tt.slots)
+			s := newSchedule(tt.tasks, tt.hosts, tt.maxRunning, tt.slots, "")
 			assert.Equal(t, tt.want, takeAll(s, tt.hosts...))
 		})
 	}
@@ -100,7 +100,7 @@ func TestScheduleSlots_DoublesUpWhenTheOtherHostIsOutOfReach(t *testing.T) {
 	}
 	for name, loseB := range lose {
 		t.Run(name, func(t *testing.T) {
-			s := newSchedule(numberedTasks(2), []string{"a", "b"}, 0, slots)
+			s := newSchedule(numberedTasks(2), []string{"a", "b"}, 0, slots, "")
 			mustTakeShared(t, s, "a")
 			require.Equal(t, mustWait, s.outlookFor("a", holdShared), "the other task is left to b")
 
@@ -135,7 +135,7 @@ func TestScheduleSlots_LeavesNothingToAHostThatPullsInEveryLane(t *testing.T) {
 				report.AllowedHosts, report.Exclusive = []string{"b"}, tt.exclusive
 				tasks = append(tasks, report)
 			}
-			s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 2, "b": tt.slots})
+			s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 2, "b": tt.slots}, "")
 			h, _ := s.holdFor("b")
 			var onB []*scheduledTask
 			for range tt.pulls {
@@ -158,7 +158,7 @@ func TestScheduleSlots_LeavesNothingToAHostThatPullsInEveryLane(t *testing.T) {
 
 // A lane is free again once its task ends, whatever the others are doing.
 func TestScheduleSlots_FinishedTaskFreesItsLane(t *testing.T) {
-	s := newSchedule(numberedTasks(3), []string{"a"}, 0, map[string]int{"a": 2})
+	s := newSchedule(numberedTasks(3), []string{"a"}, 0, map[string]int{"a": 2}, "")
 	mustTakeShared(t, s, "a")
 	second := mustTakeShared(t, s, "a")
 	require.Nil(t, s.take("a", holdShared, anyTask))
@@ -169,7 +169,7 @@ func TestScheduleSlots_FinishedTaskFreesItsLane(t *testing.T) {
 }
 
 func TestScheduleSlots_PutBackWhileAnotherTaskRunsThere(t *testing.T) {
-	s := newSchedule(numberedTasks(3), []string{"a"}, 0, map[string]int{"a": 2})
+	s := newSchedule(numberedTasks(3), []string{"a"}, 0, map[string]int{"a": 2}, "")
 	first := mustTakeShared(t, s, "a")
 	second := mustTakeShared(t, s, "a")
 
@@ -184,7 +184,7 @@ func TestScheduleSlots_PutBackWhileAnotherTaskRunsThere(t *testing.T) {
 
 func TestScheduleSlots_ExclusiveTasksRunAlone(t *testing.T) {
 	tasks := []TaskInfo{exclusiveTask("bench"), {Name: "lint"}, {Name: "test"}}
-	s := newSchedule(tasks, []string{"a"}, 0, map[string]int{"a": 4})
+	s := newSchedule(tasks, []string{"a"}, 0, map[string]int{"a": 4}, "")
 	h, ok := s.holdFor("a")
 	require.True(t, ok)
 	require.Equal(t, holdWhole, h, "bench is first")
@@ -203,7 +203,7 @@ func TestScheduleSlots_ExclusiveTasksRunAlone(t *testing.T) {
 }
 
 func TestScheduleSlots_SharedHostGetsNoExclusiveTask(t *testing.T) {
-	s := newSchedule([]TaskInfo{{Name: "lint"}, exclusiveTask("bench")}, []string{"a"}, 0, map[string]int{"a": 4})
+	s := newSchedule([]TaskInfo{{Name: "lint"}, exclusiveTask("bench")}, []string{"a"}, 0, map[string]int{"a": 4}, "")
 	lint := mustTakeShared(t, s, "a")
 	assert.Nil(t, s.take("a", holdShared, anyTask))
 	assert.Equal(t, otherHold, s.outlookFor("a", holdShared))
@@ -220,7 +220,7 @@ func TestScheduleSlots_HostGoesOnWithItsKind(t *testing.T) {
 		holdWhole:  {"bench-1", "bench-2"},
 		holdShared: {"lint", "test"},
 	} {
-		s := newSchedule(tasks, []string{"a"}, 0, map[string]int{"a": 4})
+		s := newSchedule(tasks, []string{"a"}, 0, map[string]int{"a": 4}, "")
 		for _, name := range want {
 			require.Equal(t, workNow, s.outlookFor("a", h))
 			task := s.take("a", h, anyTask)
@@ -235,7 +235,7 @@ func TestScheduleSlots_HostGoesOnWithItsKind(t *testing.T) {
 // With 1 slot there's nothing to share, so exclusive changes nothing.
 func TestScheduleSlots_OneSlotHostRunsEverythingInOrder(t *testing.T) {
 	tasks := []TaskInfo{{Name: "lint"}, exclusiveTask("bench"), {Name: "test"}}
-	s := newSchedule(tasks, []string{"a"}, 0, map[string]int{"a": 1})
+	s := newSchedule(tasks, []string{"a"}, 0, map[string]int{"a": 1}, "")
 	h, ok := s.holdFor("a")
 	assert.True(t, ok)
 	assert.Equal(t, holdWhole, h)
@@ -250,7 +250,7 @@ func TestScheduleSlots_OneSlotHostRunsEverythingInOrder(t *testing.T) {
 
 func TestScheduleSlots_MixedTasksOnTwoHosts(t *testing.T) {
 	tasks := []TaskInfo{exclusiveTask("bench"), {Name: "lint"}, {Name: "test"}, {Name: "docs"}}
-	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
+	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4}, "")
 	got := takeAll(s, "a", "b")
 	assert.Equal(t, map[string][]string{"a": {"bench"}, "b": {"lint", "test", "docs"}}, got)
 	assert.Equal(t, mustWait, s.outlookFor("a", holdWhole), "a task can still come back")
@@ -258,7 +258,7 @@ func TestScheduleSlots_MixedTasksOnTwoHosts(t *testing.T) {
 
 // A task that's left to an idle host needs a worker there.
 func TestScheduleSlots_LeavesTaskToUnusedHost(t *testing.T) {
-	s := newSchedule(numberedTasks(2), []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
+	s := newSchedule(numberedTasks(2), []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4}, "")
 	s.working["a"] = true
 	mustTakeShared(t, s, "a")
 	require.Equal(t, mustWait, s.outlookFor("a", holdShared))
@@ -267,7 +267,7 @@ func TestScheduleSlots_LeavesTaskToUnusedHost(t *testing.T) {
 	s.working["b"] = true
 	assert.False(t, s.leavesTaskToUnusedHost("a"), "b's worker will take it")
 
-	limited := newSchedule(numberedTasks(2), []string{"a", "b"}, 1, map[string]int{"a": 4, "b": 4})
+	limited := newSchedule(numberedTasks(2), []string{"a", "b"}, 1, map[string]int{"a": 4, "b": 4}, "")
 	mustTakeShared(t, limited, "a")
 	assert.False(t, limited.leavesTaskToUnusedHost("a"), "nobody may start it yet")
 }
@@ -278,7 +278,7 @@ func TestScheduleSlots_LeavesTaskToUnusedHost(t *testing.T) {
 // before a pull there is done.
 func TestScheduleSlots_LeavesNothingToAHostThatPullsTheSameFiles(t *testing.T) {
 	first, other, second := pulling("shard-1", "report.xml"), TaskInfo{Name: "lint"}, pulling("shard-2", "report.xml")
-	s := newSchedule([]TaskInfo{first, other, second}, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
+	s := newSchedule([]TaskInfo{first, other, second}, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4}, "")
 	ended := mustTakeShared(t, s, "a")
 	require.Equal(t, "shard-1", ended.Name)
 	require.Equal(t, "lint", mustTakeShared(t, s, "b").Name)
@@ -290,7 +290,7 @@ func TestScheduleSlots_LeavesNothingToAHostThatPullsTheSameFiles(t *testing.T) {
 
 func TestScheduleSlots_TasksThatPullTheSameFilesStayApart(t *testing.T) {
 	tasks := []TaskInfo{pulling("shard-1", "report.xml"), pulling("shard-2", "./report.xml"), pulling("e2e", "e2e.xml"), {Name: "lint"}}
-	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4})
+	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4}, "")
 	s.markDown("b", errUnreachable)
 	first := mustTakeShared(t, s, "a")
 	require.Equal(t, "shard-1", first.Name)
@@ -315,7 +315,7 @@ func TestScheduleSlots_TasksThatPullTheSameFilesStayApart(t *testing.T) {
 // Each host has its own files.
 func TestScheduleSlots_SamePullOnAnotherHostIsFine(t *testing.T) {
 	tasks := []TaskInfo{pulling("shard-1", "report.xml"), pulling("shard-2", "report.xml")}
-	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
+	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4}, "")
 	assert.Equal(t, map[string][]string{"a": {"shard-1"}, "b": {"shard-2"}}, takeAll(s, "a", "b"))
 	assert.Empty(t, s.keptApart())
 }
@@ -323,7 +323,7 @@ func TestScheduleSlots_SamePullOnAnotherHostIsFine(t *testing.T) {
 // A task that didn't run has nothing to pull.
 func TestScheduleSlots_PutBackFreesItsPullPaths(t *testing.T) {
 	tasks := []TaskInfo{pulling("shard-1", "report.xml"), pulling("shard-2", "report.xml")}
-	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4})
+	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4}, "")
 	s.exclude(mustTakeShared(t, s, "a"), "a", errNoTool)
 	assert.Equal(t, "shard-2", mustTakeShared(t, s, "a").Name)
 }
@@ -331,7 +331,7 @@ func TestScheduleSlots_PutBackFreesItsPullPaths(t *testing.T) {
 // The warning is about lanes that stay empty. With 1 slot there are none.
 func TestScheduleSlots_OneSlotHostIsNeverKeptApart(t *testing.T) {
 	tasks := []TaskInfo{pulling("shard-1", "report.xml"), pulling("shard-2", "report.xml")}
-	s := newSchedule(tasks, []string{"a"}, 0, nil)
+	s := newSchedule(tasks, []string{"a"}, 0, nil, "")
 	first := mustTake(t, s, "a")
 	assert.Nil(t, s.take("a", holdWhole, anyTask))
 	s.finish(first)
@@ -366,7 +366,7 @@ func TestScheduleSlots_HostIsFreeWhenItsFirstLaneIs(t *testing.T) {
 			browser := onHosts("browser", map[string]int{"a": 20, "b": 60})
 			browser.Exclusive = tt.exclusive
 			s := newSchedule([]TaskInfo{onA("e2e", 100), onA("unit", 10), browser, onHosts("lint", map[string]int{"a": 50, "b": 55})},
-				[]string{"a", "b"}, 0, map[string]int{"a": tt.slots})
+				[]string{"a", "b"}, 0, map[string]int{"a": tt.slots}, "")
 			require.Equal(t, []string{"a", "b"}, s.firstWorkers())
 			h, _ := s.holdFor("a")
 			require.Equal(t, "e2e", s.take("a", h, anyTask).Name)
@@ -388,7 +388,7 @@ func TestScheduleSlots_ConcurrentLanesSettleEachTaskOnce(t *testing.T) {
 		tasks[i].Pull = []config.PullItem{{Src: fmt.Sprintf("report-%d.xml", i%4)}}
 	}
 	hosts := []string{"a", "b"}
-	s := newSchedule(tasks, hosts, 5, map[string]int{"a": slots, "b": slots})
+	s := newSchedule(tasks, hosts, 5, map[string]int{"a": slots, "b": slots}, "")
 	seen := &outcomes{perTask: make(map[string]int), running: make(map[string]bool)}
 
 	lane := func(host string) {

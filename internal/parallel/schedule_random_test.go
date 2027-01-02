@@ -53,7 +53,7 @@ func newFuzzedRun(t *testing.T, seed uint64) *fuzzedRun {
 			tasks[i].Pull = []config.PullItem{{Src: fmt.Sprintf("report-%d.xml", rnd.IntN(3))}}
 		}
 	}
-	r.s = newSchedule(tasks, r.hosts, r.limit, r.slots)
+	r.s = newSchedule(tasks, r.hosts, r.limit, r.slots, "")
 	r.s.firstWorkers()
 	return r
 }

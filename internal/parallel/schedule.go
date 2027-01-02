@@ -40,6 +40,7 @@ type schedule struct {
 // exactly one of finish, putBack or exclude, and calls pulled after finish.
 type scheduledTask struct {
 	TaskInfo
+	pulls    []pullSource         // its Pull, as pullsOverlap compares it
 	excluded map[string]hostFault // hosts that refused this task
 }
 
@@ -79,11 +80,15 @@ const (
 
 // newSchedule plans tasks over hosts, with at most maxRunning tasks running at
 // once across all of them (0 for no limit). slots has how many slots each host
-// has. One that's missing has 1.
-func newSchedule(tasks []TaskInfo, hosts []string, maxRunning int, slots map[string]int) *schedule {
+// has. One that's missing has 1. projectDir is the project on this machine.
+func newSchedule(tasks []TaskInfo, hosts []string, maxRunning int, slots map[string]int, projectDir string) *schedule {
 	pending := make([]*scheduledTask, len(tasks))
 	for i := range tasks {
-		pending[i] = &scheduledTask{TaskInfo: tasks[i], excluded: make(map[string]hostFault)}
+		pending[i] = &scheduledTask{
+			TaskInfo: tasks[i],
+			pulls:    pullSources(tasks[i].Pull, projectDir),
+			excluded: make(map[string]hostFault),
+		}
 	}
 	slices.SortStableFunc(pending, compareStartOrder)
 	return &schedule{

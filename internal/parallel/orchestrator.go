@@ -118,7 +118,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*Result, error) {
 
 // runOnHosts runs the tasks on the run's hosts, one worker per host.
 func (o *Orchestrator) runOnHosts(ctx context.Context) {
-	o.schedule = newSchedule(o.tasks, o.hostList, o.config.MaxParallel, o.slotCounts())
+	o.schedule = newSchedule(o.tasks, o.hostList, o.config.MaxParallel, o.slotCounts(), resolveWorkDir(o.resolved))
 	o.failStranded()
 	o.startWorkers(ctx, o.schedule.firstWorkers())
 	o.workers.Wait()

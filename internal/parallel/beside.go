@@ -153,12 +153,12 @@ func (s *schedule) mayRunPending(host string) bool {
 // and isn't pulled yet.
 func (s *schedule) pullsCollide(task *scheduledTask, host string) bool {
 	for other, on := range s.running {
-		if on.host == host && pullsOverlap(task.Pull, other.Pull) {
+		if on.host == host && pullsOverlap(task.pulls, other.pulls) {
 			return true
 		}
 	}
 	for other, pullsFrom := range s.pulling {
-		if pullsFrom == host && pullsOverlap(task.Pull, other.Pull) {
+		if pullsFrom == host && pullsOverlap(task.pulls, other.pulls) {
 			return true
 		}
 	}
