@@ -112,13 +112,18 @@ func WriteJSONSuccess(w io.Writer, data interface{}) error {
 	return writeJSONEnvelope(w, env)
 }
 
-// writeJSONReport writes the data even on failure. ExitError tells run that
-// this document has already reported the error.
-func writeJSONReport(w io.Writer, data interface{}, failure error) error {
+// writeJSONReport writes the data even on failure, with the error beside it.
+func writeJSONReport(w io.Writer, data any, failure error) error {
 	if failure == nil {
 		return WriteJSONSuccess(w, data)
 	}
-	if err := writeJSONEnvelope(w, JSONEnvelope{Data: data, Error: ErrorToJSON(failure)}); err != nil {
+	return writeFailedReport(w, data, ErrorToJSON(failure))
+}
+
+// writeFailedReport returns an ExitError: the document has reported the error, so
+// run must not write it again.
+func writeFailedReport(w io.Writer, data any, detail *JSONError) error {
+	if err := writeJSONEnvelope(w, JSONEnvelope{Data: data, Error: detail}); err != nil {
 		return err
 	}
 	return errors.NewExitError(1)
@@ -131,8 +136,8 @@ func hostReportError(causes []error) error {
 		"Each host's error explains why. Run 'rr doctor' for a full diagnosis.")
 }
 
-// writeHostReport writes the data even on failure. ExitError tells run that
-// this document has already reported the error.
+// writeHostReport is writeJSONReport for a report that failed because no host
+// answered: the error is always an SSH one.
 func writeHostReport(w io.Writer, data any, failure error) error {
 	if failure == nil {
 		return WriteJSONSuccess(w, data)
@@ -141,10 +146,7 @@ func writeHostReport(w io.Writer, data any, failure error) error {
 	if detail.Code != ErrCodeSSHTimeout {
 		detail.Code = ErrCodeSSHConnectionFail
 	}
-	if err := writeJSONEnvelope(w, JSONEnvelope{Data: data, Error: detail}); err != nil {
-		return err
-	}
-	return errors.NewExitError(1)
+	return writeFailedReport(w, data, detail)
 }
 
 // WriteJSONFromError converts a Go error to a JSON error response. The

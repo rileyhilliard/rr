@@ -72,26 +72,24 @@ func pruneCommand(opts PruneOptions) error {
 		outcomes = append(outcomes, pruneHost(name, hosts[name], resolved.ProjectRoot, lockCfg, pruneOpts))
 	}
 
-	busy, failed := hostsWithStatus(outcomes, "busy"), hostsWithStatus(outcomes, "failed")
-	failure := unprunedHostsError(busy, failed)
-	if PrettyMode() {
-		for _, o := range outcomes {
-			printPruneOutcome(o, opts.DryRun)
-		}
-		return failure
+	if !PrettyMode() {
+		return writePruneJSON(os.Stdout, outcomes, opts.DryRun)
 	}
-	return writePruneJSON(os.Stdout, outcomes, opts.DryRun, len(busy), len(failed), failure)
+	for _, o := range outcomes {
+		printPruneOutcome(o, opts.DryRun)
+	}
+	return unprunedHostsError(hostsWithStatus(outcomes, "busy"), hostsWithStatus(outcomes, "failed"))
 }
 
-// writePruneJSON writes the prune report, including the per-host outcomes when
-// some hosts could not be pruned.
-func writePruneJSON(w io.Writer, outcomes []hostPruneOutcome, dryRun bool, busy, failed int, failure error) error {
+// writePruneJSON writes what happened on each host, also when some weren't pruned.
+func writePruneJSON(w io.Writer, outcomes []hostPruneOutcome, dryRun bool) error {
+	busy, failed := hostsWithStatus(outcomes, "busy"), hostsWithStatus(outcomes, "failed")
 	return writeJSONReport(w, map[string]interface{}{
 		"hosts":   outcomes,
 		"dry_run": dryRun,
-		"busy":    busy,
-		"failed":  failed,
-	}, failure)
+		"busy":    len(busy),
+		"failed":  len(failed),
+	}, unprunedHostsError(busy, failed))
 }
 
 // hostsWithStatus returns the names of the hosts whose outcome is status.

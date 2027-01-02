@@ -205,81 +205,70 @@ func TestPruneCommand_ErrorForUnprunedHosts(t *testing.T) {
 	assert.ErrorContains(t, err, "Could not be pruned: c. Not pruned because another run is using it: a")
 }
 
+// What's on stdout has to agree with the exit code, and still say what happened on
+// every host (#391).
 func TestPruneJSON_ReportsUnprunedHosts(t *testing.T) {
-	outcomes := []hostPruneOutcome{
-		{Host: "mini", Status: "pruned", Removed: []rrsync.PrunedDir{prunedGone}},
-		{Host: "busy", Status: "busy", Reason: "'test' held by me@laptop (pid 1)"},
-		{Host: "broken", Status: "failed", Error: "stuck"},
-	}
+	const (
+		pruned = `{"host":"mini","status":"pruned","removed":[{"dir":"~/rr/app@older","reason":"worktree_gone"}]}`
+		busy   = `{"host":"busy","status":"busy","reason":"'test' held by me@laptop (pid 1)"}`
+		failed = `{"host":"broken","status":"failed","error":"stuck"}`
+	)
 	tests := []struct {
-		name        string
-		busy        int
-		failed      int
-		failure     error
-		wantSuccess bool
-		wantCode    string
+		name    string
+		hosts   string
+		want    string
+		wantErr string
 	}{
-		{name: "all pruned", wantSuccess: true},
-		{
-			name:        "busy host",
-			busy:        1,
-			failure:     unprunedHostsError([]string{"busy"}, nil),
-			wantSuccess: false,
-			wantCode:    ErrCodeLockHeld,
-		},
-		{
-			name:        "failed host",
-			failed:      1,
-			failure:     unprunedHostsError(nil, []string{"broken"}),
-			wantSuccess: false,
-			wantCode:    ErrCodeRsyncFailed,
-		},
-		{
-			name:        "busy and failed hosts",
-			busy:        1,
-			failed:      1,
-			failure:     unprunedHostsError([]string{"busy"}, []string{"broken"}),
-			wantSuccess: false,
-			wantCode:    ErrCodeRsyncFailed,
-		},
+		{name: "all pruned", hosts: "[" + pruned + "]",
+			want: `"busy":0,"failed":0`},
+		{name: "busy host", hosts: "[" + pruned + "," + busy + "]",
+			want: `"busy":1,"failed":0`,
+			wantErr: `{"code":"LOCK_HELD","message":"Not pruned because another run is using it: busy",
+				"suggestion":"Run rr prune again later."}`},
+		{name: "failed host", hosts: "[" + pruned + "," + failed + "]",
+			want: `"busy":0,"failed":1`,
+			wantErr: `{"code":"RSYNC_FAILED","message":"Could not be pruned: broken",
+				"suggestion":"The error for each host says why. Fix those and run rr prune again."}`},
+		{name: "busy and failed hosts", hosts: "[" + busy + "," + failed + "]",
+			want: `"busy":1,"failed":1`,
+			wantErr: `{"code":"RSYNC_FAILED","message":"Could not be pruned: broken. Not pruned because another run is using it: busy",
+				"suggestion":"The error for each host says why. Fix those and run rr prune again."}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			err := writePruneJSON(&buf, outcomes, false, tt.busy, tt.failed, tt.failure)
-			if tt.failure != nil {
-				require.Error(t, err)
-				code, ok := errors.GetExitCode(err)
-				require.True(t, ok, "expected ExitError, got %v", err)
-				assert.Equal(t, 1, code)
-			} else {
-				require.NoError(t, err)
-			}
+			var outcomes []hostPruneOutcome
+			require.NoError(t, json.Unmarshal([]byte(tt.hosts), &outcomes))
+			data := `"data":{"dry_run":false,"hosts":` + tt.hosts + "," + tt.want + "}"
 
-			var env struct {
-				Success bool `json:"success"`
-				Data    struct {
-					Hosts  []hostPruneOutcome `json:"hosts"`
-					DryRun bool               `json:"dry_run"`
-					Busy   int                `json:"busy"`
-					Failed int                `json:"failed"`
-				} `json:"data"`
-				Error *JSONError `json:"error"`
+			var stdout bytes.Buffer
+			err := writePruneJSON(&stdout, outcomes, false)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"success":true,`+data+"}", stdout.String())
+				return
 			}
-			require.NoError(t, json.Unmarshal(buf.Bytes(), &env), buf.String())
-			assert.Equal(t, tt.wantSuccess, env.Success)
-			assert.Len(t, env.Data.Hosts, len(outcomes))
-			assert.Equal(t, tt.busy, env.Data.Busy)
-			assert.Equal(t, tt.failed, env.Data.Failed)
-			assert.False(t, env.Data.DryRun)
-			if tt.wantCode == "" {
-				assert.Nil(t, env.Error)
-			} else {
-				require.NotNil(t, env.Error)
-				assert.Equal(t, tt.wantCode, env.Error.Code)
-			}
+			code, ok := errors.GetExitCode(err)
+			require.True(t, ok, "the error is in the document, so it must not be written again: %v", err)
+			assert.Equal(t, 1, code)
+			assert.JSONEq(t, `{"success":false,`+data+`,"error":`+tt.wantErr+"}", stdout.String())
 		})
 	}
+}
+
+func TestPruneCommand_FailsWhenAHostDoesNotAnswer(t *testing.T) {
+	withStructuredOutput(t)
+	writeGlobalConfig(t, "version: 1\nhosts:\n  a:\n    ssh: [rr-test-unreachable-a.invalid]\n    dir: ~/rr/${PROJECT}\n")
+	inProject(t, "version: 1\nhosts: [a]\n")
+
+	var err error
+	stdout, stderr := runCaptured(t, func() { err = pruneCommand(PruneOptions{DryRun: true}) })
+	code, ok := errors.GetExitCode(err)
+	require.True(t, ok, "got %v", err)
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stdout, `"success": false`)
+	assert.Contains(t, stdout, `"status": "failed"`)
+	assert.Contains(t, stdout, `"code": "RSYNC_FAILED"`)
+	assert.Empty(t, stderr)
 }
 
 func TestPruneOutcomeJSON(t *testing.T) {
