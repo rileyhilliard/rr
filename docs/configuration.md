@@ -722,19 +722,24 @@ Before you set `slots`, update rr on every machine that uses the host. An older 
 To turn it on for a project that has always had its hosts to itself:
 
 1. Check that two runs of it can overlap. Give each its own [ports, databases and files](#give-each-run-its-own-ports-databases-and-files), and [each shard its own output paths](#parallel-and-sharded-tasks).
-2. Mark what can't share a host [`exclusive`](#take-the-whole-host).
-3. [Choose a number](#choose-the-number-of-slots) and set `slots` to it on every machine that uses the host.
-4. Start two runs at once from two git worktrees, and compare their times and failures with a run alone.
+2. Move installs out of `defaults.setup` and a host's `setup_commands`, into the [`setup`](#setup-phase-once-per-host) of each task. Those two run before every command, so two shards would install into the same directory at once. A task's `setup` runs once per host.
+3. Mark what can't share a host [`exclusive`](#take-the-whole-host).
+4. [Choose a number](#choose-the-number-of-slots) and set `slots` to it on every machine that uses the host.
+5. Start two runs at once from two git worktrees, and compare their times and failures with a run alone.
 
 ### When slots help
 
-They help when one run leaves most of the machine idle: a suite that waits for a browser, a database or the network, one that uses a few cores, or the short filtered runs that agents start while they work.
+rr takes an idle host first, so runs share one only when every host they can use is busy. The choice is between sharing a host and waiting for it.
 
-They don't help when one run already uses every core, as Vitest, `go test` and `pytest -n auto` do. Two of those at once each take about twice as long, and tests with tight timeouts can start to fail. Keep `slots: 1` for such a suite, or [divide the cores](#divide-the-cores).
+They help when one run leaves most of the machine idle: a suite that waits for a browser, a database or the network, one that uses a few cores, or the short filtered runs that agents start while they work. In our tests, two browser suites at once each took 7% longer than alone, and a short run beside a long one didn't have to wait minutes for it to end.
+
+They help little when one run already uses every core, as Vitest, `go test` and `pytest -n auto` do. Two of those at once each took 45 to 90% longer. Both are done a bit sooner than one after the other, but the first one is done much later, and tests with tight timeouts can start to fail. Mark such a suite [`exclusive`](#take-the-whole-host) and let the short runs share, or [divide the cores](#divide-the-cores).
 
 ### Choose the number of slots
 
 Run the suite once with nothing else on the host, and read `details.load` in the result. `cpu_avg_pct`, `cpu_peak_pct` and `mem_peak_pct` are percentages of the whole machine. (A run of less than about 10 seconds has no `load`.) Memory is the harder limit: a host that runs out of it kills processes or stops answering. Leave some of both free for the peaks.
+
+Two things don't show in `mem_peak_pct`. A container or a systemd slice can have a memory limit of its own below what the machine has. At systemd's `MemoryHigh` nothing is killed, and everything in the slice slows down until it seems to hang. On Linux, `systemctl show user-$(id -u).slice -p MemoryHigh -p MemoryMax` shows the limits of your login. And where `/tmp` is a tmpfs, the files in it take memory too.
 
 Start with `slots: 2`, watch `rr monitor` while two runs overlap, and raise it if there's room.
 
@@ -776,6 +781,8 @@ tasks:
 ```
 
 - **Create what belongs to one slot in `run`, not in `setup`.** `setup` runs once per host and run, not once per slot, so keep it to what all slots share, such as installing dependencies. It can run while other runs are testing. If it has to prepare every slot, `RR_SLOTS` says how many there are. In a parallel run that's always the host's `slots`, even when the first subtask there is exclusive.
+- **A fixed port can make a test pass that should fail.** When the second server can't get the port, its tests talk to the first one, which runs another checkout's code. Make the server fail the run when its port is taken. In Playwright that's `reuseExistingServer: false`.
+- **Look for what tools share behind your back.** `npx` and `bunx` can unpack a package into a directory that every run of the user shares, and some dev servers open a second port for debugging. Install such a tool as a dependency, and mark the task `exclusive` if it still clashes.
 - **A slot keeps what its last run left.** The next run in slot 1 finds the same database and temp directory, so clean up at the start of a run.
 - **Tasks in a `parallel` group under `depends` share one slot**, because the whole chain is one run. Give each one an offset, such as `$((5400 + RR_SLOT * 10))` and `$((5401 + RR_SLOT * 10))`.
 - **Without a lock the numbers mean nothing.** With `lock.enabled: false`, or for a local run without a [local host](#local-host), they're always 0 and 1.
@@ -847,7 +854,7 @@ Slots belong to the lock, so projects with different `lock.dir` values don't cou
 
 ### Parallel and sharded tasks
 
-The subtasks of a parallel, sharded or `--repeat` run spread over the hosts first, and then fill the free slots, at most 5 on one host. `max_parallel` limits them over all hosts together. Other runs that wait for a slot get one as soon as a subtask ends. `setup` runs while no subtask of the run is going on that host.
+The subtasks of a parallel, sharded or `--repeat` run spread over the hosts first, and then fill the free slots, at most 5 on one host. `max_parallel` limits them over all hosts together. Other runs that wait for a slot get one as soon as a subtask ends. `setup` runs while no subtask of the run is going on that host. So subtasks that each need a [`setup` of their own](#setup-phase-once-per-host) start one after another there.
 
 **This changes existing tasks.** Shards on a host used to run one after another. With `slots` above 1 they overlap, in the same directory, without a change to the project. A tool that empties its output directory when it starts then deletes the files of another shard. Playwright does that twice: the blob reporter empties `blob-report`, and every run empties `test-results`. Give each shard its own:
 
@@ -1079,7 +1086,7 @@ tasks:
 ```
 
 Setup behavior:
-- Runs once per host, after file sync but before the task's command. If a host runs 3 subtasks or shards, setup runs once (not 3 times). Subtasks with the same `setup` and `env` share one run.
+- Runs once per host, after file sync but before the task's command. If a host runs 3 subtasks or shards, setup runs once (not 3 times). Subtasks with the same `setup` and `env` share one run. On a host with [`slots`](#parallel-and-sharded-tasks), a subtask with another one waits until the subtasks there are done. To let them overlap, move the installs to the parallel task's `setup`, or give them all the same `setup` and set what differs in `run` instead of `env`.
 - A parallel task's `setup` runs before the ones of its subtasks.
 - A task's own `setup` gets the task's `env`. In a run that isn't split, it counts toward the task's `timeout`.
 - If it fails, nothing that needs it runs on that host. The result has the reason: `details.error` for a single run, `error` under `failures` for a parallel one.

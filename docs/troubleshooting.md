@@ -443,8 +443,11 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 | "Database app_test_2 does not exist" | `setup` runs once per host, in one slot. Create the slot's database in `run` if it isn't there, as in [this example](configuration.md#give-each-run-its-own-ports-databases-and-files) |
 | Shards fail, or reports go missing, since the host got `slots` | Shards overlap in one directory now. Put `{shard}` in the paths they write, output directories included, or set `exclusive: true` on the task |
 | Shards still run one after another | Their `pull:` paths could be the same files. rr warns about it. Put `{shard}` in `pull:`, before any wildcard |
+| Installs fail since the host got `slots`, for example with `EEXIST` | `defaults.setup` and `setup_commands` run before every command, so two subtasks install into one directory at once. Move installs to the task's [`setup`](configuration.md#setup-phase-once-per-host) |
+| Subtasks still run one after another | They have different `setup` or `env` entries, and a `setup` waits for the subtasks on its host. [Share one setup](configuration.md#setup-phase-once-per-host) |
 | Every run got slower, or tests time out | Each run still uses every core. Divide them with `RR_SLOTS`, mark the heavy task `exclusive`, or lower `slots` |
 | Commands get killed (exit 137) | The host runs out of memory. Lower `slots` |
+| Runs hardly get anywhere, or the host stops answering, with memory to spare | The runs may have reached a limit for your login or container. [Choose the number of slots](configuration.md#choose-the-number-of-slots) says how to look it up. Lower `slots`, or mark the heavy task `exclusive` |
 
 [Running several things on one host](configuration.md#running-several-things-on-one-host) has the examples and the rules.
 

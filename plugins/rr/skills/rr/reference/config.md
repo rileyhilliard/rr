@@ -101,11 +101,12 @@ tasks:
 To turn it on for a project:
 
 1. Update rr on every machine that uses the host.
-2. Look for what two runs would share: fixed ports, database names, container names, paths under `/tmp`. Let servers listen on port 0, and put `$RR_SLOT` in the rest. Give each shard its own output paths with `{shard}`.
-3. Mark what can't run beside anything else `exclusive: true`.
-4. Run the suite alone and read `load` in the result (`cpu_peak_pct`, `mem_peak_pct`). N runs need about N times the memory, and a host that runs out of it kills processes.
-5. Set `slots: 2` on every machine that uses the host. It's in the user's `~/.rr/config.yaml`, so ask first.
-6. Start two runs at once from two git worktrees. Compare their times and failures with the run alone before you go higher.
+2. Look for what two runs would share: fixed ports, database names, container names, paths under `/tmp`. Let servers listen on port 0, and put `$RR_SLOT` in the rest. Give each shard its own output paths with `{shard}`. A server that can't get its port has to fail the run: with Playwright's `reuseExistingServer: true`, the tests pass or fail against another checkout's server.
+3. Move installs from `defaults.setup` (and a host's `setup_commands`) to each task's `setup`. Those run before every command, so two shards install into one directory at once. `setup` runs once per host. Subtasks overlap only if they have the same `setup` and `env`, so set what differs in `run`.
+4. Mark what can't run beside anything else `exclusive: true`, and also the suites that use every core: sharing gains them little. Short filtered runs gain most.
+5. Run the suite alone and read `load` in the result (`cpu_peak_pct`, `mem_peak_pct`). N runs need about N times the memory, and a host that runs out of it kills processes. `mem_peak_pct` is of the whole machine. A systemd slice or container with a lower limit slows down or stalls before that.
+6. Set `slots: 2` on every machine that uses the host. It's in the user's `~/.rr/config.yaml`, so ask first.
+7. Start two runs at once from two git worktrees. Compare their times and failures with the run alone before you go higher.
 
 ### SSH Entries
 
