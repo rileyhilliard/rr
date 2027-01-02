@@ -133,7 +133,7 @@ func TestSync_StopsWhenADirectoryIsInTheMarkersPlace(t *testing.T) {
 	source := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(source, "file"), nil, 0o644))
 	marker := filepath.Join(conn.Host.Dir, sourceMarkerFile)
-	require.NoError(t, os.Mkdir(marker, 0o755))
+	require.NoError(t, os.Mkdir(marker, 0o555))
 
 	err := SyncWithOptions(t.Context(), conn, source, config.SyncConfig{}, nil, nil)
 
@@ -144,6 +144,9 @@ func TestSync_StopsWhenADirectoryIsInTheMarkersPlace(t *testing.T) {
 	inside, err := os.ReadDir(marker)
 	require.NoError(t, err)
 	assert.Empty(t, inside)
+	info, err := os.Stat(marker)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o555), info.Mode().Perm(), "left as it was")
 }
 
 // readOnlyMarkerClient is a host where the marker belongs to someone else.

@@ -306,9 +306,11 @@ func MarkUsed(conn *host.Connection) {
 // for a directory that nobody has synced to. So when neither a new file nor the old
 // one can be written, for example on a full disk, an empty one takes its place.
 // Cleanup leaves a directory with a marker like that alone. The script fails if not
-// even that worked. A directory in the marker's place would take a new file in.
+// even that worked, and right away when a directory is in the marker's place, which
+// would take a new file in.
 const writeMarkerScript = `marker=%s; text=%s; new="$marker.new.$$"
-[ ! -d "$marker" ] && printf '%%s\n' "$text" > "$new" && mv -f "$new" "$marker" && exit
+if [ -d "$marker" ]; then echo "it's a directory" >&2; exit 1; fi
+printf '%%s\n' "$text" > "$new" && mv -f "$new" "$marker" && exit
 rm -f "$new"
 chmod u+w "$marker" 2>/dev/null
 printf '%%s\n' "$text" > "$marker" && exit
