@@ -31,7 +31,7 @@ const (
 	joinFull               // no slot is free
 	joinSameDir            // a run in an overlapping directory has the host, or is coming back to it
 	joinHeld               // one run has the whole host, or it's shared at another value
-	joinBusy               // the mutex or the lock directory couldn't be had in time; worth another try
+	joinBusy               // the lock directory couldn't be had in time; worth another try
 )
 
 // joinShared gives info's run one slot of a host shared at slots, opening the
@@ -44,7 +44,8 @@ const (
 // info.Dir that wants the host back.
 //
 // It returns an ErrSSH error when the command can't run and an ErrLockFailed
-// error when the host can't write the lock.
+// error when the host can't write the lock. That one wraps a *mutexHeldError when
+// it's only that the mutex couldn't be had in time.
 func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, slots int, resuming bool, keyCommand string) (*share, joinResult, error) {
 	info.Started = time.Now()
 	infoJSON, err := info.Marshal()
@@ -67,7 +68,8 @@ func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, sl
 		a.leaveIfJoined(cfg, runDir, infoJSON)
 		return nil, joinBusy, lockCommandError(err)
 	}
-	if refusal, ok := joinRefusals[answer.ExitCode]; ok {
+	refusal, refused := joinRefusals[answer.ExitCode]
+	if refused && mutexHolder(answer) == nil {
 		return nil, refusal, nil
 	}
 	if answer.ExitCode == 0 {
@@ -75,7 +77,7 @@ func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, sl
 			return &share{dir: runDir, slots: []int{slot}}, joined, nil
 		}
 	}
-	if answer.ExitCode != exitLockFailed { // killed, for one
+	if !refused && answer.ExitCode != exitLockFailed { // killed, for one
 		a.leaveIfJoined(cfg, runDir, infoJSON)
 	}
 	return nil, joinBusy, sharedError(a.conn.Name, "share the lock in "+LockDir(cfg), answer)
@@ -155,7 +157,7 @@ rm -f "$slot" || exit "$failed"`, slot, exitLastSlot)))
 // whether it did. Joining and leaving never make one, but a removal that was cut
 // short can, and no run would ever give it up. Errors are those of leaveShared.
 func (a *asker) closeEmptyShared(cfg config.LockConfig) (closed bool, err error) {
-	_, closed, err = a.changeShared("remove the empty lock in "+LockDir(cfg), withMutex(cfg, onLock(cfg)+
+	_, closed, err = a.changeShared("remove the empty lock in "+LockDir(cfg), withMutexAfter(cfg, onLock(cfg)+lockIsOurs,
 		`[ -f "$lock/shared" ] && has_no_runs || exit "$held"
 close_lock ''`))
 	return closed, err
@@ -180,17 +182,18 @@ func (a *asker) changeShared(action, cmd string) (said string, ok bool, err erro
 }
 
 // sharedError is the error for a change to the shared lock that the host
-// couldn't make.
+// couldn't make. It's a *blockedError when another command was in the way.
 func sharedError(hostName, action string, answer host.Answer) error {
 	reason := strings.TrimSpace(string(answer.Stderr))
-	if answer.ExitCode == exitMutexBusy && reason == "" {
-		return errors.New(errors.ErrLockFailed,
-			fmt.Sprintf("Couldn't %s on %s: another run has been changing the lock there for too long", action, hostName),
-			"Try again in a minute. If that doesn't help, look on the host for a stopped process whose pid is in one of the rr.mutex files in lock.dir.")
-	}
 	if answer.ExitCode == exitMutexBusy {
-		return errors.New(errors.ErrLockFailed,
-			fmt.Sprintf("Couldn't %s on %s: %s", action, hostName, reason),
+		held := mutexHolder(answer)
+		if held == nil && reason == "" {
+			held = &mutexHeldError{}
+		}
+		if held != nil {
+			return blocked(hostName, action, held, held.advice(hostName))
+		}
+		return blocked(hostName, action, &busyError{reason},
 			"Try again in a minute. What a killed run left behind doesn't count any more by then.")
 	}
 	if reason == "" {

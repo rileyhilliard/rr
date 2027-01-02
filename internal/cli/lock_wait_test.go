@@ -105,6 +105,7 @@ func TestLockWaitNotice_EventDetails(t *testing.T) {
 	}
 	kim := map[string]any{"host": "box", "user": "kim", "pid": 7.0, "command": "make", "same_machine": false}
 	runs := []lock.Holding{waitingOn("pytest", "sam", 0, 2), waitingOn("make", "kim", 1)}
+	bench := lock.QueuedRun{User: "lee", Hostname: "far-away", PID: 9, Command: "make bench", RealDir: "/rr/lee"}
 	const pytest, both = "'pytest' held by sam@far-away (pid 7)", "'pytest' held by sam@far-away (pid 7) and 'make' held by kim@far-away (pid 7)"
 	tests := []struct {
 		name string
@@ -140,9 +141,9 @@ func TestLockWaitNotice_EventDetails(t *testing.T) {
 			"message": "Waiting up to 5m0s for a free slot on box, which has all 2 in use: holder unknown",
 			"holders": []any{map[string]any{"host": "box", "slots": []any{0.0, 1.0}}}, "reason": "full", "slots": 2.0,
 		}},
-		{"in line for a free host", lock.Wait{Reason: lock.WaitInLine, Wants: 3}, map[string]any{
-			"message": "Waiting up to 5m0s for its turn on box, because another run is ahead in line",
-			"holders": []any{}, "reason": "line", "slots": 0.0,
+		{"in line for a free host", lock.Wait{Reason: lock.WaitInLine, Wants: 3, HostSlots: 3, Ahead: []lock.QueuedRun{bench}}, map[string]any{
+			"message": "Waiting up to 5m0s for its turn on box, because 'make bench' by lee@far-away (pid 9) is ahead in line and needs the host to itself",
+			"holders": []any{}, "reason": "line", "slots": 3.0,
 		}},
 	}
 	for _, tt := range tests {
@@ -187,6 +188,42 @@ func TestLockYieldedEvent_SharedHost(t *testing.T) {
 	assert.Equal(t, "full", yielded[0].Details["reason"])
 	assert.Equal(t, 2.0, yielded[0].Details["slots"])
 	assert.Len(t, yielded[0].Details["holders"], 2)
+}
+
+// The run that goes next takes the host some time after this one let go of it, so
+// the event names it from its place in line.
+func TestLockYieldedEvent_NextRunHasNotTakenTheHost(t *testing.T) {
+	bench := lock.QueuedRun{User: "lee", Hostname: "far-away", PID: 9, Command: "make bench", RealDir: "/rr/lee", Since: time.Now().Add(-time.Minute)}
+	lint := lock.QueuedRun{User: "kim", Hostname: "far-away", PID: 8, Command: "make lint", RealDir: "/rr/kim", Slots: 3}
+	tests := []struct {
+		name string
+		wait lock.Wait
+		want []string // the holders' commands
+	}{
+		{"nobody has the host", lock.Wait{Reason: lock.WaitInLine, Wants: 3, HostSlots: 3, Ahead: []lock.QueuedRun{bench, lint}}, []string{"make bench"}},
+		{"others still share it", lock.Wait{Reason: lock.WaitInLine, Holders: []lock.Holding{waitingOn("pytest", "sam", 1)}, Slots: 3, Wants: 3, HostSlots: 3,
+			Ahead: []lock.QueuedRun{bench, lint}}, []string{"pytest", "make bench"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			yielded := phaseEvents(t, captureStderr(t, func() { lockYieldedEvent("box", tt.wait) }), "lock", "yielded")
+			require.Len(t, yielded, 1)
+			assert.Equal(t, "line", yielded[0].Details["reason"])
+			assert.Equal(t, 3.0, yielded[0].Details["slots"])
+
+			holders := yielded[0].Details["holders"].([]any)
+			var commands []string
+			for _, h := range holders {
+				commands = append(commands, h.(map[string]any)["command"].(string))
+			}
+			require.Equal(t, tt.want, commands)
+			next := holders[len(holders)-1].(map[string]any)
+			assert.InDelta(t, 60, next["age_s"], 5, "since it joined the line")
+			delete(next, "age_s")
+			assert.Equal(t, map[string]any{"host": "box", "user": "lee", "pid": 9.0, "command": "make bench", "same_machine": false}, next)
+		})
+	}
 }
 
 // recordJobProbe returns a command that waits for job_pgid to appear in the

@@ -331,9 +331,9 @@ func (a *hostAttempt) record(attempts []hostAttempt) {
 }
 
 func closeHostsExcept(hosts []hostAttempt, keep *host.Connection) {
-	for _, a := range hosts {
-		if a.conn != nil && a.conn != keep {
-			a.conn.Close()
+	for i := range hosts {
+		if conn := hosts[i].conn; conn != nil && conn != keep {
+			conn.Close()
 		}
 	}
 }
@@ -401,9 +401,9 @@ func afterBothPasses(ctx *WorkflowContext, opts WorkflowOptions, lockCfg config.
 
 // firstNoAnswer preserves the host's own timeout and advice.
 func firstNoAnswer(attempts []hostAttempt) error {
-	for _, a := range attempts {
-		if errors.Is(a.connErr, sshutil.ErrNoAnswer) {
-			return a.connErr
+	for i := range attempts {
+		if err := attempts[i].connErr; errors.Is(err, sshutil.ErrNoAnswer) {
+			return err
 		}
 	}
 	return nil
@@ -412,9 +412,9 @@ func firstNoAnswer(attempts []hostAttempt) error {
 // firstLockErr returns the first lock failure among attempts that wasn't a
 // held lock, or nil.
 func firstLockErr(attempts []hostAttempt) error {
-	for _, a := range attempts {
-		if a.lockErr != nil {
-			return a.lockErr
+	for i := range attempts {
+		if err := attempts[i].lockErr; err != nil {
+			return err
 		}
 	}
 	return nil
@@ -473,8 +473,8 @@ func buildConnectionError(attempts []hostAttempt) error {
 	// Build list of hosts and their errors
 	var failedHosts []string
 	var failures []error
-	for _, a := range attempts {
-		if a.connErr != nil {
+	for i := range attempts {
+		if a := &attempts[i]; a.connErr != nil {
 			failedHosts = append(failedHosts, a.hostName)
 			failures = append(failures, a.connErr)
 		}

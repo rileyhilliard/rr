@@ -359,6 +359,9 @@ func TestWaitFor(t *testing.T) {
 	held := wholeHost()
 	unreadable := hostState{kind: lockWhole}
 	free := freeHost(exclusive(1, "/rr/x"))
+	line := freeHost(sharer(1, "/rr/y", 4), exclusive(2, "/rr/x"))
+	sameDir := shared
+	sameDir.tickets = []ticketState{sharer(1, "/rr/b", 4)}
 
 	tests := []struct {
 		name  string
@@ -370,7 +373,12 @@ func TestWaitFor(t *testing.T) {
 		{"one run has it", held, newcomer("/x", 4), WaitHeld,
 			Wait{Reason: WaitHeld, Holders: []Holding{{Info: &LockInfo{User: "sam", Command: "make"}}}, Slots: 1, Wants: 4}},
 		{"holder can't be read", unreadable, newcomer("/x", 0), WaitHeld, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
-		{"nobody has it", free, newcomer("/x", 4), WaitInLine, Wait{Reason: WaitInLine, Wants: 4}},
+		{"nobody has it", free, newcomer("/x", 4), WaitInLine,
+			Wait{Reason: WaitInLine, Wants: 4, Ahead: []QueuedRun{free.tickets[0].run}}},
+		{"everyone ahead, next first", line, newcomer("/x", 4), WaitInLine,
+			Wait{Reason: WaitInLine, Wants: 4, Ahead: []QueuedRun{line.tickets[0].run, line.tickets[1].run}}},
+		{"only a run of its directory is ahead, and that one waits for it too", sameDir, newcomer("/rr/b/sub", 4), WaitInLine,
+			Wait{Reason: WaitInLine, Holders: everyone, Slots: 4, Wants: 4, Ahead: []QueuedRun{sameDir.tickets[0].run}}},
 		{"longest-running first, unreadable last", shared, newcomer("/x", 4), WaitFull,
 			Wait{Reason: WaitFull, Holders: everyone, Slots: 4, Wants: 4}},
 		{"the run in its directory", shared, newcomer("/rr/b/sub", 4), WaitSameDir,

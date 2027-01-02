@@ -54,7 +54,8 @@ func waitText(notices []lockWaitNotice, timeout time.Duration) string {
 // share a directory come last, each once, because hosts often have the same.
 func awaitedText(notices []lockWaitNotice) string {
 	var awaited, settings []string
-	for _, n := range notices {
+	for i := range notices {
+		n := &notices[i]
 		awaited = append(awaited, n.wait.Describe(n.host))
 		if n.wait.Reason == lock.WaitSameDir && n.whySharedDir != "" && !slices.Contains(settings, n.whySharedDir) {
 			settings = append(settings, n.whySharedDir)
@@ -73,9 +74,13 @@ func (n lockWaitNotice) emit() {
 
 // lockYieldedEvent emits the lock/yielded event: this run let runs that were
 // waiting for hostName have it between two subtasks, and carries on there
-// after them.
+// after them. Its holders include the run that goes next, which often hasn't taken
+// the host yet and has no slots then.
 func lockYieldedEvent(hostName string, wait lock.Wait) {
 	details := waitDetails(hostName, wait)
+	if len(wait.Ahead) > 0 {
+		details["holders"] = append(waitHolders(hostName, wait), newWaitingDetail(hostName, &wait.Ahead[0]))
+	}
 	details["message"] = fmt.Sprintf("Other runs were waiting for %s, so they go first. This run carries on there after them.", hostName)
 	WritePhaseEvent(PhaseEvent{Type: "phase", Phase: "lock", Status: "yielded", Host: hostName, Details: details})
 }
@@ -86,9 +91,18 @@ func waitDetails(hostName string, wait lock.Wait) map[string]any {
 	details := map[string]any{"holders": waitHolders(hostName, wait)}
 	if slotsMatter(wait) {
 		details["reason"] = wait.Reason
-		details["slots"] = wait.Slots
+		details["slots"] = hostSlots(wait)
 	}
 	return details
+}
+
+// hostSlots is how many slots the host has: those in force, or this machine's
+// setting for it while nobody has it, as in rr ps.
+func hostSlots(wait lock.Wait) int {
+	if wait.Slots == 0 {
+		return wait.HostSlots
+	}
+	return wait.Slots
 }
 
 // waitedHost is why a run can't have one of the hosts it waits for.
@@ -109,8 +123,9 @@ func hostsWaitingEvent(notices []lockWaitNotice, holders []lockHolderDetail, tim
 	}
 	if slices.ContainsFunc(notices, func(n lockWaitNotice) bool { return slotsMatter(n.wait) }) {
 		hosts := make([]waitedHost, 0, len(notices))
-		for _, n := range notices {
-			hosts = append(hosts, waitedHost{Host: n.host, Reason: n.wait.Reason, Slots: n.wait.Slots})
+		for i := range notices {
+			n := &notices[i]
+			hosts = append(hosts, waitedHost{Host: n.host, Reason: n.wait.Reason, Slots: hostSlots(n.wait)})
 		}
 		details["hosts"] = hosts
 	}
@@ -135,8 +150,8 @@ func waitMessage(notices []lockWaitNotice, timeout time.Duration) string {
 	if !eachHeldByOneRun(notices) {
 		return waitText(notices, timeout)
 	}
-	for _, n := range notices {
-		for _, h := range waitHolders(n.host, n.wait) {
+	for i := range notices {
+		for _, h := range waitHolders(notices[i].host, notices[i].wait) {
 			if h.SameMachine {
 				desc := describeHolders([]lockHolderDetail{h})
 				return fmt.Sprintf("All hosts locked by your own runs: %s; waiting up to %s", desc, timeout)
@@ -167,7 +182,8 @@ func describeLockedHosts(notices []lockWaitNotice) string {
 		return "The run waited for " + awaitedText(notices)
 	}
 	held := make([]string, 0, len(notices))
-	for _, n := range notices {
+	for i := range notices {
+		n := &notices[i]
 		holder := "unknown"
 		if info := n.wait.Holder(); info != nil {
 			holder = info.Describe()

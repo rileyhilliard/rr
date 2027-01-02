@@ -30,7 +30,7 @@ func (e *HeldError) Unwrap() error { return ErrLocked }
 // it may. wait is what it still waited for at its last try.
 func timeoutError(hostName string, waited time.Duration, wait Wait) error {
 	return errors.New(errors.ErrLock,
-		fmt.Sprintf("Lock timeout after %s: %s", waited, wait.Describe(hostName)), wait.advice(hostName))
+		fmt.Sprintf("Lock timeout after %s: %s", waited, wait.stillTrue(hostName)), wait.advice(hostName))
 }
 
 // advice is what someone can do about a wait that took too long. 'rr unlock'
@@ -48,6 +48,8 @@ func (w Wait) advice(hostName string) string {
 		return "Wait for them to finish. If this run can share the host, leave out --exclusive, or exclusive: true in its task."
 	case WaitInLine:
 		return "Wait for its turn. 'rr ps' lists the runs in line."
+	case WaitLockBusy:
+		return w.mutex.advice(hostName)
 	}
 	if w.Slots > 1 {
 		return "Wait for them to finish. 'rr ps' shows who has the host."

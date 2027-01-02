@@ -141,6 +141,7 @@ const (
 	WaitSlotsValue WaitReason = "slots_value" // the host is shared at another slots value
 	WaitExclusive  WaitReason = "exclusive"   // this run needs the whole host, and others share it
 	WaitInLine     WaitReason = "line"        // a run ahead in line goes first, or has a claim on the free slots
+	WaitLockBusy   WaitReason = "lock_busy"   // a process on the host doesn't let others change the lock
 )
 
 // Wait is what a run that can't have a host yet waits for.
@@ -150,6 +151,15 @@ type Wait struct {
 	Slots    int       // how many slots the host has now; 1 when one run has all of it, 0 when nobody has it
 	Wants    int       // how many slots the waiting run shares a host at; 1 when it needs all of it
 	Conflict *LockInfo // for WaitSameDir, the run that uses the directory; nil when it's only in line, or can't be read
+
+	// HostSlots is how many slots the waiting run's config gives the host. That's
+	// how many there are while nobody has it.
+	HostSlots int
+	// Ahead are the runs in line that go before this one, next first. Only for
+	// WaitInLine.
+	Ahead []QueuedRun
+
+	mutex *mutexHeldError // for WaitLockBusy, who is in the way
 }
 
 // Holder is the run that has had the host longest, nil when that isn't known.

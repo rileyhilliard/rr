@@ -518,11 +518,11 @@ func TestTryHosts_AnotherRunIsNextOnHostsWithSlots(t *testing.T) {
 		waiting := eventsWith(parseEvents(t, stderr), "connect", "waiting")
 		require.Len(t, waiting, 1)
 		assert.Equal(t, map[string]any{
-			"message": "Waiting up to 20s for its turn on one, because another run is ahead in line; or its turn on two, because another run is ahead in line",
+			"message": "Waiting up to 20s for its turn on one, because a run (pid 1) is ahead in line and needs the host to itself; or its turn on two, because a run (pid 1) is ahead in line and needs the host to itself",
 			"holders": []any{},
 			"hosts": []any{
-				map[string]any{"host": "one", "reason": "line", "slots": 0.0},
-				map[string]any{"host": "two", "reason": "line", "slots": 0.0},
+				map[string]any{"host": "one", "reason": "line", "slots": 4.0},
+				map[string]any{"host": "two", "reason": "line", "slots": 4.0},
 			},
 			"wait_timeout_s": 20.0,
 		}, waiting[0].Details)

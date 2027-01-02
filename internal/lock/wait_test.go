@@ -168,8 +168,8 @@ func TestAcquire_ReportsATurnOnAHostWithOneSlotAsHeld(t *testing.T) {
 		{"one slot", config.Host{Dir: repoDir}, nil, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
 		{"one slot, with exclusive", config.Host{Dir: repoDir}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
 		{"one slot, its directory's run is coming back", config.Host{Dir: repoDir}, nil, "r", repoDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
-		{"two slots", config.Host{Dir: repoDir, Slots: new(2)}, nil, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 2}},
-		{"two slots, with exclusive", config.Host{Dir: repoDir, Slots: new(2)}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 1}},
+		{"two slots", config.Host{Dir: repoDir, Slots: new(2)}, nil, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 2, HostSlots: 2}},
+		{"two slots, with exclusive", config.Host{Dir: repoDir, Slots: new(2)}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 1, HostSlots: 2}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -181,6 +181,9 @@ func TestAcquire_ReportsATurnOnAHostWithOneSlotAsHeld(t *testing.T) {
 			assert.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
 			for i := range waits {
 				waits[i].Holders = append([]Holding{}, waits[i].Holders...)
+			}
+			if tt.want.Reason == WaitInLine {
+				tt.want.Ahead = []QueuedRun{{PID: 7, Since: time.Unix(1000000001, 0)}}
 			}
 			tt.want.Holders = []Holding{}
 			assert.Equal(t, []Wait{tt.want}, waits)

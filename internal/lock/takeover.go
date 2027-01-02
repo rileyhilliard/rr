@@ -22,28 +22,33 @@ import (
 // be stopped the run stays, with its slots and directory. So does a run that
 // ended while one of its jobs goes on (checkJobs), and that one keeps its place.
 //
-// A run that another one began to take over is finished the same way.
+// A run that another one began to take over is finished the same way. One in
+// another login user's lock is left alone, unless jobs is ignoreJobs.
 //
 // It returns an ErrSSH error when a command can't run, and an ErrLockFailed
 // error when the host can't change the lock or another run is at it.
 func (a *asker) takeOverShared(cfg config.LockConfig, runDir string, holder []byte, staleAfter time.Duration, jobs jobsMode) (removed, stopped bool, err error) {
 	what := "take over the run in " + runDir
+	aboutRun := onRun(cfg, runDir, holder)
+	if jobs != ignoreJobs { // else someone asked for it, and should hear that it can't be done
+		aboutRun += lockIsOurs
+	}
 	isAbandoned := "is_holder && " + silentFor(staleAfter)
 	if jobs == stopJobs {
-		mark, ok, err := a.changeShared(what, withMutex(cfg, onRun(cfg, runDir, holder)+retire(isAbandoned)))
+		mark, ok, err := a.changeShared(what, withMutexAfter(cfg, aboutRun, retire(isAbandoned)))
 		if !ok {
 			return false, false, err
 		}
 		isAbandoned = fmt.Sprintf(`[ -n %[1]s ] && [ "$(cat "$run/retired" 2>/dev/null)" = %[1]s ]`, util.ShellQuote(mark))
 	}
 	if jobs != ignoreJobs {
-		said, ok, err := a.changeShared(what, onRun(cfg, runDir, holder)+endJobs(isAbandoned, jobs))
+		said, ok, err := a.changeShared(what, aboutRun+"\n"+endJobs(isAbandoned, jobs))
 		if !ok {
 			return false, false, err
 		}
 		stopped = said == "stopped"
 	}
-	_, removed, err = a.changeShared(what, withMutex(cfg, onRun(cfg, runDir, holder)+removeIf(isAbandoned)))
+	_, removed, err = a.changeShared(what, withMutexAfter(cfg, aboutRun, removeIf(isAbandoned)))
 	return removed, stopped, err
 }
 
@@ -63,14 +68,21 @@ cat "$run/retired"`, condition)
 
 // endJobs is shell that checks or stops the jobs of $run, if condition holds. One
 // command at a time does that in a run directory. It exits with exitLockHeld when
-// a job is left.
+// a job is left, and with exitLockFailed and the host's reason when it can't write
+// there.
 func endJobs(condition string, jobs jobsMode) string {
 	return fmt.Sprintf(`{ %[1]s; } || exit "$held"
+%[4]s
 must_claim_removal "$run" %[2]d
 { %[1]s; } || { rm -f "$guard"; exit "$held"; }
 d=$run%[3]s
-rm -f "$guard"`, condition, removalWaitSeconds, jobs.step(exitLockHeld))
+rm -f "$guard"`, condition, removalWaitSeconds, jobs.step(exitLockHeld), tryWriting)
 }
+
+// tryWriting is shell that makes sure of writing in $run. claim_removal can't tell
+// a full disk from another removal at first, so it waits, and then doesn't say why.
+const tryWriting = `note="$run/write.$$"
+echo rr > "$note" && rm -f "$note" || { rm -f "$note"; [ -d "$run" ] || exit "$held"; exit "$failed"; }`
 
 // removeIf is shell that removes $run if condition holds.
 func removeIf(condition string) string {

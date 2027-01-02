@@ -271,10 +271,10 @@ func TestMutex_WaitsInAShellWithNoclobber(t *testing.T) {
 	waitForMutex(t, time.Second)
 	inEachShell(t, func(t *testing.T, shell string) {
 		cfg := mutexHost(t)
-		writeGuard(t, cfg, 1, fmt.Sprint(os.Getpid()), 0)
+		guard := writeGuard(t, cfg, 1, fmt.Sprint(os.Getpid())+" X.1", 0)
 		code, output := runIn(t, shell, "set -C\n"+withMutex(cfg, "exit 0"))
 		assert.Equal(t, exitMutexBusy, code)
-		assert.Empty(t, output)
+		assert.Equal(t, fmt.Sprintf("rr-mutex-held %d %s\n", os.Getpid(), guard), output, "only who has it")
 	})
 }
 

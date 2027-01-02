@@ -101,8 +101,8 @@ func (w *hostWait) over() error {
 // the others.
 func (w *hostWait) countOnOneHost() {
 	w.emptying = hostToEmpty(w.hosts, w.emptying)
-	for i, a := range w.hosts {
-		if a.conn != nil {
+	for i := range w.hosts {
+		if a := &w.hosts[i]; a.conn != nil {
 			w.tickets[i].CountOn(i == w.emptying || !needsEmptyHost(a.wait))
 		}
 	}
@@ -112,12 +112,13 @@ func (w *hostWait) countOnOneHost() {
 // for as long as the run still waits for that, or else the one with the fewest
 // runs, the first of those. It's noHost when the run can share every host.
 func hostToEmpty(hosts []hostAttempt, current int) int {
-	candidate := func(a hostAttempt) bool { return a.conn != nil && needsEmptyHost(a.wait) }
-	if current != noHost && candidate(hosts[current]) {
+	candidate := func(a *hostAttempt) bool { return a.conn != nil && needsEmptyHost(a.wait) }
+	if current != noHost && candidate(&hosts[current]) {
 		return current
 	}
 	best := noHost
-	for i, a := range hosts {
+	for i := range hosts {
+		a := &hosts[i]
 		if candidate(a) && (best == noHost || len(holdingsOf(a.wait)) < len(holdingsOf(hosts[best].wait))) {
 			best = i
 		}
@@ -190,7 +191,8 @@ func (w *hostWait) pause() {
 func (w *hostWait) notices() []lockWaitNotice {
 	waiting := stillWaitedOn(w.hosts)
 	notices := make([]lockWaitNotice, 0, len(waiting))
-	for _, a := range waiting {
+	for i := range waiting {
+		a := &waiting[i]
 		notices = append(notices, lockWaitNoticeOn(w.ctx, a.conn, a.wait, w.timeout))
 	}
 	return notices
@@ -201,8 +203,8 @@ func (w *hostWait) notices() []lockWaitNotice {
 func joinQueues(ctx *WorkflowContext, hosts []hostAttempt, cfg config.LockConfig, command string) []*lock.Ticket {
 	tickets := make([]*lock.Ticket, len(hosts))
 	var joins sync.WaitGroup
-	for i, a := range hosts {
-		if a.conn != nil {
+	for i := range hosts {
+		if a := &hosts[i]; a.conn != nil {
 			joins.Go(func() {
 				tickets[i] = lock.JoinQueue(ctx.Context(), a.conn, cfg, command,
 					lock.WithExclusive(ctx.exclusive), lock.WithSlowFunc(ctx.reportSlowOnce(a.hostName)))
@@ -287,9 +289,9 @@ func waitFailure(lockedHosts, attempts []hostAttempt) error {
 // stillWaitedOn returns the hosts that haven't dropped out of the wait.
 func stillWaitedOn(lockedHosts []hostAttempt) []hostAttempt {
 	waiting := make([]hostAttempt, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		if a.conn != nil {
-			waiting = append(waiting, a)
+	for i := range lockedHosts {
+		if lockedHosts[i].conn != nil {
+			waiting = append(waiting, lockedHosts[i])
 		}
 	}
 	return waiting
@@ -298,8 +300,8 @@ func stillWaitedOn(lockedHosts []hostAttempt) []hostAttempt {
 // lockedHostNames lists the hosts a wait is on, for messages.
 func lockedHostNames(lockedHosts []hostAttempt) string {
 	names := make([]string, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		names = append(names, a.hostName)
+	for i := range lockedHosts {
+		names = append(names, lockedHosts[i].hostName)
 	}
 	return strings.Join(names, ", ")
 }

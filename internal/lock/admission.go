@@ -101,6 +101,9 @@ func (s *hostState) waitFor(r request, why WaitReason) Wait {
 	case lockShared:
 		wait.Slots = s.capacity
 	}
+	if why == WaitInLine {
+		wait.Ahead = s.goFirst(r)
+	}
 	if why != WaitSameDir {
 		return wait
 	}
@@ -111,6 +114,24 @@ func (s *hostState) waitFor(r request, why WaitReason) Wait {
 		}
 	}
 	return wait
+}
+
+// goFirst returns the runs in line that a run that wants r has to let go first,
+// next first. When only runs of its directory are in its way, it's those.
+func (s *hostState) goFirst(r request) []QueuedRun {
+	if r.noPlace {
+		return nil
+	}
+	own := r.asTicket()
+	first := ticketsAhead(s.counted(), own)
+	if len(first) == 0 {
+		first = s.sameDirAhead(own)
+	}
+	var runs []QueuedRun
+	for i := range first {
+		runs = append(runs, first[i].run)
+	}
+	return runs
 }
 
 // freeSlots is how many slots of a shared host nobody has.
