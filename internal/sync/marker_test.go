@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,27 +127,71 @@ func TestSync_StopsWhenItCannotBeRecorded(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
 }
 
-// A new marker would end up inside it, and the sync would seem to be recorded.
-func TestSync_StopsWhenADirectoryIsInTheMarkersPlace(t *testing.T) {
+// A new marker would end up inside a directory, and a link leads to what isn't rr's.
+func TestSync_StopsWhenTheMarkersPlaceIsTaken(t *testing.T) {
 	requireRsync(t)
-	conn := shellHostConn(t, "sh", "myapp")
-	source := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(source, "file"), nil, 0o644))
-	marker := filepath.Join(conn.Host.Dir, sourceMarkerFile)
-	require.NoError(t, os.Mkdir(marker, 0o555))
+	tests := []struct {
+		name string
+		take func(t *testing.T, marker, other string)
+	}{
+		{"by a directory", func(t *testing.T, marker, _ string) { require.NoError(t, os.Mkdir(marker, 0o555)) }},
+		{"by a link to a file", func(t *testing.T, marker, other string) {
+			require.NoError(t, os.Symlink(filepath.Join(other, "file"), marker))
+		}},
+		{"by a link to a directory", func(t *testing.T, marker, other string) { require.NoError(t, os.Symlink(other, marker)) }},
+		{"by a link to nothing", func(t *testing.T, marker, other string) {
+			require.NoError(t, os.Symlink(filepath.Join(other, "gone"), marker))
+		}},
+	}
+	for _, tt := range tests {
+		for _, dirMode := range []os.FileMode{0o755, 0o555} {
+			t.Run(fmt.Sprintf("%s in a directory with mode %o", tt.name, dirMode), func(t *testing.T) {
+				conn := shellHostConn(t, "sh", "myapp")
+				source, other := t.TempDir(), t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(source, "file"), nil, 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(other, "file"), []byte("not rr's"), 0o444))
+				marker := filepath.Join(conn.Host.Dir, sourceMarkerFile)
+				tt.take(t, marker, other)
+				before, err := os.Lstat(marker)
+				require.NoError(t, err)
+				require.NoError(t, os.Chmod(conn.Host.Dir, dirMode))
+				t.Cleanup(func() { _ = os.Chmod(conn.Host.Dir, 0o755) })
 
-	err := SyncWithOptions(t.Context(), conn, source, config.SyncConfig{}, nil, nil)
+				err = SyncWithOptions(t.Context(), conn, source, config.SyncConfig{}, nil, nil)
 
-	require.Error(t, err)
-	assert.True(t, errors.IsCode(err, errors.ErrSync))
-	assert.Contains(t, err.Error(), marker)
-	assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
-	inside, err := os.ReadDir(marker)
+				require.Error(t, err)
+				assert.True(t, errors.IsCode(err, errors.ErrSync))
+				assert.Contains(t, err.Error(), marker)
+				assert.Contains(t, err.Error(), "it isn't a regular file")
+				assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
+				after, err := os.Lstat(marker)
+				require.NoError(t, err)
+				assert.Equal(t, before.Mode(), after.Mode(), "left as it was")
+				if before.IsDir() {
+					assertOnlyFiles(t, marker)
+				}
+				assertOnlyFiles(t, other, "file")
+				content, err := os.ReadFile(filepath.Join(other, "file"))
+				require.NoError(t, err)
+				assert.Equal(t, "not rr's", string(content))
+				info, err := os.Stat(filepath.Join(other, "file"))
+				require.NoError(t, err)
+				assert.Equal(t, os.FileMode(0o444), info.Mode().Perm())
+			})
+		}
+	}
+}
+
+// assertOnlyFiles checks that dir has files with these names and nothing else.
+func assertOnlyFiles(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, inside)
-	info, err := os.Stat(marker)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o555), info.Mode().Perm(), "left as it was")
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	assert.Equal(t, names, got)
 }
 
 // readOnlyMarkerClient is a host where the marker belongs to someone else.
