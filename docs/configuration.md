@@ -648,7 +648,7 @@ A laptop that sleeps for longer than `stale` stops sending heartbeats, so anothe
 
 - It emits a `lock` `warn` event, and the result has `lock_lost: true`. A parallel run lists the subtasks this happened to in `lock_lost_tasks`, including ones that passed.
 - If the command failed, `details.error` is `LOCK_HELD`, because the other run most likely stopped it. Run it again.
-- In a parallel run, the host takes no more subtasks, and the ones it hasn't started move to the remaining hosts. The subtask that was running there keeps its result: it can still pass, and if it fails, its error is `LOCK_HELD`.
+- In a parallel run, the host starts nothing more until the run has the lock again, for which it waits in line like any other. Meanwhile the remaining hosts can take its subtasks. The ones that were running there keep their result: they can still pass, and if one fails, its error is `LOCK_HELD`.
 
 `rr unlock` on a host that's in use has the same effect, except that it doesn't stop the command that's running there.
 
@@ -897,7 +897,7 @@ A command with `{shard}` in it has to say the whole split itself, so this one sp
 
 **Pulled files.** rr won't run two subtasks at once on a host when their `pull:` paths could be the same files, since it could fetch a report that's half written. It warns when that held a subtask back. `{shard}` and `{shards}` work in a `pull:`, in `src` and `dest`, so each shard can have a path of its own. Put `{shard}` before the first wildcard, because rr only compares the paths up to there: `reports/{shard}/*.xml` lets shards overlap, and `reports/*-{shard}.xml` doesn't.
 
-rr can't see a file that two subtasks write and neither pulls. Name it after the shard or the slot.
+rr follows the symlinks that are in your project, but doesn't look for ones that exist only on the host. It also can't see a file that two subtasks write and neither pulls. Name it after the shard or the slot.
 
 `--repeat` runs the same command many times in one directory, so its repeats overlap too. Add `--exclusive` if the command can't run beside itself. A task's `pull:` isn't fetched with `--repeat`. Repeats of a task that has one take turns on a host, so that they don't overwrite each other's files.
 

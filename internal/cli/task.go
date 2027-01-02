@@ -742,7 +742,7 @@ func outputTasksJSON(cfg *config.Config) error {
 			Shards:      task.Shards,
 
 			ShardWithArgs: task.ShardWithArgs,
-			Exclusive:     config.RunIsExclusive(cfg.Tasks, name),
+			Exclusive:     takesWholeHost(cfg.Tasks, name),
 		}
 
 		if sharesWithArgs(cfg.Tasks, name) {
@@ -832,7 +832,7 @@ func outputTasksText(cfg *config.Config) error {
 			fmt.Printf("    %s\n", mutedStyle.Render(shards))
 		}
 
-		if config.RunIsExclusive(cfg.Tasks, name) {
+		if takesWholeHost(cfg.Tasks, name) {
 			exclusive := "exclusive: takes the whole host"
 			if sharesWithArgs(cfg.Tasks, name) {
 				exclusive += ", or shares it with args"

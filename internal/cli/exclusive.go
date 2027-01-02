@@ -36,10 +36,26 @@ func exclusiveHelp(tasks map[string]config.TaskConfig, name string) string {
 		return "\nExclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host. --exclusive and --exclusive=false override that.\n"
 	case tasks[name].Exclusive:
 		return "\nExclusive: waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
-	case config.RunIsExclusive(tasks, name):
+	case !config.RunIsExclusive(tasks, name) && takesWholeHost(tasks, name):
+		return "\nExclusive, because every subtask is: each waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
+	case takesWholeHost(tasks, name):
 		return "\nExclusive, because a dependency is: waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
 	}
 	return ""
+}
+
+// takesWholeHost reports whether nothing else runs on a host beside the named task:
+// it or a dependency is exclusive, or each of its subtasks.
+func takesWholeHost(tasks map[string]config.TaskConfig, name string) bool {
+	if config.RunIsExclusive(tasks, name) {
+		return true
+	}
+	task := tasks[name]
+	if !config.IsParallelTask(&task) {
+		return false
+	}
+	subtasks, err := config.FlattenSubtasks(name, tasks)
+	return err == nil && !slices.ContainsFunc(subtasks, func(s config.Subtask) bool { return !s.Exclusive })
 }
 
 // sharesWithArgs reports whether the named task needs the host to itself only

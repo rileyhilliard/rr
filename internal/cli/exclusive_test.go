@@ -40,6 +40,7 @@ tasks:
   heavy-shards: {run: echo, shards: 2, exclusive: true}
   all: {parallel: [plain, bench, sharded, heavy]}
   heavy: {parallel: [plain, sharded], exclusive: true}
+  both: {parallel: [bench, chain]}
 `
 
 // argsTasks share a host when their args pick some of the tests, or say why not.
@@ -341,8 +342,8 @@ func TestSubtasks_PullTheirOwnShard(t *testing.T) {
 }
 
 // Which tasks of exclusiveTasks take the whole host by themselves. In `all`
-// only some subtasks do.
-var wholeHostTasks = []string{"bench", "bench-first", "chain", "heavy", "heavy-shards", "inner"}
+// only some subtasks do, and in `both` each of them.
+var wholeHostTasks = []string{"bench", "bench-first", "both", "chain", "heavy", "heavy-shards", "inner"}
 
 func TestListTasks_Exclusive(t *testing.T) {
 	inExclusiveProject(t)
@@ -383,7 +384,9 @@ func TestTaskHelp_Exclusive(t *testing.T) {
 
 	const meaning = "waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
 	own, dependency := "\nExclusive: "+meaning, "\nExclusive, because a dependency is: "+meaning
+	each := "\nExclusive, because every subtask is: each " + meaning
 	want := map[string]string{
+		"both":  each,
 		"bench": own, "heavy": own, "heavy-shards": own,
 		"bench-first": dependency, "chain": dependency, "inner": dependency,
 	}
