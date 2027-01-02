@@ -26,8 +26,26 @@ type grant struct {
 // when the host can't read or write the lock, and an ErrInterrupted error when
 // a's context has ended. A run that's gone from a shared host but can't be
 // cleared away, on a full disk for example, is such an error too: a run that
-// would wait for it would wait forever.
+// would wait for it would wait forever. A command that the host killed isn't: the
+// next try may work.
 func (a *asker) tryHost(cfg config.LockConfig, b *bid) (got *grant, wait Wait, err error) {
+	got, wait, err = a.tryOnce(cfg, b)
+	if held, ok := stderrors.AsType[*mutexHeldError](err); ok {
+		return nil, b.waitForMutex(&hostState{}, held), nil
+	}
+	if busy, ok := stderrors.AsType[*busyError](err); ok {
+		debugf("trying %s again: %v", a.conn.Name, err)
+		return nil, b.waitForBusy(busy), nil
+	}
+	return got, wait, err
+}
+
+// tryOnce is tryHost, with an error also for what may work the next time: one that
+// wraps a *busyError or a *mutexHeldError.
+func (a *asker) tryOnce(cfg config.LockConfig, b *bid) (got *grant, wait Wait, err error) {
+	if err := a.leaveFailedJoin(cfg); err != nil {
+		return nil, Wait{}, err
+	}
 	state, cleared, err := a.lookAndClear(cfg, b)
 	if err != nil {
 		return nil, Wait{}, err
@@ -236,7 +254,7 @@ const holderInfoPoll = 50 * time.Millisecond
 // A host with one slot that's still free then counts as held. Waiting there always
 // meant that one run has the host, and nothing about it has to do with slots.
 func (a *asker) nameHolder(cfg config.LockConfig, b *bid, wait Wait) Wait {
-	if wait.Reason == WaitLockBusy {
+	if _, unsure := failedJoins.Load(a.joinPlace(cfg)); unsure || wait.mutex != nil {
 		return wait
 	}
 	deadline := time.Now().Add(holderInfoGrace)

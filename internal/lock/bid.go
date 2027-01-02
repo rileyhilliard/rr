@@ -84,6 +84,14 @@ func (b *bid) waitForMutex(state *hostState, held *mutexHeldError) Wait {
 	return wait
 }
 
+// waitForBusy is what the run waits for when a command didn't get to change or read
+// the lock because of busy.
+func (b *bid) waitForBusy(busy *busyError) Wait {
+	wait := b.waitFor(&hostState{}, WaitLockBusy)
+	wait.busy = busy
+	return wait
+}
+
 // queuedRun is what the run's ticket says.
 func (b *bid) queuedRun(resuming bool) QueuedRun {
 	run := newQueuedRun(b.info.Command, b.info.Dir, resuming)

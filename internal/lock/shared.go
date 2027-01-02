@@ -92,17 +92,6 @@ var joinRefusals = map[int]joinResult{
 	exitMutexBusy: joinBusy,
 }
 
-// leaveIfJoined cleans up after a join that failed without saying how far it
-// got. A host that stopped answering isn't asked: the run there goes stale.
-func (a *asker) leaveIfJoined(cfg config.LockConfig, runDir string, infoJSON []byte) {
-	if a.noAnswer != nil {
-		return
-	}
-	if _, err := a.leaveShared(cfg, runDir, infoJSON); err != nil {
-		debugf("couldn't clean up %s after a failed join: %v", runDir, err)
-	}
-}
-
 // leaveShared gives up the run in runDir with all its slots, if holder is still
 // what its info.json says, and closes the host when it was the last one. Its
 // jobs are left alone. left is false when the run isn't holder's any more, or

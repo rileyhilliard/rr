@@ -274,6 +274,20 @@ func TestScheduleSlots_LeavesTaskToUnusedHost(t *testing.T) {
 
 // Pulls of the same files.
 
+// A host with nothing to do isn't the better one for a task that it can't start
+// before a pull there is done.
+func TestScheduleSlots_LeavesNothingToAHostThatPullsTheSameFiles(t *testing.T) {
+	first, other, second := pulling("shard-1", "report.xml"), TaskInfo{Name: "lint"}, pulling("shard-2", "report.xml")
+	s := newSchedule([]TaskInfo{first, other, second}, []string{"a", "b"}, 0, map[string]int{"a": 4, "b": 4})
+	ended := mustTakeShared(t, s, "a")
+	require.Equal(t, "shard-1", ended.Name)
+	require.Equal(t, "lint", mustTakeShared(t, s, "b").Name)
+
+	s.finish(ended)
+	assert.Nil(t, s.take("a", holdShared, anyTask), "its own report is still there")
+	assert.Equal(t, "shard-2", mustTakeShared(t, s, "b").Name)
+}
+
 func TestScheduleSlots_TasksThatPullTheSameFilesStayApart(t *testing.T) {
 	tasks := []TaskInfo{pulling("shard-1", "report.xml"), pulling("shard-2", "./report.xml"), pulling("e2e", "e2e.xml"), {Name: "lint"}}
 	s := newSchedule(tasks, []string{"a", "b"}, 0, map[string]int{"a": 4})

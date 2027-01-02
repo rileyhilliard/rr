@@ -237,7 +237,7 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 // marker, or "" when there is none. Every sync writes a different one, so two
 // equal stamps mean nobody synced to the directory in between.
 //
-// It returns an ErrSync error when the marker exists but can't be read, and
+// It returns an ErrSync error when the marker exists but is empty or can't be read, and
 // when the host can't be asked, or host.Within's error when the host doesn't
 // answer. A connection that runs in place has no marker.
 func MarkerStamp(conn *host.Connection) (string, error) {
@@ -247,7 +247,9 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 	marker := markerRemotePath(conn)
 	msg := "Couldn't read the sync marker " + marker
 	quoted := util.ShellQuotePreserveTilde(marker)
-	answer, err := conn.Ask(context.Background(), answerLimit, fmt.Sprintf("if [ -e %s ]; then cat %s; fi", quoted, quoted))
+	// A write that was cut short, or a full disk, leaves an empty one.
+	answer, err := conn.Ask(context.Background(), answerLimit,
+		fmt.Sprintf(`if [ -s %s ]; then cat %s; elif [ -e %s ]; then echo "it's empty" >&2; exit 1; fi`, quoted, quoted, quoted))
 	if stderrors.Is(err, sshutil.ErrNoAnswer) {
 		return "", err
 	}

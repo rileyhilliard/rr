@@ -108,18 +108,19 @@ func (s *schedule) pullsInEveryLane(host string) bool {
 // leftToIdleHosts tells which pending tasks host has to leave alone so that
 // tasks spread over hosts before they double up. A host with nothing to do
 // takes its first task before host gets another one beside those it runs. That
-// goes for every host that's up, isn't held up and has a lane free, also one
-// without a worker yet.
+// goes for every host that's up, isn't held up and can start the task now, also
+// one without a worker yet.
 func (s *schedule) leftToIdleHosts(host string) func(*scheduledTask) bool {
 	none := func(*scheduledTask) bool { return false }
 	if s.runsNothing(host) {
 		return none
 	}
 	idle := slices.DeleteFunc(slices.Clone(s.hosts), func(other string) bool {
-		return s.heldUp[other] || !s.runsNothing(other) || s.pullsInEveryLane(other) || !s.mayRunPending(other)
+		couldStart := func(task *scheduledTask) bool { return s.couldStart(task, other) }
+		return s.heldUp[other] || !s.runsNothing(other) || s.pullsInEveryLane(other) || !slices.ContainsFunc(s.pending, couldStart)
 	})
 	idleCanRun := func(task *scheduledTask) bool {
-		return slices.ContainsFunc(idle, func(other string) bool { return s.canRun(task, other) })
+		return slices.ContainsFunc(idle, func(other string) bool { return s.couldStart(task, other) })
 	}
 	forIdle := 0
 	for _, task := range s.pending {
@@ -135,6 +136,11 @@ func (s *schedule) leftToIdleHosts(host string) func(*scheduledTask) bool {
 		return none
 	}
 	return idleCanRun
+}
+
+// couldStart reports whether task may run on host and no pull there is in its way.
+func (s *schedule) couldStart(task *scheduledTask, host string) bool {
+	return s.canRun(task, host) && !s.pullsCollide(task, host)
 }
 
 // mayRunPending reports whether any pending task may run on host.

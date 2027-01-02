@@ -116,14 +116,9 @@ func reportCommandError(err error) int {
 	}
 
 	// Pretty mode: print human-readable error
-	var rrErr *errors.Error
-	if ok := errors.IsCode(err, ""); !ok {
-		if e, ok := err.(*errors.Error); ok {
-			rrErr = e
-		}
-	}
-
-	if rrErr != nil {
+	// One that wraps a structured error and reads the same has its heading already.
+	rrErr, ok := stderrors.AsType[*errors.Error](err)
+	if ok && rrErr.Code != "" && rrErr.Error() == err.Error() {
 		fmt.Fprintln(os.Stderr, err.Error())
 	} else {
 		wrapped := errors.Wrap(err, err.Error())

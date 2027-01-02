@@ -440,7 +440,7 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 | ... another run is ahead in line | The message names that run and says if it needs the host to itself: it's exclusive, has another `slots` number, or comes from an rr that doesn't know slots. Wait for it, and update rr on every machine that uses the host |
 | `RR_SLOT` is always 0, and `rr doctor` warns about `host_slots` | `lock.enabled: false` turns slots off, and any number of runs start at once. Set it to `true` |
 | "Address already in use", or tests find another run's data | Runs on one host share its ports and databases. Put `RR_SLOT` in the port, the database name or the temp directory |
-| "Database app_test_2 does not exist" | `setup` runs once per host, in one slot. Create a database for each slot from 0 to `RR_SLOTS - 1` |
+| "Database app_test_2 does not exist" | `setup` runs once per host, in one slot. Create the slot's database in `run` if it isn't there, as in [this example](configuration.md#give-each-run-its-own-ports-databases-and-files) |
 | Shards fail, or reports go missing, since the host got `slots` | Shards overlap in one directory now. Put `{shard}` in the paths they write, output directories included, or set `exclusive: true` on the task |
 | Shards still run one after another | Their `pull:` paths could be the same files. rr warns about it. Put `{shard}` in `pull:`, before any wildcard |
 | Every run got slower, or tests time out | Each run still uses every core. Divide them with `RR_SLOTS`, mark the heavy task `exclusive`, or lower `slots` |

@@ -30,6 +30,9 @@ func (w Wait) Describe(hostName string) string {
 	case WaitInLine:
 		return fmt.Sprintf("its turn on %s, because %s", hostName, w.describeLine())
 	case WaitLockBusy:
+		if w.busy != nil {
+			return fmt.Sprintf("the lock on %s, which couldn't be changed: %s", hostName, w.busy)
+		}
 		return fmt.Sprintf("the lock on %s, which %s there has been changing for too long%s", hostName, w.mutex.who(), w.mutex.where())
 	}
 	return fmt.Sprintf("the lock on %s: %s", hostName, holders)
@@ -52,6 +55,9 @@ func (w Wait) stillTrue(hostName string) string {
 	case WaitInLine:
 		return fmt.Sprintf("it's still not this run's turn on %s, because %s", hostName, w.describeLine())
 	case WaitLockBusy:
+		if w.busy != nil {
+			return fmt.Sprintf("the lock on %s couldn't be changed: %s", hostName, w.busy)
+		}
 		return fmt.Sprintf("%s on %s has been changing the lock for too long%s", w.mutex.who(), hostName, w.mutex.where())
 	}
 	return w.Describe(hostName)

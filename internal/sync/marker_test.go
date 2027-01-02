@@ -424,13 +424,15 @@ func TestSync_SeesEveryChangeBetweenTrees(t *testing.T) {
 			assert.Equal(t, "them", onHost(t, conn))
 		})
 
-		t.Run("when the marker can't be read", func(t *testing.T) {
-			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
-			sync(t, conn, mine, nil)
-			require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), []byte("{"), 0o600))
-			sync(t, conn, theirs, nil)
-			assert.Equal(t, "them", onHost(t, conn))
-		})
+		for name, marker := range map[string]string{"can't be read": "{", "is empty, as on a full disk": ""} {
+			t.Run("when the marker "+name, func(t *testing.T) {
+				conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
+				sync(t, conn, mine, nil)
+				require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), []byte(marker), 0o600))
+				sync(t, conn, theirs, nil)
+				assert.Equal(t, "them", onHost(t, conn))
+			})
+		}
 
 		t.Run("in a dry run, which leaves that to the next sync too", func(t *testing.T) {
 			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")

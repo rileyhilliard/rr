@@ -497,6 +497,7 @@ type queueScriptClient struct {
 	before func(cmd string)
 	after  func(cmd string)
 	kill   func(cmd string) bool // the host kills these before they do anything
+	killed func(cmd string) bool // the host kills these once they have done everything
 	refuse func(cmd string) bool // the command fails without running
 	lost   bool                  // the connection is gone, so nothing runs
 }
@@ -521,6 +522,9 @@ func (c *queueScriptClient) Exec(cmd string) (stdout, stderr []byte, exitCode in
 	command := host.LocalCommand(context.Background(), c.shell, cmd)
 	command.Stdout, command.Stderr = &outBuf, &errBuf
 	runErr := command.Run()
+	if c.killed != nil && c.killed(cmd) {
+		return nil, nil, 137, nil
+	}
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) {
 		return outBuf.Bytes(), errBuf.Bytes(), exitErr.ExitCode(), nil

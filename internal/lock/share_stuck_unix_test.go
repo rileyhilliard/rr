@@ -6,6 +6,7 @@ package lock
 // with the host's mutex, a disk that's full, or another run that was faster.
 
 import (
+	stderrors "errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -139,6 +140,76 @@ func TestShareStuck_HostKillsTheCommandThatClears(t *testing.T) {
 	t.Cleanup(func() { _ = l.Release() })
 	assert.Equal(t, 2, kills)
 	assert.NoDirExists(t, gone.Dir)
+}
+
+// The same goes for a run that wants a slot, whichever of its commands is killed.
+// A join may have put it on the host by then, and it mustn't wait for itself.
+func TestShareStuck_HostKillsACommandOfARunThatJoins(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	joins := func(cmd string) bool { return strings.Contains(cmd, "/shared") && !readsState(cmd) }
+	tests := []struct {
+		name  string
+		kills int
+		picks func(cmd string) bool
+	}{
+		{"the one that reads the lock", 1, readsState},
+		{"the join", 1, joins},
+		{"the join and the cleanup after it", 2, joins},
+		{"the join and two cleanups", 3, joins},
+	}
+	for _, tt := range tests {
+		for _, tries := range []string{"waiting", "trying host after host"} {
+			t.Run(tt.name+", "+tries, func(t *testing.T) {
+				cfg, _ := freeLocalLock(t, 10*time.Second)
+				hold(t, cfg, slotsIn(otherDir, 2))
+				conn, client := scriptedConn(repoDir)
+				conn.Host.Slots = slotsIn(repoDir, 2).Host.Slots
+				kills := 0
+				client.killed = func(cmd string) bool {
+					if kills == tt.kills || !tt.picks(cmd) {
+						return false
+					}
+					kills++
+					return true
+				}
+				acquire := func() (*Lock, error) { return Acquire(conn, cfg, "make test") }
+				if tries != "waiting" {
+					acquire = func() (l *Lock, err error) {
+						for range tt.kills + 1 {
+							if l, err = TryAcquire(conn, cfg, "make test"); !stderrors.Is(err, ErrLocked) {
+								break
+							}
+						}
+						return l, err
+					}
+				}
+				l, err := acquire()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = l.Release() })
+				assert.Equal(t, tt.kills, kills)
+				assert.Equal(t, map[string][]int{otherDir: {0}, repoDir: {1}}, onHost(t, cfg))
+			})
+		}
+	}
+}
+
+// A host that kills every command isn't held by anyone, and the run says so.
+func TestShareStuck_HostKillsEveryJoin(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cfg, _ := freeLocalLock(t, 50*time.Millisecond)
+	conn, client := scriptedConn(repoDir)
+	conn.Host.Slots = slotsIn(repoDir, 2).Host.Slots
+	client.kill = func(cmd string) bool { return strings.Contains(cmd, "/shared") && !readsState(cmd) }
+	var waits []Wait
+	_, err := Acquire(conn, cfg, "make test", WithWaitFunc(func(wait Wait) { waits = append(waits, wait) }))
+
+	require.Len(t, waits, 1)
+	assert.Equal(t, WaitLockBusy, waits[0].Reason)
+	assert.Equal(t, "the lock on dev, which couldn't be changed: the host killed the command (exit 137)", waits[0].Describe("dev"))
+	require.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
+	assert.ErrorContains(t, err, "Lock timeout after 50ms: the lock on dev couldn't be changed: the host killed the command (exit 137)")
+	assert.ErrorContains(t, err, "out of memory")
+	assert.NotContains(t, err.Error(), unknownHolder)
 }
 
 // Two runs wait for the place of a killed one. While the second looks, the first

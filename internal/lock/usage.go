@@ -141,7 +141,7 @@ const (
 	WaitSlotsValue WaitReason = "slots_value" // the host is shared at another slots value
 	WaitExclusive  WaitReason = "exclusive"   // this run needs the whole host, and others share it
 	WaitInLine     WaitReason = "line"        // a run ahead in line goes first, or has a claim on the free slots
-	WaitLockBusy   WaitReason = "lock_busy"   // a process on the host doesn't let others change the lock
+	WaitLockBusy   WaitReason = "lock_busy"   // the lock couldn't be changed for now, mostly because a process on the host doesn't let others do that
 )
 
 // Wait is what a run that can't have a host yet waits for.
@@ -159,7 +159,9 @@ type Wait struct {
 	// WaitInLine.
 	Ahead []QueuedRun
 
-	mutex *mutexHeldError // for WaitLockBusy, who is in the way
+	// For WaitLockBusy, one of these is why.
+	mutex *mutexHeldError // who is in the way
+	busy  *busyError      // what happened to the command instead
 }
 
 // Holder is the run that has had the host longest, nil when that isn't known.

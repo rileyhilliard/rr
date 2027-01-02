@@ -63,6 +63,24 @@ func TestReportCommandError_ExitCodes(t *testing.T) {
 	}
 }
 
+// wrapsReport reads like the structured error in it and holds the cause beside it,
+// as the lock package's error for a host that kills a command does.
+type wrapsReport struct{ report, cause error }
+
+func (w wrapsReport) Error() string   { return w.report.Error() }
+func (w wrapsReport) Unwrap() []error { return []error{w.report, w.cause} }
+
+func TestReportCommandError_PrintsAStructuredErrorOnce(t *testing.T) {
+	prev := prettyMode
+	prettyMode = true
+	t.Cleanup(func() { prettyMode = prev })
+	report := errors.New(errors.ErrLockFailed, "Couldn't share the lock on dev: the host killed the command (exit 137)", "Try again.")
+	_, want := runCaptured(t, func() { reportCommandError(report) })
+	_, got := runCaptured(t, func() { reportCommandError(wrapsReport{report, context.Canceled}) })
+	require.Contains(t, want, report.Message)
+	assert.Equal(t, want, got)
+}
+
 // Ctrl+C while rr run waits for a held lock stops the wait; the run fails
 // with an INTERRUPTED error that exits 130, and the command never runs.
 func TestRun_InterruptedLockWaitExits130(t *testing.T) {

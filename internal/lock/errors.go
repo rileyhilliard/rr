@@ -49,6 +49,9 @@ func (w Wait) advice(hostName string) string {
 	case WaitInLine:
 		return "Wait for its turn. 'rr ps' lists the runs in line."
 	case WaitLockBusy:
+		if w.busy != nil {
+			return "Try again. If it keeps happening, the host may be out of memory."
+		}
 		return w.mutex.advice(hostName)
 	}
 	if w.Slots > 1 {
