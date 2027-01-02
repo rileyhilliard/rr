@@ -3,8 +3,10 @@ package sync
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,6 +61,40 @@ func TestPullInPlace_SameDirCopiesNothing(t *testing.T) {
 	copied, err = PullInPlace(context.Background(), src, PullOptions{Patterns: []config.PullItem{{Src: "a.xml", Dest: "./"}}, DefaultDest: "."}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, copied)
+}
+
+// A shell goes up from where a link leads, and so does a pull from a host.
+func TestPullInPlace_FindsWhatAShellWould(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "[app]") // not a wildcard, because it isn't in the pattern
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	for _, file := range []string{"result.xml", "reports/result.xml", "reports/web/a.xml", "reports/api/a.xml", "reports/api/b.xml"} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(src, file)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(src, file), []byte(file), 0o644))
+	}
+	require.NoError(t, os.Symlink("reports/web", filepath.Join(src, "current")))
+
+	for _, pattern := range []string{
+		"result.xml", "/result.xml", "./reports//result.xml", "reports/../result.xml",
+		"current/a.xml", "current/../result.xml", "current/../*.xml", "current/../*/a.xml", "current/../../result.xml",
+		"cur*/../result.xml", "*/*/a.xml", "reports/a?i/[ab].xml", "reports/w*/", "nothing/../result.xml", "nothing*/a.xml", "result.xml/a",
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			script := `for f in ` + strings.TrimPrefix(pattern, "/") + `; do [ -e "$f" ] && (cd -P "$(dirname "$f")" && echo "$(pwd -P)/$(basename "$f")"); done; :`
+			shell := exec.Command("sh", "-c", script)
+			shell.Dir = src
+			out, err := shell.Output()
+			require.NoError(t, err)
+			var got []string
+			for _, file := range inPlaceSources(src, pattern) {
+				resolved, err := filepath.EvalSymlinks(filepath.Dir(filepath.Clean(file)))
+				require.NoError(t, err)
+				got = append(got, filepath.Join(resolved, filepath.Base(file)))
+			}
+			assert.ElementsMatch(t, strings.Fields(string(out)), got)
+		})
+	}
 }
 
 func TestPullInPlace_MissingFileFails(t *testing.T) {
