@@ -60,12 +60,12 @@ func (j joining) command(cfg config.LockConfig) string {
 		isOurs := fmt.Sprintf(`case "$n" in (*-r%s) printf '%%s\n' "$n";; esac`, dirHash(j.configDir))
 		comingBack = fmt.Sprintf("q=%q\n[ -z \"$(%s)\" ] || exit %d", queueDir(cfg), eachTicket(isOurs, ":"), exitSameDir)
 	}
-	prepare := onLock(cfg) + fmt.Sprintf(`key=%s; dir=%s; slots=%d; same_dir=%d; group=%s; run="$scratch/run"
+	prepare := onLock(cfg) + fmt.Sprintf(`key=%s; dir=%s; folded=%s; slots=%d; same_dir=%d; group=%s; run="$scratch/run"
 %s
 mkdir "$scratch" "$run" && printf '%%s\n' %s > "$run/info.json" && printf '%%s\n' "$dir" > "$run/dir" && ( cd "$run" && {
 %s
 } ) || { echo "cannot write a run in $base" >&2; exit "$failed"; }`,
-		dirKey(j.dir), util.ShellQuote(j.dir), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
+		dirKey(j.dir), util.ShellQuote(j.dir), util.ShellQuote(foldCase(j.dir)), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
 		joinPreparation, util.ShellQuote(string(j.infoJSON)), keyCommand)
 	return withMutexAfter(cfg, prepare, joinFunctions+fmt.Sprintf(`
 if [ -f "$lock/shared" ] && has_no_runs; then close_lock ''; fi
@@ -116,7 +116,7 @@ const joinFunctions = `check_lock() {
 }
 runs_in_the_way() {
 	ls "$lock/runs" | while IFS= read -r name; do
-		if other=$(cat "$lock/runs/$name/dir" 2>/dev/null) && ! overlaps "$dir" "$other"; then continue; fi
+		if other=$(fold_case 2>/dev/null < "$lock/runs/$name/dir") && ! overlaps "$folded" "$other"; then continue; fi
 		echo "$name"
 	done
 }

@@ -29,11 +29,26 @@ func claimedDir(conn *host.Connection, dir string) string {
 	return strings.TrimSuffix(dir, "/") + "/."
 }
 
+// foldCase is dir for comparing it with another one, without regard to ASCII
+// case. On a disk that ignores case, App and app are one directory, and as long
+// as it doesn't exist, the host has only the spelling in the config to go by. On
+// a disk that tells them apart, two runs in such directories take turns without
+// need, which does no harm.
+func foldCase(dir string) string {
+	folded := []byte(dir)
+	for i, c := range folded {
+		if 'A' <= c && c <= 'Z' {
+			folded[i] = c - 'A' + 'a'
+		}
+	}
+	return string(folded)
+}
+
 // dirKey is the name of a run's directory in rr.lock/runs/: a hash of the
-// directory it claims (see claimedDir). So no two runs of one directory fit in
-// there.
+// directory it claims (see claimedDir), whatever its case. So no two runs of one
+// directory fit in there.
 func dirKey(dir string) string {
-	sum := sha256.Sum256([]byte(dir))
+	sum := sha256.Sum256([]byte(foldCase(dir)))
 	return hex.EncodeToString(sum[:16])
 }
 

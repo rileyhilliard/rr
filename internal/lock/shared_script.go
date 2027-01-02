@@ -58,7 +58,9 @@ func silentFor(staleAfter time.Duration) string {
 // taking it over.
 //
 // overlaps says whether directories $1 and $2 are the same, or one is inside the
-// other.
+// other. Both have to be folded. fold_case does that to its input, as foldCase
+// does. It reads a run's dir file itself, in place of a cat, so that it takes no
+// extra process per run.
 //
 // free_slot sets slot to the lowest one below $1 that no run has.
 //
@@ -85,6 +87,7 @@ last_sign() {
 }
 is_holder() { [ -d "$run" ] && [ "$(head -c "$limit" "$run/info.json" 2>/dev/null)" = "$holder" ]; }
 is_active() { [ -f "$run/info.json" ] && [ ! -e "$run/retired" ] && is_holder; }
+fold_case() { LC_ALL=C tr 'A-Z' 'a-z'; }
 overlaps() {
 	case "${1%/}/" in ("${2%/}/"*) return 0;; esac
 	case "${2%/}/" in ("${1%/}/"*) return 0;; esac

@@ -375,7 +375,7 @@ tasks:
 
 - Subtasks whose `pull:` paths could be the same files don't run together on a host, and rr warns when that held one back. Put `{shard}` before the first wildcard: `reports/{shard}/*.xml`, not `reports/*-{shard}.xml`.
 - `$RR_SLOT` is the subtask's own slot. Use it for ports and databases.
-- `--repeat` runs overlap too. Add `--exclusive` when a command can't run beside itself, or `exclusive: true` on the task.
+- `--repeat` runs overlap too. Add `--exclusive` when a command can't run beside itself, or `exclusive: true` on the task. Repeats of a task with `pull:` take turns on a host, and nothing is pulled.
 
 ### Log Storage
 

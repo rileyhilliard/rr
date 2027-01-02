@@ -86,6 +86,8 @@ func TestDirsOverlap(t *testing.T) {
 	}{
 		{"same", "/a/b", "/a/b", true},
 		{"inside", "/a/b/c", "/a/b", true},
+		{"same in another case", "/a/Repo", "/A/repo", true},
+		{"inside in another case", "/a/Repo/c", "/a/repo", true},
 		{"siblings", "/a/b", "/a/c", false},
 		{"sibling with the other's name in front", "/a/bc", "/a/b", false},
 		{"root is around everything", "/", "/a", true},

@@ -769,7 +769,7 @@ tasks:
     run: mkdir -p "/tmp/app-$RR_SLOT" && TMPDIR="/tmp/app-$RR_SLOT" go test ./cmd/... {args}
 ```
 
-- **`setup` and `setup_commands` have to cover every slot.** `setup` runs once per host and run, not once per slot, so the one above creates all the databases. It can run while other runs are testing, so let it only create what's missing. Migrate or reset a database in the task's `run`, where it's the slot's own.
+- **`setup` and `setup_commands` have to cover every slot.** `setup` runs once per host and run, not once per slot, so the one above creates all the databases. In a parallel run its `RR_SLOTS` is always the host's `slots`, even when the first subtask there is exclusive. It can run while other runs are testing, so let it only create what's missing. Migrate or reset a database in the task's `run`, where it's the slot's own.
 - **A slot keeps what its last run left.** The next run in slot 1 finds the same database and temp directory, so clean up at the start of a run.
 - **Tasks in a `parallel` group under `depends` share one slot**, because the whole chain is one run. Give each one an offset, such as `$((5400 + RR_SLOT * 10))` and `$((5401 + RR_SLOT * 10))`.
 - **Without a lock the numbers mean nothing.** With `lock.enabled: false`, or for a local run without a [local host](#local-host), they're always 0 and 1.
@@ -820,7 +820,7 @@ A free slot isn't always enough. These runs take turns, however many slots are f
 
 | Runs | Why |
 |------|-----|
-| Two runs that use the same directory on the host, or one inside the other's | A sync would change files while the other run is testing them |
+| Two runs that use the same directory on the host, or one inside the other's. Upper and lower case count as the same | A sync would change files while the other run is testing them |
 | Runs from machines with different `slots` for the host, `slots: 1` included | The first run on an empty host sets the number, and the others wait until it's empty again |
 | A run of an rr without slots, and any other run | It needs the host to itself |
 | An exclusive run, and any other run | The same |
@@ -860,7 +860,7 @@ A command with `{shard}` in it has to say the whole split itself, so this one sp
 
 rr can't see a file that two subtasks write and neither pulls. Name it after the shard or the slot.
 
-`--repeat` runs the same command many times in one directory, so its repeats overlap too. Add `--exclusive` if the command can't run beside itself.
+`--repeat` runs the same command many times in one directory, so its repeats overlap too. Add `--exclusive` if the command can't run beside itself. A task's `pull:` isn't fetched with `--repeat`. Repeats of a task that has one take turns on a host, so that they don't overwrite each other's files.
 
 ### See who has a host
 
@@ -941,7 +941,7 @@ tasks:
 | `require` | list | no | Tools that must exist for this task. |
 | `pull` | list | no | Files to download from the remote after the task runs (see [Pulling files back](#pulling-files-back)). On a parallel task itself it has no effect and warns; set it on the subtasks. |
 | `fail_fast` | bool | no | Stop all tasks on first failure (parallel/depends tasks). |
-| `max_parallel` | int | no | Limit concurrent tasks, over all hosts together (parallel and sharded tasks only). |
+| `max_parallel` | int | no | Limit concurrent tasks, over all hosts together (parallel and sharded tasks, and a `run` or `steps` task with `--repeat`). |
 | `exclusive` | bool | no | The task needs its host to itself. Only matters on hosts with `slots` above 1. See [Take the whole host](#take-the-whole-host). |
 | `shards` | int | no | Split a run of the whole task into this many commands over the hosts. See [Sharded task](#sharded-task). |
 | `shard_with_args` | bool | no | Split runs with arguments too. Without it, arguments keep the run whole. Needs `shards`. |

@@ -93,7 +93,7 @@ tasks:
 ```
 
 - `RR_SLOT` (from 0) is a number that nothing else on the host has at the same time. `RR_SLOTS` is how many there are, and 1 in an exclusive run. Every command has both, on every host and before any setup, and they win over `env:`. Without a lock they're 0 and 1 and mean nothing.
-- `setup:` runs once per host and run, so it has to prepare slots 0 to `RR_SLOTS - 1`. Other runs may be testing meanwhile: only create what's missing.
+- `setup:` runs once per host and run, so it has to prepare slots 0 to `RR_SLOTS - 1`. In a parallel run its `RR_SLOTS` is always the host's `slots`. Other runs may be testing meanwhile: only create what's missing.
 - Tasks of a `parallel` group under `depends` share one slot. Add an offset per task.
 - These take turns even with slots free: runs that use the same directory on the host (the same checkout, `rr exec` included, worktrees with `worktree_isolation: false`, or a `dir` without `${PROJECT}`), runs whose machines have another `slots` number for the host, and runs of an rr that doesn't know slots. So set the same number everywhere, after updating rr on every machine.
 - To pick N, run the suite alone and read `load` in the result (`cpu_peak_pct`, `mem_peak_pct`). Start with 2.

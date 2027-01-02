@@ -130,6 +130,8 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 	}{
 		{"free host", func(sharing) {}, joined, map[string][]int{repoDir: {0}}},
 		{"a free slot", func(s sharing) { s.join(otherDir, 2) }, joined, map[string][]int{otherDir: {0}, repoDir: {1}}},
+		{"its directory is in use in another case", func(s sharing) { s.join("/srv/rr/Repo", 2) }, joinSameDir, map[string][]int{"/srv/rr/Repo": {0}}},
+		{"one inside its directory is, in another case", func(s sharing) { s.join("/srv/rr/Repo/Sub", 2) }, joinSameDir, map[string][]int{"/srv/rr/Repo/Sub": {0}}},
 		{"no free slot", func(s sharing) { s.join("/srv/rr/a", 2); s.join("/srv/rr/b", 2) }, joinFull, full},
 		{"a slot given back in the middle", func(s sharing) {
 			first := s.join("/srv/rr/a", 2)
@@ -200,6 +202,19 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The case of its own directory doesn't matter either.
+func TestJoinShared_IgnoresTheCaseOfItsDirectory(t *testing.T) {
+	inEachShell(t, func(t *testing.T, shell string) {
+		s := newSharing(t, shell)
+		s.join(repoDir, 2)
+
+		_, result, err := s.try("/srv/rr/Repo/Sub", 2)
+
+		require.NoError(t, err)
+		assert.Equal(t, joinSameDir, result)
+	})
 }
 
 // One run has the whole host, or an older rr is between its mkdir and its claim.

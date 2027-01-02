@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,4 +102,31 @@ func TestRealDir_Unknown(t *testing.T) {
 		require.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
 		assert.Contains(t, err.Error(), `Couldn't tell which directory "app" is on dev`)
 	})
+}
+
+// Two projects whose names differ only in case start together on a new host.
+// Their directory isn't there yet, so nothing tells whether it's one or two.
+func TestSameDir_WhateverTheCase(t *testing.T) {
+	home := homeWith(t)
+	cfg, _ := freeLocalLock(t, time.Second)
+	hold(t, cfg, slotsIn("~/x/Cold0", 3))
+
+	other := slotsIn("~/x/cold0", 3)
+	wait := refused(t, cfg, other)
+	assert.Equal(t, WaitSameDir, wait.Reason)
+	require.NotNil(t, wait.Conflict)
+	assert.Equal(t, "~/x/Cold0", wait.Conflict.Dir)
+	assert.Zero(t, freeSlotsFor(t, cfg, other))
+	assert.NoDirExists(t, filepath.Join(home, "x"), "rr doesn't make a directory to find that out")
+	assert.Equal(t, dirKey("/x/Cold0"), dirKey("/x/cold0"))
+
+	hold(t, cfg, slotsIn("~/x/cold1", 3)) // another directory still gets in
+}
+
+// A run in line for a directory keeps its turn before one with another spelling.
+func TestSameDir_WhateverTheCaseInLine(t *testing.T) {
+	cfg, _ := freeLocalLock(t, time.Second)
+	hold(t, cfg, slotsIn("/srv/rr/other", 3))
+	lineUp(t, cfg, nil, slotsIn("/srv/rr/Cold0", 3))
+	assert.Equal(t, WaitInLine, refused(t, cfg, slotsIn("/srv/rr/cold0", 3)).Reason)
 }

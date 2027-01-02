@@ -35,7 +35,7 @@ func (l *Lock) GuardRemoval(target, script string, inUse int) string {
 	// The mutex functions exit with $mutex_busy when they don't get it in time.
 	return withMutexAfter(l.cfg, fmt.Sprintf("mutex_busy=%d", inUse), onRun(l.cfg, dir, holder)+
 		guardFunctions+fmt.Sprintf(`
-is_active && target=$(real_dir %[1]s) && is_unused "$target" || %[2]s
+is_active && target=$(real_dir %[1]s) && target=$(printf '%%s\n' "$target" | fold_case) && is_unused "$target" || %[2]s
 (
 %[3]s
 )`, target, refuse, script))
@@ -43,17 +43,17 @@ is_active && target=$(real_dir %[1]s) && is_unused "$target" || %[2]s
 
 // guardFunctions are what GuardRemoval needs besides sharedFunctions.
 //
-// is_unused says whether nobody would miss the directory $1. A run being taken
-// over counts, since its command may still be going, and so does one whose
-// directory can't be read: it could be anywhere. Directories inside this run's
-// own are its own business.
+// is_unused says whether nobody would miss the directory $1, which has to be
+// folded (see overlaps). A run being taken over counts, since its command may
+// still be going, and so does one whose directory can't be read: it could be
+// anywhere. Directories inside this run's own are its own business.
 const guardFunctions = realDirFunction + `
 is_unused() {
-	own=$(cat "$run/dir") || return 1
+	own=$(fold_case < "$run/dir") || return 1
 	case "${own%/}/" in ("${1%/}/"*) return 1;; esac
 	names=$(ls "$lock/runs") || return 1
 	printf '%s\n' "$names" | ( while IFS= read -r name; do
 		[ "$name" = "$key" ] && continue
-		other=$(cat "$lock/runs/$name/dir") && ! overlaps "$1" "$other" || exit 1
+		other=$(fold_case < "$lock/runs/$name/dir") && ! overlaps "$1" "$other" || exit 1
 	done )
 }`

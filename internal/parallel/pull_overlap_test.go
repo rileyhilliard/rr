@@ -15,6 +15,7 @@ func TestPullsOverlap(t *testing.T) {
 		want bool
 	}{
 		{"same file", "report.xml", "report.xml", true},
+		{"same file in another case", "Report.xml", "report.xml", true},
 		{"two files", "a.xml", "b.xml", false},
 		{"file in a pulled directory", "reports", "reports/a.xml", true},
 		{"two directories with a common prefix", "reports", "reports-old", false},
@@ -25,6 +26,7 @@ func TestPullsOverlap(t *testing.T) {
 		{"the whole project", ".", "report.xml", true},
 
 		{"wildcard over the file", "reports/*.xml", "reports/a.xml", true},
+		{"wildcard over the file in another case", "Reports/*.xml", "reports/a.xml", true},
 		{"wildcard in another directory", "reports/*.xml", "coverage/a.xml", false},
 		{"wildcard inside a pulled directory", "reports/*.xml", "reports", true},
 		{"directory with a name the wildcard's begins with", "reports/*.xml", "report", false},

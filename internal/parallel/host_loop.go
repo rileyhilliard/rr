@@ -22,7 +22,7 @@ var errNothingLeft = stderrors.New("no task left for this host")
 // placeSettleTime is how long a max_parallel place has to stay free before a host
 // that had nothing to do goes for it. The host that freed the place usually
 // takes its next task right away, and losing the place would make it give up
-// its lock and sync again.
+// its lock and wait for it again.
 const placeSettleTime = 50 * time.Millisecond
 
 // run connects to the host and runs tasks on it until none is left for it, the
@@ -116,12 +116,17 @@ func (w *hostWorker) awaitWork(ctx context.Context) (next hold, ok bool) {
 	return next, false
 }
 
-// lockForWork takes the host's lock the way w.hold says. Another host steps in
-// while this one waits. It returns errNothingLeft like waitWhileNeeded.
+// lockForWork takes the host's lock the way w.hold says, and sees what's left of
+// an earlier sync. Another host steps in while this one waits. It returns
+// errNothingLeft like waitWhileNeeded.
 func (w *hostWorker) lockForWork(ctx context.Context) error {
-	return w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
+	err := w.waitWhileNeeded(ctx, func(waitCtx context.Context) error {
 		return w.acquireLock(waitCtx, func() { w.heldUp(ctx) })
 	})
+	if err != nil {
+		return err
+	}
+	return w.recheckSync()
 }
 
 // letOthersIn gives the host to runs of other directories that wait for it,
@@ -139,7 +144,10 @@ func (w *hostWorker) letOthersIn(ctx context.Context) (yielded bool, err error) 
 		yielded, err = w.yieldLock(waitCtx, func() { w.heldUp(ctx) })
 		return err
 	})
-	return yielded, err
+	if !yielded || err != nil {
+		return yielded, err
+	}
+	return true, w.recheckSync()
 }
 
 // heldUp leaves the pending tasks to other hosts while this one waits for its

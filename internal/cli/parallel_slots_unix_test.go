@@ -19,11 +19,7 @@ func runOnSlots(t *testing.T, slots, pull string) (events []PhaseEvent, projectD
 	withStructuredOutput(t)
 	projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
 	t.Chdir(projectDir)
-	global := filepath.Join(os.Getenv("HOME"), ".rr", "config.yaml")
-	config, err := os.ReadFile(global)
-	require.NoError(t, err)
-	withSlots := strings.Replace(string(config), "    local: true\n", "    local: true\n"+slots, 1)
-	require.NoError(t, os.WriteFile(global, []byte(withSlots), 0o644))
+	configureDev(t, slots)
 	// Each shard waits for the other one, if they can run together.
 	project := `version: 1
 hosts: [dev]
@@ -37,11 +33,22 @@ tasks:
 `
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".rr.yaml"), []byte(project), 0o644))
 
+	var err error
 	_, stderr := runCaptured(t, func() {
 		_, err = RunParallelTask(ParallelTaskOptions{TaskName: "suite", Shards: 2, NoLogs: true})
 	})
 	require.NoError(t, err, stderr)
 	return parseEvents(t, stderr), projectDir
+}
+
+// configureDev adds settings to the host dev of writeMachineLockConfigs.
+func configureDev(t *testing.T, settings string) {
+	t.Helper()
+	global := filepath.Join(os.Getenv("HOME"), ".rr", "config.yaml")
+	config, err := os.ReadFile(global)
+	require.NoError(t, err)
+	changed := strings.Replace(string(config), "    local: true\n", "    local: true\n"+settings, 1)
+	require.NoError(t, os.WriteFile(global, []byte(changed), 0o644))
 }
 
 // slotsOf lists the slot each of entries names, lowest first, and checks they
@@ -106,4 +113,49 @@ func TestRunParallelTask_WarnsWhenPullsKeepShardsApart(t *testing.T) {
 	pulled, err := filepath.Glob(filepath.Join(projectDir, "out", "*", "report-*.txt"))
 	require.NoError(t, err)
 	assert.NotEmpty(t, pulled)
+}
+
+// Repeats share a directory and fill the slots, except where the task's own config
+// says that they can't.
+func TestRunTaskRepeated_WhichRepeatsOverlap(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string // of the task
+		overlap  bool
+	}{
+		{"nothing keeps them apart", "", true},
+		{"max_parallel", "    max_parallel: 1\n", false},
+		{"they write the files of its pull", "    pull: [{src: report.xml, dest: out}]\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			projectDir, lockCfg := writeMachineLockConfigs(t, "[dev]")
+			t.Chdir(projectDir)
+			configureDev(t, "    slots: 3\n")
+			// The one that makes the directory waits a while for another to find it.
+			project := `version: 1
+hosts: [dev]
+lock: {timeout: 1m, dir: ` + lockCfg.Dir + `}
+tasks:
+  probe:
+    shards: 2
+` + tt.settings + `    run: |
+      echo {shard}/{shards} >> ran.log; echo x > report.xml; if mkdir alone 2>/dev/null; then i=0; until [ -e overlapped ] || [ $i -ge 10 ]; do sleep 0.05; i=$((i+1)); done; rmdir alone; else touch overlapped; fi
+`
+			require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".rr.yaml"), []byte(project), 0o644))
+
+			var err error
+			_, stderr := runCaptured(t, func() { _, err = runTaskRepeated("probe", nil, 3, "", "", nil, false, nil) })
+
+			require.NoError(t, err, stderr)
+			assert.Equal(t, "1/1\n1/1\n1/1", readTrimmed(t, filepath.Join(projectDir, "ran.log")))
+			_, err = os.Stat(filepath.Join(projectDir, "overlapped"))
+			assert.Equal(t, tt.overlap, err == nil)
+			assert.NoDirExists(t, filepath.Join(projectDir, "out"), "repeats pull nothing")
+			for _, ev := range parseEvents(t, stderr) {
+				assert.NotEqual(t, "pull", ev.Phase, "and say nothing about it: %v", ev.Details)
+			}
+		})
+	}
 }

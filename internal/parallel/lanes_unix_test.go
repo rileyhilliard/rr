@@ -487,6 +487,7 @@ func TestLanes_PullsOfDifferentFilesRunTogether(t *testing.T) {
 		tasks[i].Command = log.during(tasks[i].Name, log.started(3))
 	}
 	result := f.run(t.Context(), Config{
+		AfterTask:      func(context.Context, TaskInfo, TaskResult) {},
 		OnPullsOverlap: func(task, _ string) { t.Errorf("%s was kept apart", task) },
 	}, []string{"a"}, tasks...)
 	assert.Equal(t, 3, result.Passed)
