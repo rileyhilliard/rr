@@ -9,10 +9,8 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"golang.org/x/text/cases"
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // claimedDir is what a run on conn claims of dir, the directory it works in as the
@@ -31,21 +29,10 @@ func claimedDir(conn *host.Connection, dir string) string {
 	return strings.TrimSuffix(dir, "/") + "/."
 }
 
-// foldName is dir for comparing it with another one. Two names that some disk
-// takes for the same are the same here: App and app, or é as one character and as
-// an e with an accent. As long as the directory doesn't exist, the host has only
-// the spelling in the config to go by. On a disk that tells them apart, two runs
-// in such directories take turns without need, which does no harm.
-func foldName(dir string) string {
-	// Upper case first, because Fold leaves small Cherokee letters alone.
-	folded := cases.Fold().String(strings.ToUpper(norm.NFKD.String(dir)))
-	return norm.NFKD.String(folded)
-}
-
 // dirKey is the name of a run's directory in rr.lock/runs/: a hash of the
-// directory it claims (see claimedDir), however it is spelled (see foldName). So no two runs of one
+// directory it claims (see claimedDir), however it is spelled. So no two runs of one
 // directory fit in there.
 func dirKey(dir string) string {
-	sum := sha256.Sum256([]byte(foldName(dir)))
+	sum := sha256.Sum256([]byte(util.FoldPath(dir)))
 	return hex.EncodeToString(sum[:16])
 }

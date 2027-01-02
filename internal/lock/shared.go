@@ -15,6 +15,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock/script"
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // share is a run's place on a shared host.
@@ -57,7 +58,7 @@ func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, sl
 		return nil, joinBusy, serializeError(err)
 	}
 	join := script.Joining{
-		Key: dirKey(dir), Dir: dir, FoldedDir: foldName(dir),
+		Key: dirKey(dir), Dir: dir, FoldedDir: util.FoldPath(dir),
 		Info: infoJSON, Group: groupJSON, Slots: slots, MakeJobKey: keyCommand,
 	}
 	if !resuming {

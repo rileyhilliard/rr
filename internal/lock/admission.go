@@ -6,6 +6,8 @@ package lock
 import (
 	"slices"
 	"strings"
+
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // request is what a run wants from a host.
@@ -144,13 +146,13 @@ func (s *hostState) inUse(dir string) bool {
 }
 
 // dirsOverlap reports whether two directories are the same, or one is inside
-// the other, however they are spelled (see foldName). Both are absolute and resolved.
+// the other, however they are spelled (see util.FoldPath). Both are absolute and resolved.
 // An empty one is unknown, and overlaps nothing.
 func dirsOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
 	// The slash at the end keeps /a/bc out of /a/b.
-	a, b = strings.TrimSuffix(foldName(a), "/")+"/", strings.TrimSuffix(foldName(b), "/")+"/"
+	a, b = strings.TrimSuffix(util.FoldPath(a), "/")+"/", strings.TrimSuffix(util.FoldPath(b), "/")+"/"
 	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }

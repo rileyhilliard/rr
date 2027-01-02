@@ -16,6 +16,7 @@ func TestPullsOverlap(t *testing.T) {
 	}{
 		{"same file", "report.xml", "report.xml", true},
 		{"same file in another case", "Report.xml", "report.xml", true},
+		{"same file in another Unicode form", "caf\u00e9.xml", "cafe\u0301.xml", true},
 		{"two files", "a.xml", "b.xml", false},
 		{"file in a pulled directory", "reports", "reports/a.xml", true},
 		{"two directories with a common prefix", "reports", "reports-old", false},

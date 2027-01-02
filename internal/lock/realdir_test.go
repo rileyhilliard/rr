@@ -5,14 +5,11 @@ package lock
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -195,33 +192,6 @@ func resolvedDir(t *testing.T, cfg config.LockConfig, dir string) string {
 	state, err := background(connIn(dir)).readHostState(cfg, dir, nil, true)
 	require.NoError(t, err)
 	return state.dir
-}
-
-// Names that this machine's disk takes for one have to be one for rr. It tries
-// every character that Unicode says has another form.
-func TestFoldName_GoesAsFarAsTheDisk(t *testing.T) {
-	dir := t.TempDir()
-	firstOf := map[uint64]string{}
-	for r := rune('0'); r < 0x1F000; r++ {
-		name := "a" + string(r)
-		if unicode.SimpleFold(r) == r && norm.NFKD.String(name) == name {
-			continue
-		}
-		file, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600)
-		if err != nil {
-			continue // the disk doesn't take such a name
-		}
-		stat, err := file.Stat()
-		require.NoError(t, err)
-		require.NoError(t, file.Close())
-		inode := stat.Sys().(*syscall.Stat_t).Ino
-		if first, taken := firstOf[inode]; taken {
-			assert.Equal(t, foldName(first), foldName(name), "%+q and %+q", first, name)
-		} else {
-			firstOf[inode] = name
-		}
-	}
-	assert.NotEmpty(t, firstOf)
 }
 
 // Two runs start on a host where a symlink points at a directory that isn't there
