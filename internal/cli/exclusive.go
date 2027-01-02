@@ -28,6 +28,18 @@ func addExclusiveFlag(cmd *cobra.Command, exclusive **bool) {
 		})
 }
 
+// exclusiveHelp says in a task's --help that its run needs the host to itself,
+// or is empty when it doesn't.
+func exclusiveHelp(tasks map[string]config.TaskConfig, name string) string {
+	switch {
+	case tasks[name].Exclusive:
+		return "\nExclusive: waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
+	case config.RunIsExclusive(tasks, name):
+		return "\nExclusive, because a dependency is: waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
+	}
+	return ""
+}
+
 // exclusiveOr is what --exclusive said, or configured when it wasn't passed.
 func exclusiveOr(flag *bool, configured bool) bool {
 	if flag != nil {

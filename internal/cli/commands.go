@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/ui"
 	"github.com/spf13/cobra"
@@ -432,10 +433,13 @@ or sync. Only one host can be local.
 
 Pass --name with --ssh (or --local) to skip the wizard.
 
+A host takes one run at a time. --slots lets several use it at once.
+
 Examples:
   rr host add
   rr host add --skip-probe
   rr host add --name gpu-box --ssh gpu.local --tag gpu
+  rr host add --name runner --ssh runner.local --slots 4
   rr host add --local --name dev --tag fast`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return hostAdd(HostAddOptions{
@@ -476,7 +480,8 @@ var hostListCmd = &cobra.Command{
 	Short:   "List configured hosts",
 	Long: `List all hosts configured in ~/.rr/config.yaml.
 
-Shows each host's name, SSH connections and directory.
+Shows each host's name, SSH connections and directory, and its slots when it
+has more than one.
 
 Examples:
   rr host list
@@ -673,6 +678,7 @@ func init() {
 	hostAddCmd.Flags().BoolVar(&hostAddLocal, "local", false, "this machine: run in place in the project directory, no SSH or sync (needs --name)")
 	hostAddCmd.Flags().StringSliceVar(&hostAddTags, "tag", nil, "host tags (can be repeated)")
 	hostAddCmd.Flags().StringSliceVar(&hostAddEnv, "env", nil, "environment variables as KEY=VALUE (can be repeated)")
+	hostAddCmd.Flags().Func("slots", fmt.Sprintf("let `N` runs use the host at once, 1 to %d (default 1)", config.MaxSlots), setHostAddSlots)
 
 	// host list flags
 	hostListCmd.Flags().BoolVar(&hostListJSON, "json", false, "output in JSON format")

@@ -402,15 +402,15 @@ func validateLocalHost(name string, host Host) error {
 	return validateRequireList(fmt.Sprintf("host '%s'", name), host.Require)
 }
 
-// validateSlots checks a host's slots; nil means unset. An explicit 0 is
-// refused because other tools read it as "off" or "unlimited".
+// validateSlots checks that a host's slots is in range; nil means unset. An
+// explicit 0 is refused because other tools read it as "off" or "unlimited".
 func validateSlots(hostName string, slots *int) error {
-	if slots == nil || *slots >= 1 {
+	if slots == nil || ValidSlots(*slots) {
 		return nil
 	}
 	return errors.New(errors.ErrConfig,
-		fmt.Sprintf("host '%s' has slots: %d, but it needs to be 1 or more", hostName, *slots),
-		"Set it in ~/.rr/config.yaml to how many runs may use the host at once, or remove it for one at a time.")
+		fmt.Sprintf("host '%s' has slots: %d, but it needs to be a whole number from 1 to %d", hostName, *slots, MaxSlots),
+		"In ~/.rr/config.yaml, "+slotsAdvice)
 }
 
 // validateRemotePath checks for common remote path configuration mistakes.

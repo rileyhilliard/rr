@@ -39,11 +39,15 @@ func TestHostSlots(t *testing.T) {
 		{name: "unset is one", want: 1},
 		{name: "one", slots: "1", want: 1},
 		{name: "several", slots: "4", want: 4},
+		{name: "the most", slots: "1000", want: 1000},
+		{name: "one too many", slots: "1001", wantErr: "host 'runner' has slots: 1001, but it needs to be a whole number from 1 to 1000"},
+		{name: "the highest int", slots: "9223372036854775807", wantErr: "host 'runner' has slots: 9223372036854775807"},
+		{name: "more than an int holds", slots: "99999999999999999999", wantErr: "'hosts[runner]' slots is 1e+20, but it needs to be a whole number from 1 to 1000"},
 		{name: "zero", slots: "0", wantErr: "host 'runner' has slots: 0"},
 		{name: "negative", slots: "-2", wantErr: "host 'runner' has slots: -2"},
 		{name: "quoted", slots: `"2"`, want: 2},
 		{name: "no value", slots: "null", want: 1},
-		{name: "not a number", slots: "many", wantErr: `'hosts[runner]' slots is "many", but it needs to be a whole number, 1 or more`},
+		{name: "not a number", slots: "many", wantErr: `'hosts[runner]' slots is "many", but it needs to be a whole number from 1 to 1000`},
 		{name: "empty", slots: `""`, wantErr: `'hosts[runner]' slots is ""`},
 		{name: "a fraction", slots: "2.5", wantErr: "'hosts[runner]' slots is 2.5"},
 		{name: "a fraction under one", slots: "0.5", wantErr: "'hosts[runner]' slots is 0.5"},
@@ -62,6 +66,8 @@ func TestHostSlots(t *testing.T) {
 					require.Error(t, err)
 					assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
 					assert.Contains(t, err.Error(), tt.wantErr)
+					assert.Contains(t, err.Error(), "config.yaml, set slots to how many runs may use the host at once")
+					assert.NotContains(t, err.Error(), "YAML syntax")
 					return
 				}
 				require.NoError(t, err)

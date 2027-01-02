@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ var (
 	hostAddLocal bool
 	hostAddTags  []string
 	hostAddEnv   []string // KEY=VALUE pairs
+	hostAddSlots *int     // nil when --slots wasn't passed
 )
 
 // HostListOutput represents the JSON output for host list command.
@@ -51,6 +53,7 @@ type HostConfigInfo struct {
 	Dir        string            `json:"dir"`
 	Tags       []string          `json:"tags,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
+	Slots      int               `json:"slots,omitempty"` // only when it has more than one
 	IsDefault  bool              `json:"is_default"`
 }
 
@@ -62,8 +65,24 @@ type HostAddOptions struct {
 	SkipProbe bool   // Skip connection testing
 }
 
+// setHostAddSlots takes the value of --slots. hostAdd checks its range.
+func setHostAddSlots(value string) error {
+	slots, err := strconv.Atoi(value)
+	if err != nil {
+		return fmt.Errorf("it needs to be a whole number from 1 to %d", config.MaxSlots)
+	}
+	hostAddSlots = &slots
+	return nil
+}
+
 // hostAdd adds a new host to the global configuration.
 func hostAdd(opts HostAddOptions) error {
+	if hostAddSlots != nil && !config.ValidSlots(*hostAddSlots) {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("--slots is %d, but it needs to be a whole number from 1 to %d", *hostAddSlots, config.MaxSlots),
+			"Pass how many runs may use the host at once, or leave --slots out for one at a time.")
+	}
+
 	cfg, _, err := loadGlobalConfig()
 	if err != nil {
 		return err
@@ -142,8 +161,9 @@ func hostAdd(opts HostAddOptions) error {
 
 	// Add to config
 	cfg.Hosts[machine.name] = config.Host{
-		SSH: machine.sshHosts,
-		Dir: remoteDir,
+		SSH:   machine.sshHosts,
+		Dir:   remoteDir,
+		Slots: hostAddSlots,
 	}
 
 	// Save config
@@ -217,10 +237,11 @@ func hostAddNonInteractive(cfg *config.GlobalConfig, skipProbe bool) error {
 
 	// Build host config
 	hostConfig := config.Host{
-		SSH:  sshAliases,
-		Dir:  remoteDir,
-		Tags: hostAddTags,
-		Env:  envMap,
+		SSH:   sshAliases,
+		Dir:   remoteDir,
+		Tags:  hostAddTags,
+		Env:   envMap,
+		Slots: hostAddSlots,
 	}
 
 	// Add to config
@@ -233,13 +254,17 @@ func hostAddNonInteractive(cfg *config.GlobalConfig, skipProbe bool) error {
 
 	// Output result
 	if MachineMode() {
-		return WriteJSONSuccess(os.Stdout, map[string]interface{}{
+		data := map[string]interface{}{
 			"name":        hostAddName,
 			"ssh_aliases": sshAliases,
 			"dir":         remoteDir,
 			"tags":        hostAddTags,
 			"env":         envMap,
-		})
+		}
+		if hostAddSlots != nil {
+			data["slots"] = *hostAddSlots
+		}
+		return WriteJSONSuccess(os.Stdout, data)
 	}
 
 	fmt.Printf("%s Added host '%s'\n", ui.SymbolSuccess, hostAddName)
@@ -278,10 +303,10 @@ func findLocalHost(cfg *config.GlobalConfig) string {
 }
 
 // addLocalHost adds this machine to the global config as a local host and
-// saves it. It refuses a name that is taken or a second local host, and
-// validates the result before writing. Shared by `rr host add --local` and
-// `rr init`.
-func addLocalHost(cfg *config.GlobalConfig, name string, tags []string, env map[string]string) error {
+// saves it. settings are the host's tags, env and slots. It refuses a name that
+// is taken or a second local host, and validates the result before writing.
+// Shared by `rr host add --local` and `rr init`.
+func addLocalHost(cfg *config.GlobalConfig, name string, settings config.Host) error {
 	if name == "" {
 		return errors.New(errors.ErrConfig,
 			"Host name is required",
@@ -301,7 +326,8 @@ func addLocalHost(cfg *config.GlobalConfig, name string, tags []string, env map[
 	if cfg.Hosts == nil {
 		cfg.Hosts = make(map[string]config.Host)
 	}
-	cfg.Hosts[name] = config.Host{Local: true, Tags: tags, Env: env}
+	settings.Local = true
+	cfg.Hosts[name] = settings
 
 	if err := config.ValidateGlobal(cfg); err != nil {
 		delete(cfg.Hosts, name)
@@ -320,7 +346,7 @@ func printLocalHostNote() {
 	fmt.Println(ui.MutedStyle().Render("  machine joins their rotation. List hosts in 'hosts:' to control the order."))
 }
 
-// hostAddLocalFromFlags adds a local host from --name, --tag and --env.
+// hostAddLocalFromFlags adds a local host from --name, --tag, --env and --slots.
 func hostAddLocalFromFlags(cfg *config.GlobalConfig) error {
 	if hostAddSSH != "" || hostAddDir != "" {
 		return errors.New(errors.ErrConfig,
@@ -334,7 +360,7 @@ func hostAddLocalFromFlags(cfg *config.GlobalConfig) error {
 	}
 
 	envMap := parseHostEnv(hostAddEnv)
-	if err := addLocalHost(cfg, hostAddName, hostAddTags, envMap); err != nil {
+	if err := addLocalHost(cfg, hostAddName, config.Host{Tags: hostAddTags, Env: envMap, Slots: hostAddSlots}); err != nil {
 		return err
 	}
 
@@ -345,6 +371,9 @@ func hostAddLocalFromFlags(cfg *config.GlobalConfig) error {
 		}
 		if len(envMap) > 0 {
 			data["env"] = envMap
+		}
+		if hostAddSlots != nil {
+			data["slots"] = *hostAddSlots
 		}
 		return WriteJSONSuccess(os.Stdout, data)
 	}
@@ -360,7 +389,7 @@ func addLocalHostInteractive(cfg *config.GlobalConfig) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := addLocalHost(cfg, name, nil, nil); err != nil {
+	if err := addLocalHost(cfg, name, config.Host{Slots: hostAddSlots}); err != nil {
 		return "", err
 	}
 	fmt.Printf("%s Added local host '%s'\n", ui.SymbolSuccess, name)
@@ -613,6 +642,9 @@ func outputHostListJSON(cfg *config.GlobalConfig, hostOrder []string, globalPath
 			Env:        h.Env,
 			IsDefault:  name == output.DefaultHost,
 		}
+		if h.SlotCount() > 1 {
+			info.Slots = h.SlotCount()
+		}
 		output.Hosts = append(output.Hosts, info)
 	}
 
@@ -671,6 +703,9 @@ func outputHostListText(cfg *config.GlobalConfig, globalPath string) error {
 		// Directory
 		if h.Dir != "" {
 			fmt.Printf("  %s\n", dimStyle.Render("dir: "+h.Dir))
+		}
+		if h.SlotCount() > 1 {
+			fmt.Printf("  %s\n", dimStyle.Render(fmt.Sprintf("slots: %d", h.SlotCount())))
 		}
 		fmt.Println()
 	}

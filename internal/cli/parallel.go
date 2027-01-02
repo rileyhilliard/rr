@@ -1034,6 +1034,9 @@ func renderDryRunPlan(taskName string, originalRefs []string, subtasks []config.
 	for i := range tasks {
 		task := &tasks[i]
 		fmt.Printf("  %d. %s", i+1, task.Name)
+		if task.Exclusive {
+			fmt.Print(" (exclusive)")
+		}
 		if len(task.AllowedHosts) > 0 {
 			fmt.Printf(" (only on: %s)", strings.Join(task.AllowedHosts, ", "))
 		}

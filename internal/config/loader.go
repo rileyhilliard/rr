@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -184,7 +183,7 @@ func parseGlobalConfig(raw map[string]interface{}, path string) (*GlobalConfig, 
 	)); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
 			"Global config has some issues",
-			"Check the YAML syntax in "+path+" - something's not parsing right.")
+			decodeAdvice(err, path))
 	}
 
 	cfg.Warnings = unknownKeyWarnings(md.Unused, path)
@@ -624,10 +623,11 @@ func parseConfig(raw map[string]interface{}, path string) (*Config, error) {
 		pullItemDecodeHook(),
 		replacedCommandDecodeHook(),
 		localFallbackModeDecodeHook(),
+		taskExclusiveDecodeHook(),
 	)); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
 			"Config file has some issues",
-			"Check the YAML syntax in "+path+" - something's not parsing right.")
+			decodeAdvice(err, path))
 	}
 
 	cfg.Warnings = projectWarnings(raw, cfg, md.Unused, path)
@@ -704,41 +704,6 @@ func localFallbackModeDecodeHook() mapstructure.DecodeHookFunc {
 
 		return data, nil
 	}
-}
-
-// hostSlotsDecodeHook returns a decode hook that refuses a host whose slots
-// isn't a whole number. The decoder would make 2 of 2.5 and 1 of true.
-func hostSlotsDecodeHook() mapstructure.DecodeHookFunc {
-	return func(_ reflect.Type, to reflect.Type, data interface{}) (interface{}, error) {
-		settings, ok := data.(map[string]interface{})
-		if !ok || to != reflect.TypeOf(Host{}) {
-			return data, nil
-		}
-		for key, value := range settings {
-			if strings.EqualFold(key, "slots") && !isWholeNumber(value) { // the decoder ignores case too
-				if text, ok := value.(string); ok {
-					value = strconv.Quote(text)
-				}
-				return nil, fmt.Errorf("slots is %v, but it needs to be a whole number, 1 or more", value)
-			}
-		}
-		return data, nil
-	}
-}
-
-// isWholeNumber reports whether a YAML value is one, quoted or not. Nil is an
-// unset value, and passes.
-func isWholeNumber(value interface{}) bool {
-	switch v := value.(type) {
-	case nil, int:
-		return true
-	case float64:
-		return v == float64(int(v)) // not for .inf, or one too big for an int
-	case string:
-		_, err := strconv.ParseInt(v, 0, 0)
-		return err == nil
-	}
-	return false
 }
 
 // pullItemDecodeHook returns a decode hook that handles PullItem

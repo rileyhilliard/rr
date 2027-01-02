@@ -200,7 +200,7 @@ func (r *shardedRun) printWholeRun() error {
 			where = fmt.Sprintf("Runs once, on one host, because arguments usually select a few tests. Add --shards %d to split it, or set shard_with_args: true on the task.", r.task.Shards)
 		}
 	}
-	return printWholeDryRun(r.name, where, r.task, r.args, hosts, r.exclude)
+	return printWholeDryRun(r.name, where, r.task, r.args, hosts, r.exclude, exclusiveOr(r.exclusive, r.task.Exclusive))
 }
 
 // hostsAfterExclusion returns the hosts a whole run may use, or the error the
@@ -224,8 +224,9 @@ func (r *shardedRun) hostsAfterExclusion() ([]string, error) {
 }
 
 // printWholeDryRun shows the plan of a run that isn't split. hosts and excluded
-// are for --exclude-host, and empty without it.
-func printWholeDryRun(name, where string, task *config.TaskConfig, args, hosts, excluded []string) error {
+// are for --exclude-host, and empty without it. exclusive is whether the run
+// takes its host for itself.
+func printWholeDryRun(name, where string, task *config.TaskConfig, args, hosts, excluded []string, exclusive bool) error {
 	cmd, err := effectiveTaskCommand(task, args)
 	if err != nil {
 		return err
@@ -235,6 +236,9 @@ func printWholeDryRun(name, where string, task *config.TaskConfig, args, hosts, 
 		fmt.Printf("  $ %s\n", task.Setup)
 	}
 	fmt.Printf("  $ %s\n\n", cmd)
+	if exclusive {
+		fmt.Print("Exclusive: takes the whole host\n\n")
+	}
 	if len(hosts) > 0 {
 		fmt.Printf("Available hosts: %s\n", strings.Join(hosts, ", "))
 	}
@@ -256,7 +260,7 @@ func runWholeLocally(project *config.Config, opts ParallelTaskOptions) (int, err
 	if err != nil {
 		return 1, err
 	}
-	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine:", task, opts.Args, nil, opts.Exclude); err != nil {
+	if err := printWholeDryRun(opts.TaskName, "Runs whole on this machine:", task, opts.Args, nil, opts.Exclude, exclusiveOr(opts.Exclusive, task.Exclusive)); err != nil {
 		return 1, err
 	}
 	return 0, nil
