@@ -15,6 +15,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/lock/script"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 const staleAge = time.Minute
@@ -189,7 +190,7 @@ func TestTakeOverShared_LeavesTheNextRunAlone(t *testing.T) {
 				if commands++; commands != 3 {
 					return
 				}
-				require.Contains(t, cmd, "\nremove_run")
+				assert.Equal(t, "remove_run", sshtesting.LockCommand(cmd))
 				s.takeOver(gone, staleAge, script.StopJobs)
 				next := s.join(repoDir, 2)
 				if tt.retired {
