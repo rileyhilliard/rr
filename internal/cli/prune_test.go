@@ -256,19 +256,20 @@ func TestPruneJSON_ReportsUnprunedHosts(t *testing.T) {
 }
 
 func TestPruneCommand_FailsWhenAHostDoesNotAnswer(t *testing.T) {
-	withStructuredOutput(t)
 	writeGlobalConfig(t, "version: 1\nhosts:\n  a:\n    ssh: [rr-test-unreachable-a.invalid]\n    dir: ~/rr/${PROJECT}\n")
 	inProject(t, "version: 1\nhosts: [a]\n")
+	dir, err := os.Getwd()
+	require.NoError(t, err)
 
-	var err error
-	stdout, stderr := runCaptured(t, func() { err = pruneCommand(PruneOptions{DryRun: true}) })
-	code, ok := errors.GetExitCode(err)
-	require.True(t, ok, "got %v", err)
-	assert.Equal(t, 1, code)
+	rr := startRR(t, dir, "prune", "--dry-run")
+	var exit *exec.ExitError
+	require.ErrorAs(t, rr.wait(t, 30*time.Second), &exit)
+	assert.Equal(t, 1, exit.ExitCode())
+	stdout := rr.cmd.Stdout.(*lockedBuffer).String()
 	assert.Contains(t, stdout, `"success": false`)
 	assert.Contains(t, stdout, `"status": "failed"`)
 	assert.Contains(t, stdout, `"code": "RSYNC_FAILED"`)
-	assert.Empty(t, stderr)
+	assert.Empty(t, rr.stderr.String())
 }
 
 func TestPruneOutcomeJSON(t *testing.T) {
