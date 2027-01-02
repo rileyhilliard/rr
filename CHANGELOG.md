@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rr ps` lists every run on a host in `holders`, with `slots` and `free_slots`. `rr monitor` shows the slots in use and each run. Results and `lock` events have `slot` and `slots` on a host with more than one. (#388)
 - `rr unlock <host> --slot N` releases one run. Without `--slot` it still releases the whole host. (#388)
 - `rr doctor` warns when `lock.enabled: false` turns a host's `slots` off. (#388)
+- `rr host add --slots N` sets the number, and `rr host list` shows it. `rr tasks`, a task's `--help` and `--dry-run` show what runs exclusively. (#388)
+
+### Changed
+
+- A host with `slots` can be logged in to 20 times a minute for each slot, up to 100, before rr spreads logins out. Commands that wait for their login now go in the order they came, and the message says how many are ahead. (#388)
+- `logs.keep_runs` keeps every run that ended less than an hour ago, so the `log_file` in a result is still there when several runs finish together. (#388)
 
 ### Fixed
 
@@ -26,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rr sync`, `rr pull` and the sync of a run waited without end for a host that froze or dropped off the network. rr now gives up when the host hasn't answered for about a minute. Slow transfers and deletions aren't cut off. (#380)
 - On a `local: true` host, a killed rr could free the host while one of its commands was still running. That happened when it ran several `depends` tasks in parallel, because the lock had a record of only one. (#388)
 - A command that the host couldn't put on record, because its disk was full for example, ran anyway. Another run could then start on top of it. It fails with `LOCK_FAILED` now and doesn't start. (#388)
+- With `sync.worktree_isolation: false`, or a host `dir` without `${PROJECT}`, a run could test another checkout's version of a file when both had the same size and modification time. A sync that follows one from another checkout now compares checksums. (#388)
 
 ## [0.32.2] - 2026-12-30
 

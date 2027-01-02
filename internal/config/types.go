@@ -632,7 +632,8 @@ type LogsConfig struct {
 	// Default: ~/.rr/logs
 	Dir string `yaml:"dir" mapstructure:"dir"`
 
-	// KeepRuns is the number of recent runs to keep logs for.
+	// KeepRuns is the number of recent runs to keep logs for, by task name. Runs
+	// that ended less than an hour ago are kept whatever their number.
 	// Default: 10. Set to 0 to disable run-based cleanup.
 	KeepRuns int `yaml:"keep_runs" mapstructure:"keep_runs"`
 

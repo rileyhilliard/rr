@@ -82,7 +82,7 @@ func TestEstimateDurations_ForwardedArgsUseNoHistory(t *testing.T) {
 
 // A dry run shows what the scheduler goes by, and where each time comes from.
 func TestDryRun_ShowsHostEstimates(t *testing.T) {
-	orderProject(t, `  quick:
+	projectDir, _ := orderProject(t, `  quick:
     run: echo {args}
   slow:
     run: echo slow
@@ -90,7 +90,7 @@ func TestDryRun_ShowsHostEstimates(t *testing.T) {
     parallel: [quick, slow]
     forward_args: true
 `)
-	parallel.LoadHistory(config.ProjectBaseName()).Record([]parallel.TaskResult{
+	parallel.LoadHistory(filepath.Base(projectDir)).Record([]parallel.TaskResult{
 		{TaskName: "slow", Host: "dev", Duration: 40 * time.Second},
 		{TaskName: "quick", Host: "gone", Duration: 1500 * time.Millisecond},
 	})
