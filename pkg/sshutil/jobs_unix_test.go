@@ -189,9 +189,9 @@ func TestRecordedJob_Refused(t *testing.T) {
 	stream := func(c *Client, command string) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		var out bytes.Buffer
-		_, err := c.ExecStreamContext(ctx, command, &out, &out)
-		assert.Empty(t, out.String())
+		var stdout, stderr bytes.Buffer
+		_, err := c.ExecStreamContext(ctx, command, &stdout, &stderr)
+		assert.Empty(t, stdout.String()+stderr.String())
 		return err
 	}
 	tty := func(c *Client, command string) error {

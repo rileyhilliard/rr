@@ -162,7 +162,8 @@ func (j *recordedJob) leave() {
 
 // start is shell that puts the job on record under pid, a shell expression. It
 // runs refuse, with the reason in $why, when the key is gone or the job can't be
-// written down. It leaves the directory in $jobs, for stop to use.
+// written down. It leaves the directory in $jobs, for stop to use, and prints
+// nothing itself, since its output would pass for the command's.
 func (j *recordedJob) start(pid, refuse string) string {
 	if j == nil {
 		return "jobs=;"
@@ -172,9 +173,9 @@ func (j *recordedJob) start(pid, refuse string) string {
 		fmt.Fprintf(&cleanup, ` "$jobs/job.%s"`, name)
 	}
 	if cleanup.Len() > 0 {
-		cleanup.WriteString(";")
+		cleanup.WriteString(" 2>/dev/null;")
 	}
-	return fmt.Sprintf(`jobs=%q; why=; %s{ echo %s $(date +%%s) > "$jobs/job.%s"; } 2>/dev/null || why=%s; [ -e "$jobs/key.%s" ] || why=%s; [ -z "$why" ] || { rm -f "$jobs/job.%s"; %s; };`,
+	return fmt.Sprintf(`jobs=%q; why=; %s{ echo %s $(date +%%s) > "$jobs/job.%s"; } 2>/dev/null || why=%s; [ -e "$jobs/key.%s" ] || why=%s; [ -z "$why" ] || { rm -f "$jobs/job.%s" 2>/dev/null; %s; };`,
 		j.dir.Path, prefixed("rm -f", cleanup.String()), pid, j.name, unrecordedMark, j.dir.Key, refusedMark, j.name, refuse)
 }
 
