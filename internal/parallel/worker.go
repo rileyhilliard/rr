@@ -322,8 +322,7 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 	if opts == nil {
 		opts = &rrsync.SyncOptions{}
 	}
-	opts.HoldsLock = w.hostLock != nil
-	if w.hostLock.Shared() {
+	if w.hostLock != nil {
 		opts.GuardRemoval = w.hostLock.GuardRemoval
 	}
 	return opts

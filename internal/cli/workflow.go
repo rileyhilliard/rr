@@ -638,7 +638,7 @@ func resolveSyncConfig(ctx *WorkflowContext) config.SyncConfig {
 // the run lost meanwhile.
 func syncToHost(ctx *WorkflowContext, progress io.Writer, opts *rrsync.SyncOptions) error {
 	if ctx.Lock != nil {
-		opts.HoldsLock, opts.GuardRemoval = true, ctx.Lock.GuardRemoval
+		opts.GuardRemoval = ctx.Lock.GuardRemoval
 	}
 	return ctx.Lock.OrLost(rrsync.SyncWithOptions(ctx.Context(), ctx.Conn, ctx.WorkDir, resolveSyncConfig(ctx), progress, opts))
 }

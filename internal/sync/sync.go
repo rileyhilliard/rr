@@ -242,7 +242,7 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 		return err
 	}
 
-	if opts.HoldsLock && ctx.Err() == nil && cfg.PruneWorktreesEnabled() {
+	if opts.GuardRemoval != nil && ctx.Err() == nil && cfg.PruneWorktreesEnabled() {
 		return pruneAfterSync(conn, localDir, opts)
 	}
 

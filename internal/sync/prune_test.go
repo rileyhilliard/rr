@@ -209,12 +209,15 @@ func putRsyncOnPath(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// wholeHost is the RemovalGuard of a run that has the host to itself.
+func wholeHost(_, script string, _ int) string { return script }
+
 // The prune after a sync only warns when it fails, but not about a lost host.
 func TestSync_LostHostWhilePruning(t *testing.T) {
 	f := newPruneHost(t)
 	putRsyncOnPath(t)
 	f.conn.Client = lostHostClient{f.conn.Client.(*loginShellClient), listScript}
-	err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{HoldsLock: true})
+	err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{GuardRemoval: wholeHost})
 	assert.True(t, errors.IsCode(err, errors.ErrLock), "%v", err)
 }
 
@@ -227,11 +230,12 @@ func TestSync_PrunesOnlyWithTheLock(t *testing.T) {
 			gone := f.goneWorktree(t, "gone")
 			putRsyncOnPath(t)
 			var pruned []PrunedDir
+			opts := &SyncOptions{Pruned: func(p PrunedDir) { pruned = append(pruned, p) }}
+			if holdsLock {
+				opts.GuardRemoval = wholeHost
+			}
 
-			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{
-				HoldsLock: holdsLock,
-				Pruned:    func(p PrunedDir) { pruned = append(pruned, p) },
-			})
+			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, opts)
 
 			require.NoError(t, err)
 			if !holdsLock {
@@ -265,7 +269,6 @@ func TestSync_LeavesDirectoriesOfOtherRuns(t *testing.T) {
 			var warnings []SyncWarning
 
 			err := SyncWithOptions(t.Context(), f.conn, f.localDir, config.SyncConfig{}, nil, &SyncOptions{
-				HoldsLock: true,
 				GuardRemoval: func(target, script string, inUse int) string {
 					return fmt.Sprintf(tt.guard, target, inUse) + "\n" + script
 				},

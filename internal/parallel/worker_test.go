@@ -433,7 +433,7 @@ func TestHostWorker_SyncOptions(t *testing.T) {
 		name     string
 		cfg      Config
 		hostLock *lock.Lock
-		wantOpts rrsync.SyncOptions
+		wantIdle time.Duration
 		wantHost string
 	}{
 		{
@@ -443,7 +443,7 @@ func TestHostWorker_SyncOptions(t *testing.T) {
 				return &rrsync.SyncOptions{PruneIdleAfter: time.Hour}
 			}},
 			hostLock: &lock.Lock{},
-			wantOpts: rrsync.SyncOptions{PruneIdleAfter: time.Hour, HoldsLock: true},
+			wantIdle: time.Hour,
 			wantHost: "gpu-box",
 		},
 		{
@@ -453,7 +453,6 @@ func TestHostWorker_SyncOptions(t *testing.T) {
 			name:     "no options from the callback",
 			cfg:      Config{SyncOptions: func(string) *rrsync.SyncOptions { return nil }},
 			hostLock: &lock.Lock{},
-			wantOpts: rrsync.SyncOptions{HoldsLock: true},
 		},
 	}
 
@@ -461,7 +460,10 @@ func TestHostWorker_SyncOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			gotHost = ""
 			w := &hostWorker{orchestrator: &Orchestrator{config: tt.cfg}, hostName: "gpu-box", hostLock: tt.hostLock}
-			assert.Equal(t, &tt.wantOpts, w.syncOptions())
+			opts := w.syncOptions()
+			assert.Equal(t, tt.hostLock != nil, opts.GuardRemoval != nil)
+			opts.GuardRemoval = nil
+			assert.Equal(t, &rrsync.SyncOptions{PruneIdleAfter: tt.wantIdle}, opts)
 			assert.Equal(t, tt.wantHost, gotHost)
 		})
 	}
