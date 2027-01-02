@@ -32,6 +32,8 @@ func addExclusiveFlag(cmd *cobra.Command, exclusive **bool) {
 // or is empty when it doesn't.
 func exclusiveHelp(tasks map[string]config.TaskConfig, name string) string {
 	switch {
+	case sharesWithArgs(tasks, name) && !tasks[name].Exclusive:
+		return "\nExclusive without arguments, because every subtask is: each waits for a host nobody uses and keeps other runs off it. With arguments they can share a host. --exclusive and --exclusive=false override that.\n"
 	case sharesWithArgs(tasks, name):
 		return "\nExclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host. --exclusive and --exclusive=false override that.\n"
 	case tasks[name].Exclusive:
@@ -58,17 +60,17 @@ func takesWholeHost(tasks map[string]config.TaskConfig, name string) bool {
 	return err == nil && !slices.ContainsFunc(subtasks, func(s config.Subtask) bool { return !s.Exclusive })
 }
 
-// sharesWithArgs reports whether the named task needs the host to itself only
-// without args, for what rr says about it. A task whose args never get to its
-// command, or don't pick tests, always needs it. So does a parallel one when that
-// goes for all its subtasks.
+// sharesWithArgs reports whether the named task takes the whole host only without
+// args, for what rr says about it. A task whose args never get to its command, or
+// don't pick tests, always takes it. So does a parallel one when that goes for all
+// its subtasks.
 func sharesWithArgs(tasks map[string]config.TaskConfig, name string) bool {
 	task := tasks[name]
-	if !task.SharesWithArgs() || !config.TakesArgs(name, tasks) {
+	if !takesWholeHost(tasks, name) || !config.TakesArgs(name, tasks) {
 		return false
 	}
 	if !config.IsParallelTask(&task) {
-		return !task.ShardWithArgs
+		return task.SharesWithArgs() && !task.ShardWithArgs
 	}
 	subtasks, err := config.FlattenSubtasks(name, tasks)
 	return err == nil && slices.ContainsFunc(subtasks, func(s config.Subtask) bool {

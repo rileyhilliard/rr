@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/parallel"
 )
 
 // exclusiveArgs is what a command line with args leaves in its --exclusive flag.
@@ -60,6 +61,8 @@ tasks:
   group: {parallel: [plain, always], forward_args: true, exclusive: true, exclusive_with_args: false}
   never-shares: {parallel: [always, browsers], forward_args: true, exclusive: true, exclusive_with_args: false}
   outer: {parallel: [closed], forward_args: true}
+  never-shares-each: {parallel: [always, browsers], forward_args: true}
+  no-args: {parallel: [suite, split]}
   closed: {parallel: [plain], exclusive: true, exclusive_with_args: false}
 `
 
@@ -179,7 +182,20 @@ func TestExclusiveWithArgs_InTheTaskList(t *testing.T) {
 			share = append(share, task["name"].(string))
 		}
 	}
-	assert.Equal(t, []string{"group", "split", "suite"}, share)
+	assert.Equal(t, []string{"all", "group", "outer", "split", "suite"}, share)
+	for _, group := range []string{"all", "group", "never-shares", "never-shares-each", "no-args", "outer"} {
+		isAlone := func(args ...string) bool {
+			resolved, target, err := loadRunConfig(false, "", "", nil)
+			require.NoError(t, err)
+			_, _, plan, err := planSubtasks(resolved, target, &ParallelTaskOptions{TaskName: group, Args: args})
+			require.NoError(t, err)
+			return !slices.ContainsFunc(plan.tasks, func(task parallel.TaskInfo) bool { return !task.Exclusive })
+		}
+		require.True(t, isAlone(), group)
+		if group != "no-args" { // which doesn't take any
+			assert.Equal(t, !isAlone("a_test"), slices.Contains(share, group), "%s is listed as it runs", group)
+		}
+	}
 
 	withPrettyOutput(t)
 	stdout = captureStdout(t, func() { require.NoError(t, ListTasks()) })
@@ -188,8 +204,10 @@ func TestExclusiveWithArgs_InTheTaskList(t *testing.T) {
 	cfg, err := config.Load(".rr.yaml")
 	require.NoError(t, err)
 	assert.Contains(t, exclusiveHelp(cfg.Tasks, "suite"), "Exclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host.")
-	for _, name := range []string{"always", "after", "stepped", "browsers", "closed", "never-shares"} {
-		assert.NotContains(t, exclusiveHelp(cfg.Tasks, name), "shares", name)
+	assert.Contains(t, exclusiveHelp(cfg.Tasks, "all"), "Exclusive without arguments, because every subtask is: each waits for a host nobody uses and keeps other runs off it. With arguments they can share a host.")
+	for _, name := range []string{"always", "after", "stepped", "browsers", "closed", "never-shares", "never-shares-each", "no-args"} {
+		assert.Contains(t, exclusiveHelp(cfg.Tasks, name), "Exclusive", name)
+		assert.NotContains(t, exclusiveHelp(cfg.Tasks, name), "share", name)
 	}
 }
 
