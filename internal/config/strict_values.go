@@ -44,10 +44,13 @@ func decodeAdvice(err error, path string) string {
 	return "Check the YAML syntax in " + path + " - something's not parsing right."
 }
 
-// hostSlotsDecodeHook returns a decode hook that refuses a host whose slots
-// isn't a whole number. Whether it's in range is for validateSlots.
+// hostSlotsDecodeHook returns a decode hook that refuses a host whose slots isn't
+// how many it can have. An explicit 0 is refused because other tools read it as
+// "off" or "unlimited". It's checked here and not by ValidateGlobal, because
+// commands that only look at hosts, such as rr ps, load the config and report slots
+// without validating the rest.
 func hostSlotsDecodeHook() mapstructure.DecodeHookFunc {
-	return strictValueHook(reflect.TypeFor[Host](), "slots", isWholeNumber,
+	return strictValueHook(reflect.TypeFor[Host](), "slots", isSlotCount,
 		fmt.Sprintf("a whole number from 1 to %d", MaxSlots), slotsAdvice)
 }
 
@@ -87,17 +90,19 @@ func strictValueHook(owner reflect.Type, key string, accepts func(value interfac
 	}
 }
 
-// isWholeNumber reports whether a YAML value is one, quoted or not. Nil is an
-// unset value, and passes.
-func isWholeNumber(value interface{}) bool {
+// isSlotCount reports whether a YAML value is a whole number that ValidSlots takes,
+// quoted or not. Nil is an unset value, and passes.
+func isSlotCount(value interface{}) bool {
 	switch v := value.(type) {
-	case nil, int:
+	case nil:
 		return true
+	case int:
+		return ValidSlots(v)
 	case float64:
-		return v == float64(int(v)) // not for .inf, or one too big for an int
+		return v == float64(int(v)) && ValidSlots(int(v)) // not for .inf, or one too big for an int
 	case string:
-		_, err := strconv.ParseInt(v, 0, 0)
-		return err == nil
+		slots, err := strconv.ParseInt(v, 0, 0)
+		return err == nil && ValidSlots(int(slots))
 	}
 	return false
 }

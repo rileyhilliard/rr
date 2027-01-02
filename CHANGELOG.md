@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `--config` meant for the command, as in `rr test -- --config other.yaml`, also decided which file rr took its tasks from. rr now looks only at what comes before the `--`. (#388)
 - With `sync.worktree_isolation: false`, or a host `dir` without `${PROJECT}`, a run could test another checkout's version of a file when both had the same size and modification time. A sync that follows one from another checkout now compares checksums. (#388)
 - When rr couldn't write the file on the host that says which checkout was synced, it went on. The next run could then test another checkout's files, and cleanup could delete the directory. The sync fails with `RSYNC_FAILED` now, before it changes anything. (#388)
+- `rr ps` called a host free when its settings in `~/.rr/config.yaml` were ones that no run accepts. It fails with `CONFIG_INVALID` now, like the run. (#388)
 - Ctrl+C while rr was getting the lock of a `local: true` host could still start the command. (#388)
 
 ## [0.32.2] - 2026-12-30

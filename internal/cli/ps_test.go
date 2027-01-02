@@ -646,6 +646,20 @@ func TestPs_InvalidInput(t *testing.T) {
 			wantStderr: "rr host add",
 		},
 		{
+			name:       "slots that a host can't have",
+			global:     "version: 1\nhosts:\n  dev:\n    local: true\n    slots: -1\n",
+			args:       []string{"ps"},
+			wantCode:   "CONFIG_INVALID",
+			wantStderr: "slots is -1, but it needs to be a whole number from 1 to 1000",
+		},
+		{
+			name:       "slots on a host that can't have them",
+			global:     "version: 1\nhosts:\n  dev:\n    ssh: [dev]\n    dir: ~/rr/../app\n    slots: 2\n",
+			args:       []string{"ps"},
+			wantCode:   "CONFIG_INVALID",
+			wantStderr: "a '..' in its dir",
+		},
+		{
 			name:       "a host name without --host",
 			global:     psGlobalConfig,
 			args:       []string{"ps", "dev"},

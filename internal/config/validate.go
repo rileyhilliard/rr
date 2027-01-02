@@ -363,9 +363,6 @@ func validateHost(name string, host Host) error {
 		}
 	}
 
-	if err := validateSlots(name, host.Slots); err != nil {
-		return err
-	}
 	if host.SlotCount() > 1 && slices.Contains(strings.Split(ExpandRemote(host.Dir), "/"), "..") {
 		return errors.New(errors.ErrConfig,
 			fmt.Sprintf("host '%s' has slots: %d and a '..' in its dir (%s)", name, *host.Slots, host.Dir),
@@ -401,21 +398,7 @@ func validateLocalHost(name string, host Host) error {
 			return err
 		}
 	}
-	if err := validateSlots(name, host.Slots); err != nil {
-		return err
-	}
 	return validateRequireList(fmt.Sprintf("host '%s'", name), host.Require)
-}
-
-// validateSlots checks that a host's slots is in range; nil means unset. An
-// explicit 0 is refused because other tools read it as "off" or "unlimited".
-func validateSlots(hostName string, slots *int) error {
-	if slots == nil || ValidSlots(*slots) {
-		return nil
-	}
-	return errors.New(errors.ErrConfig,
-		fmt.Sprintf("host '%s' has slots: %d, but it needs to be a whole number from 1 to %d", hostName, *slots, MaxSlots),
-		"In ~/.rr/config.yaml, "+slotsAdvice)
 }
 
 // validateRemotePath checks for common remote path configuration mistakes.

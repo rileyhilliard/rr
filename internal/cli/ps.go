@@ -145,6 +145,10 @@ func psCommand(opts PsOptions) error {
 	if err != nil {
 		return err
 	}
+	// A host that runs are refused on isn't free.
+	if err := config.ValidateGlobal(resolved.Global); err != nil {
+		return err
+	}
 	order, hosts, err := psHosts(resolved, opts.Host)
 	if err != nil {
 		return err
