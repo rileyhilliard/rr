@@ -744,11 +744,14 @@ rr sets two variables for every command it runs, before any setup command:
 | `RR_SLOT` | The slot this run or subtask has, from 0. Nothing else on the host has the same one at the same time, in any project |
 | `RR_SLOTS` | How many slots the host has: its `slots`, or 1 when the run has the host to itself |
 
-They're there on every host, with or without `slots`, so a task can rely on them. They win over an `env:` entry of the same name. Use `RR_SLOT` for whatever two runs can't both have:
+They're there on every host, with or without `slots`, so a task can rely on them. They win over an `env:` entry of the same name.
+
+**For ports, let the system pick one if you can.** A server that listens on port 0 gets a free port, and testcontainers and most test frameworks do that by themselves. It works for any number of runs, also next to processes that rr knows nothing about. Use `RR_SLOT` where something has to know the name or number before the process starts: a port in a config file, a database that stays between runs, a cache directory.
+
 
 ```yaml
 tasks:
-  # A port: 5400 in slot 0, 5401 in slot 1
+  # A port that has to be known up front: 5400 in slot 0, 5401 in slot 1
   test-web:
     run: npx vitest run {args}
     env:
