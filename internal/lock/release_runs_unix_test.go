@@ -140,6 +140,26 @@ func TestReleaseRuns_RunChangesMeanwhile(t *testing.T) {
 	assert.Len(t, s.occupied(), 1)
 }
 
+// The run gives the slot back after the look, and another one takes it. That one is
+// released then, and the first keeps what it has left.
+func TestReleaseRuns_SlotChangesHandsMeanwhile(t *testing.T) {
+	s := newSharing(t, "/bin/sh")
+	first, second := s.join(otherDir, 4), s.join("/srv/rr/b", 4)
+	s.write(filepath.Join(first.dir, "slot.2"), "")
+	conn, client := scriptedConn(repoDir)
+	looks := 0
+	client.after = func(cmd string) {
+		if looks++; looks == 1 {
+			assert.NoError(t, os.Rename(filepath.Join(first.dir, "slot.2"), filepath.Join(second.dir, "slot.2")))
+		}
+	}
+	slot := 2
+	released, err := ReleaseRuns(conn, s.cfg, &slot)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"test in /srv/rr/b [1 2]"}, commandsOf(released))
+	assert.Equal(t, map[string][]int{otherDir: {0}}, s.occupied())
+}
+
 // Runs that share the host came after the one that had all of it.
 func TestReleaseRuns_OneSlotOfAHostThatIsSharedByNow(t *testing.T) {
 	s := newSharing(t, "/bin/sh")

@@ -36,8 +36,8 @@ func (s *shift) askTheLine(ctx context.Context) {
 
 // addSlot asks the host for another slot. It gets none while runs in line want
 // it, or when the host can't change its lock now, because others are changing it
-// for one. It's asked again later. Without an answer the host may have given one
-// that nobody knows the number of, so it isn't.
+// for one. It's asked again later. Without an answer, or when the host killed the
+// command, it may have given one that nobody knows the number of, so it isn't.
 func (s *shift) addSlot(ctx context.Context) {
 	slot, ok, err := s.host.hostLock.AddSlot(ctx)
 	switch {
@@ -67,8 +67,9 @@ func (s *shift) dropIdleSlots(ctx context.Context) {
 }
 
 // dropSlot gives back a free slot and reports whether that worked. When the host
-// refuses, the run keeps it and can try again later. When it doesn't answer, the
-// slot may be another run's already, so no lane uses it again.
+// refuses, the run keeps it and can try again later. When it doesn't answer, or
+// killed the command, the slot may be another run's already, so no lane uses it
+// again.
 func (s *shift) dropSlot(ctx context.Context, slot int) bool {
 	err := s.host.hostLock.DropSlot(ctx, slot)
 	if errors.IsCode(err, errors.ErrLockFailed) {

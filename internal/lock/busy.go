@@ -71,9 +71,18 @@ const exitKilled = 128
 // busyError is why a command couldn't change the lock for now: another one was
 // removing something from it, whose guard expires, or the host killed the command.
 // Trying again helps.
-type busyError struct{ reason string }
+type busyError struct {
+	reason string
+	killed bool // the host killed the command, which may have done its work by then
+}
 
 func (e *busyError) Error() string { return e.reason }
+
+// wasKilled reports whether the host killed the command that err is about.
+func wasKilled(err error) bool {
+	busy, ok := stderrors.AsType[*busyError](err)
+	return ok && busy.killed
+}
 
 // blockedError is the structured error for a change that the host couldn't make
 // this time. Its message says what that was, because some callers show only

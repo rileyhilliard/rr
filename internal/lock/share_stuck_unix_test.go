@@ -245,3 +245,33 @@ func TestShareStuck_AnotherRunClearsTheKilledOneFirst(t *testing.T) {
 		})
 	}
 }
+
+// The host can kill only the mv that puts the run in place, when that's done. The
+// run has its slot then, and would wait for itself if it took that for a failure.
+func TestShareStuck_HostKillsTheRename(t *testing.T) {
+	const killedMv = `mv() {
+	command mv "$@" || return
+	for to; do :; done
+	case "$to" in (*/rr.lock|*/rr.lock/runs/*) return 137;; esac
+}
+`
+	for name, others := range map[string][]string{"opening the host": nil, "joining another run": {otherDir}} {
+		t.Run(name, func(t *testing.T) {
+			inEachShell(t, func(t *testing.T, shell string) {
+				s := newSharing(t, shell)
+				want := map[string][]int{repoDir: {len(others)}}
+				for i, dir := range others {
+					s.join(dir, 2)
+					want[dir] = []int{i}
+				}
+				info, err := NewLockInfo("make test")
+				require.NoError(t, err)
+				info.Dir = repoDir
+				_, result, err := startingWith(killedMv, s.asker(repoDir)).joinShared(s.cfg, info, repoDir, 2, false, "")
+				require.NoError(t, err)
+				assert.Equal(t, joined, result)
+				assert.Equal(t, want, s.occupied())
+			})
+		})
+	}
+}

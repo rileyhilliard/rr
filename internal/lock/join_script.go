@@ -101,12 +101,16 @@ find "$base/" -maxdepth 1 '(' -name 'rr.scratch.*' -o -name 'rr.mutex.new.*' ')'
 // An info.json that's missing is written again: an rr that doesn't know shared
 // locks goes by it.
 //
+// is_moved says whether directory $1 has left $scratch. The host can kill an mv
+// that has just done its work.
+//
 // An rr that wants the whole host makes the lock with mkdir and without the
 // mutex, so it can get there between our look and open_lock's rename. mv then
 // fails, or puts our lock inside the other one, where it's removed again. If the
 // other lock was still empty, the rename can replace it. Its maker then finds our
 // info.json where it wants to write its own, and leaves the lock to us.
-const joinFunctions = `check_lock() {
+const joinFunctions = `is_moved() { [ -d "$scratch" ] && [ ! -e "$1" ]; }
+check_lock() {
 	[ -f "$lock/shared" ] && [ "$(cat "$lock/shared")" = "$slots" ] || exit "$held"
 	if [ -f "$lock/info.json" ]; then touch -c "$lock/info.json"; else
 		printf '%s\n' "$group" > "$scratch/info" && mv -f "$scratch/info" "$lock/info.json" || exit "$failed"
@@ -121,14 +125,14 @@ runs_in_the_way() {
 	done
 }
 enter_lock() {
-	mv "$run" "$lock/runs/$key" && return
+	mv "$run" "$lock/runs/$key" || is_moved "$run" && return
 	if [ -d "$lock/runs" ]; then exit "$failed"; else exit "$busy"; fi
 }
 open_lock() {
 	opened="$scratch/opened"
 	mkdir "$opened" "$opened/runs" && echo "$slots" > "$opened/shared" && printf '%s\n' "$group" > "$opened/info.json" &&
 		mv "$run" "$opened/runs/$key" || exit "$failed"
-	mv "$opened" "$lock" || { [ -d "$lock" ] && exit "$held"; exit "$failed"; }
+	mv "$opened" "$lock" || is_moved "$opened" || { [ -d "$lock" ] && exit "$held"; exit "$failed"; }
 	[ -d "$lock/runs/$key" ] && return
 	rm -rf "$lock/opened"
 	exit "$held"

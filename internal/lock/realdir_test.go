@@ -130,3 +130,17 @@ func TestSameDir_WhateverTheCaseInLine(t *testing.T) {
 	lineUp(t, cfg, nil, slotsIn("/srv/rr/Cold0", 3))
 	assert.Equal(t, WaitInLine, refused(t, cfg, slotsIn("/srv/rr/cold0", 3)).Reason)
 }
+
+// macOS takes both spellings of é for one name. The first run of a project has no
+// directory on the host yet, and still has to keep the other spelling out.
+func TestSameDir_WhateverTheUnicodeSpelling(t *testing.T) {
+	const composed, decomposed = "~/x/caf\u00e9", "~/x/cafe\u0301"
+	home := homeWith(t)
+	require.NoError(t, os.Mkdir(home+"/probe-\u00e9", 0o755))
+	if _, err := os.Stat(home + "/probe-e\u0301"); err != nil {
+		t.Skip("this disk takes them for two names")
+	}
+	cfg, _ := freeLocalLock(t, time.Second)
+	hold(t, cfg, slotsIn(composed, 3))
+	assert.Equal(t, WaitSameDir, refused(t, cfg, slotsIn(decomposed, 3)).Reason)
+}

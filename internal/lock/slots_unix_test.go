@@ -7,6 +7,7 @@ package lock
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
@@ -304,4 +306,52 @@ func TestSlots_ManyAtOnce(t *testing.T) {
 	}
 	_, err := os.Stat(LockDir(cfg))
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+// The host can kill the command that gives back a slot right after it did. Another
+// run can have the slot then, so this one mustn't go on using it.
+func TestSlots_HostKillsTheCommand(t *testing.T) {
+	gives := func(cmd string) bool { return strings.Contains(cmd, "'^slot[.]'") }
+	takes := func(cmd string) bool { return strings.Contains(cmd, `free_slot "$(head`) }
+	setup := func(t *testing.T) (config.LockConfig, *Lock, *queueScriptClient) {
+		cfg, _ := freeLocalLock(t, time.Second)
+		conn, client := scriptedConn(repoDir)
+		conn.Host.Slots = slotsIn(repoDir, 3).Host.Slots
+		l := hold(t, cfg, conn)
+		_, ok, err := l.AddSlot(t.Context())
+		require.NoError(t, err)
+		require.True(t, ok)
+		return cfg, l, client
+	}
+	lowest := func(l *Lock) int { slot, _ := l.Slot(); return slot }
+
+	t.Run("once it has given the slot back", func(t *testing.T) {
+		cfg, l, client := setup(t)
+		kills := 0
+		client.killed = func(cmd string) bool { kills++; return gives(cmd) && kills < 3 }
+		require.NoError(t, l.DropSlot(t.Context(), 0))
+		assert.Equal(t, 1, lowest(l))
+		hold(t, cfg, slotsIn(otherDir, 3))
+		assert.Equal(t, map[string][]int{repoDir: {1}, otherDir: {0}}, onHost(t, cfg))
+	})
+	t.Run("every time", func(t *testing.T) {
+		_, l, client := setup(t)
+		client.killed = gives
+		err := l.DropSlot(t.Context(), 0)
+		assert.True(t, errors.IsCode(err, errors.ErrSSH), "the caller keeps the slot after an ErrLockFailed error: %v", err)
+		assert.Equal(t, 1, lowest(l))
+	})
+	t.Run("rm itself, once it's done", func(t *testing.T) {
+		_, l, client := setup(t)
+		l.conn.Client = prefixingClient{client, "rm() { command rm \"$@\"; case \"$*\" in (*/slot.0) return 137;; esac; }\n"}
+		require.NoError(t, l.DropSlot(t.Context(), 0))
+		assert.Equal(t, 1, lowest(l))
+	})
+	t.Run("taking another one", func(t *testing.T) {
+		_, l, client := setup(t)
+		client.killed = takes
+		_, ok, err := l.AddSlot(t.Context())
+		assert.False(t, ok)
+		assert.True(t, errors.IsCode(err, errors.ErrSSH), "the host may have given one each time: %v", err)
+	})
 }

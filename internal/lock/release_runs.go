@@ -81,7 +81,9 @@ func (a *asker) releaseSlot(cfg config.LockConfig, state *hostState, slot int) (
 		return nil, &SlotNotHeldError{Slot: slot, InUse: state.slotsInUse()}
 	}
 	run := state.runs[i]
-	removed, _, err := a.takeOverShared(cfg, occupantDir(cfg, run.key), run.raw, 0, ignoreJobs)
+	runDir := occupantDir(cfg, run.key)
+	_, removed, err := a.changeShared("release the run in "+runDir, withMutexAfter(cfg, onRun(cfg, runDir, run.raw),
+		removeIf(fmt.Sprintf(`is_holder && [ -e "$run/slot.%d" ]`, slot)))) // it can have given the slot to another run
 	if !removed {
 		return nil, err
 	}

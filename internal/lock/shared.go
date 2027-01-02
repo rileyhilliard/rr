@@ -135,7 +135,8 @@ func (a *asker) dropSlot(cfg config.LockConfig, runDir string, holder []byte, sl
 slot="$run/slot.%d"
 [ -e "$slot" ] || exit 0
 if [ "$(ls "$run" | grep -c '^slot[.]')" -lt 2 ]; then echo "it is the only slot this run has" >&2; exit %d; fi
-rm -f "$slot" || exit "$failed"`, slot, exitLastSlot)))
+rm -f "$slot"
+[ ! -e "$slot" ] || exit "$failed"`, slot, exitLastSlot)))
 	if err == nil && !ok {
 		return notHolderError(a.conn.Name)
 	}
@@ -183,11 +184,11 @@ func sharedError(hostName, action string, answer host.Answer) error {
 		if held != nil {
 			return blocked(hostName, action, held, held.advice(hostName))
 		}
-		return blocked(hostName, action, &busyError{reason},
+		return blocked(hostName, action, &busyError{reason: reason},
 			"Try again in a minute. What a killed run left behind doesn't count any more by then.")
 	}
 	if answer.ExitCode > exitKilled {
-		return blocked(hostName, action, &busyError{fmt.Sprintf("the host killed the command (exit %d)", answer.ExitCode)},
+		return blocked(hostName, action, &busyError{reason: fmt.Sprintf("the host killed the command (exit %d)", answer.ExitCode), killed: true},
 			"Try again. If it keeps happening, the host may be out of memory.")
 	}
 	if reason == "" {

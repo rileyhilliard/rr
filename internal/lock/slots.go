@@ -5,6 +5,7 @@ package lock
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/rileyhilliard/rr/internal/errors"
@@ -50,9 +51,9 @@ func (l *Lock) place() (dir string, shared bool) {
 //
 // It can run beside the run's commands, and beside other calls. It returns an
 // ErrLock error when the run has lost the host, an ErrSSH error when a command
-// can't run there, and an ErrLockFailed error when the host can't change the
-// lock. After an error the run doesn't have the slot, though on a host that
-// answers too late it can stay taken until Release.
+// can't run there or the host killed it, and an ErrLockFailed error when the host
+// can't change the lock. After an error the run doesn't have the slot, though
+// after an ErrSSH error it can stay taken until Release.
 func (l *Lock) AddSlot(ctx context.Context) (slot int, ok bool, err error) {
 	if !l.Shared() || !host.HasClient(l.conn) {
 		return 0, false, nil
@@ -76,6 +77,9 @@ func (l *Lock) AddSlot(ctx context.Context) (slot int, ok bool, err error) {
 		return 0, false, nil
 	}
 	slot, ok, err = a.addSlot(l.cfg, l.Dir, holder)
+	if wasKilled(err) {
+		err = unknownSlotError(l.conn.Name, err)
+	}
 	if ok {
 		l.placeMu.Lock()
 		defer l.placeMu.Unlock()
@@ -91,8 +95,8 @@ func (l *Lock) AddSlot(ctx context.Context) (slot int, ok bool, err error) {
 // It can run beside the run's commands, and beside other calls. It returns an
 // ErrLock error when the run has lost the host, an ErrLockFailed error when the
 // host can't give the slot back or it's the last one, and an ErrSSH error when a
-// command can't run there. In that last case the run mustn't use the slot any
-// more either: the host may still carry it out.
+// command can't run there or the host killed it. In that last case the run mustn't
+// use the slot any more either: the host may have carried it out, or still do so.
 func (l *Lock) DropSlot(ctx context.Context, slot int) error {
 	if !l.Shared() || !host.HasClient(l.conn) {
 		return nil
@@ -112,12 +116,25 @@ func (l *Lock) DropSlot(ctx context.Context, slot int) error {
 		return notHolderError(l.conn.Name)
 	}
 	err = a.dropSlot(l.cfg, l.Dir, holder, slot)
+	if wasKilled(err) { // the second time does no harm, and mostly tells
+		err = a.dropSlot(l.cfg, l.Dir, holder, slot)
+	}
+	if wasKilled(err) {
+		err = unknownSlotError(l.conn.Name, err)
+	}
 	if !errors.IsCode(err, errors.ErrLockFailed) {
 		l.placeMu.Lock()
 		defer l.placeMu.Unlock()
 		l.slots = slices.DeleteFunc(l.slots, func(s int) bool { return s == slot })
 	}
 	return err
+}
+
+// unknownSlotError is for a slot that may be this run's or not, because of cause.
+func unknownSlotError(hostName string, cause error) error {
+	return errors.WrapWithCode(cause, errors.ErrSSH,
+		fmt.Sprintf("Couldn't tell whether a slot on %s changed hands: the host killed the command", hostName),
+		"The run goes on without that slot. If it keeps happening, the host may be out of memory.")
 }
 
 // Demand asks what the runs in line for the host need from this one. For a run

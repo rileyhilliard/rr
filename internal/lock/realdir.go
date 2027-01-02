@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"unicode"
 
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
@@ -58,6 +59,19 @@ func dirKey(dir string) string {
 // directory, where commands start. It fails when the host can't tell.
 func realDir(dir string) string {
 	return "asked=" + util.ShellQuotePreserveTilde(dir) + `; real_dir "$asked"`
+}
+
+// makeIfAmbiguous is shell that creates dir if its name isn't plain ASCII, and
+// nothing for other names. macOS takes é as one character and as an e with an
+// accent for the same name, and once the directory exists the host says how it's
+// spelled there. Until then two runs could claim one directory under two names. A
+// host that can't create it can't sync to it either, and the sync says why.
+func makeIfAmbiguous(dir string) string {
+	isASCII := !strings.ContainsFunc(dir, func(r rune) bool { return r > unicode.MaxASCII })
+	if isASCII {
+		return ""
+	}
+	return "mkdir -p " + util.ShellQuotePreserveTilde(dir) + " 2>/dev/null; "
 }
 
 // realDirFunction goes through the path one part at a time. It enters each
