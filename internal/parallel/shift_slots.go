@@ -16,10 +16,12 @@ import (
 // them back when nothing runs in them or other runs wait for one.
 
 // askTheLine finds out what runs in line need, and gives them what it can: a
-// slot, or the whole host once the lanes have ended.
+// slot, or the whole host once the lanes have ended. The time to the next look
+// counts from the answer. On a host that's slow to answer, the run would otherwise
+// do nothing but ask.
 func (s *shift) askTheLine(ctx context.Context) {
-	s.lineSeen, s.subtaskEnded = time.Now(), false
 	demand, err := s.host.hostLock.Demand(ctx)
+	s.lineSeen, s.subtaskEnded = time.Now(), false
 	if err != nil {
 		s.trouble(ctx, "see which runs wait", err)
 		return

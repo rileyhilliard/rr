@@ -362,6 +362,38 @@ func TestLanes_BusyMutexOnlyPutsASlotOff(t *testing.T) {
 	}
 }
 
+// slowAnswerClient is a host that takes this long to answer a command of this name.
+type slowAnswerClient struct {
+	sshutil.SSHClient
+	name string
+	by   time.Duration
+}
+
+func (c slowAnswerClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if sshtesting.LockCommand(cmd) == c.name {
+		time.Sleep(c.by)
+	}
+	return c.SSHClient.Exec(cmd)
+}
+
+// A run that only ever asked who waits would start nothing more, and not notice
+// when a subtask ends.
+func TestLanes_HostAnswersMoreSlowlyThanItIsAsked(t *testing.T) {
+	setIntervals(t, 20*time.Millisecond, 20*time.Millisecond)
+	f, log := slotFleet(t, 2, "a"), newSlotLog(t)
+	f.wrap["a"] = func(inner sshutil.SSHClient) sshutil.SSHClient {
+		return slowAnswerClient{inner, "read_state", 100 * time.Millisecond}
+	}
+	tasks := numberedTasks(3)
+	tasks[0].Command = log.during("1", log.started(2))
+	tasks[1].Command = log.during("2", "true")
+	tasks[2].Command = log.during("3", "true")
+	result := f.run(t.Context(), Config{}, []string{"a"}, tasks...)
+
+	require.Equal(t, 3, result.Passed)
+	assert.Contains(t, log.check().beside["1"], "2")
+}
+
 // A run that can't tell which slots it has still gives others the one it doesn't
 // use. Here it doesn't know that it got the third.
 func TestLanes_UnusedSlotGoesToAWaitingRunWhenAnotherIsUnknown(t *testing.T) {
@@ -372,7 +404,8 @@ func TestLanes_UnusedSlotGoesToAWaitingRunWhenAnotherIsUnknown(t *testing.T) {
 		f.queueUp("a", t.TempDir(), func() { log.note("start", "other", 9, 9); log.note("end", "other", 9, 9) })
 	})
 	tasks := numberedTasks(3)
-	tasks[0].Command = log.during("1", log.started(2)+"; sleep 0.3") // until the third slot was asked for
+	tookTheThird := fmt.Sprintf(`until ls '%s'/runs/*/slot.2; do sleep 0.02; done >/dev/null 2>&1`, f.lockDir("a"))
+	tasks[0].Command = log.during("1", log.started(2)+"; "+tookTheThird)
 	tasks[1].Command = log.during("2", log.wrote("start:other"))
 	tasks[2].Command = log.during("3", "true")
 	result := f.run(t.Context(), Config{}, []string{"a"}, tasks...)
