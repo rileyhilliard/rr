@@ -46,6 +46,9 @@ type joining struct {
 
 // command is the shell command that joins, and prints the slot it got.
 //
+// The run's dir file has the directory folded (see foldCase). So whoever compares
+// it with another one needs no command per run for that.
+//
 // It first writes the whole run directory elsewhere. In the lock it's then there
 // completely or not at all. It's the same for the lock itself when there's none:
 // it's renamed into place with shared, info.json and its first run in it, so a
@@ -65,7 +68,7 @@ func (j joining) command(cfg config.LockConfig) string {
 mkdir "$scratch" "$run" && printf '%%s\n' %s > "$run/info.json" && printf '%%s\n' "$dir" > "$run/dir" && ( cd "$run" && {
 %s
 } ) || { echo "cannot write a run in $base" >&2; exit "$failed"; }`,
-		dirKey(j.dir), util.ShellQuote(j.dir), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
+		dirKey(j.dir), util.ShellQuote(foldCase(j.dir)), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
 		joinPreparation, util.ShellQuote(string(j.infoJSON)), keyCommand)
 	return withMutexAfter(cfg, prepare, joinFunctions+fmt.Sprintf(`
 if [ -f "$lock/shared" ] && has_no_runs; then close_lock ''; fi

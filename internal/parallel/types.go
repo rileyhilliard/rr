@@ -65,7 +65,7 @@ type Config struct {
 
 	// SyncOptions returns the sync options for a host's sync (nil callback or
 	// nil result: sync's defaults). It's asked again if the host syncs again,
-	// after giving up its lock for a while. The CLI supplies it so parallel
+	// because another run synced to the directory meanwhile. The CLI supplies it so parallel
 	// syncs get the same notices as single runs without this package
 	// importing cli.
 	SyncOptions func(hostName string) *rrsync.SyncOptions
@@ -263,8 +263,8 @@ type TaskInfo struct {
 	Timeout time.Duration
 
 	// Pull is the subtask's `pull:` config. The caller pulls in
-	// Config.AfterTask. The scheduler only keeps subtasks that pull the same
-	// files from running together on a host.
+	// Config.AfterTask, if at all. The scheduler only keeps subtasks that name
+	// the same files here from running together on a host.
 	Pull []config.PullItem
 
 	// Exclusive is whether the task needs its host to itself.

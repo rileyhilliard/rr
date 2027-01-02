@@ -76,6 +76,7 @@ func TestGuardRemoval_KeepsDirectoriesInUse(t *testing.T) {
 	}{
 		{"nobody works there", "app@gone", func(c cleaning) { c.runIn("other") }, true},
 		{"another run does", "app@gone", func(c cleaning) { c.runIn("app@gone") }, false},
+		{"another run does, as its config spells it", "app@gone", func(c cleaning) { c.runIn("App@Gone") }, false},
 		{"another run works inside it", "app@gone", func(c cleaning) { c.runIn("app@gone/sub/dir") }, false},
 		{"another run works around it", "group/app@gone", func(c cleaning) { c.runIn("group") }, false},
 		{"another run's directory has a longer name", "app@gone", func(c cleaning) { c.runIn("app@gone-2") }, true},
@@ -100,8 +101,9 @@ func TestGuardRemoval_KeepsDirectoriesInUse(t *testing.T) {
 		}, false},
 
 		{"this run's own directory", "self", func(cleaning) {}, false},
+		{"this run's own directory in another case", "SELF", func(cleaning) {}, false},
 		{"this run works inside it", "group", func(c cleaning) {
-			c.write(filepath.Join(c.self.dir, "dir"), filepath.Join(c.root, "group", "self")+"\n")
+			c.write(filepath.Join(c.self.dir, "dir"), foldCase(filepath.Join(c.root, "group", "self"))+"\n")
 		}, false},
 		{"inside this run's own directory", "self/sub", func(cleaning) {}, true},
 		{"this run is being taken over", "app@gone", func(c cleaning) { markRetired(c, c.self) }, false},

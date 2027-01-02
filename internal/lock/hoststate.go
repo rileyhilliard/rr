@@ -46,7 +46,7 @@ type sharedRun struct {
 	raw       []byte        // its info.json as it is; nil when unreadable
 	info      *LockInfo     // nil when unreadable
 	heartbeat time.Duration // how long ago it was last alive; negative when unknown
-	dir       string        // what it claims of its directory
+	dir       string        // what it claims of its directory, folded (see foldCase)
 	slots     []int         // lowest first
 	retired   bool          // another run is taking it over, so it has lost the host for good
 }

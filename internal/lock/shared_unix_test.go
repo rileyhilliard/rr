@@ -130,6 +130,8 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 	}{
 		{"free host", func(sharing) {}, joined, map[string][]int{repoDir: {0}}},
 		{"a free slot", func(s sharing) { s.join(otherDir, 2) }, joined, map[string][]int{otherDir: {0}, repoDir: {1}}},
+		{"its directory is in use in another case", func(s sharing) { s.join("/srv/rr/Repo", 2) }, joinSameDir, map[string][]int{repoDir: {0}}},
+		{"one inside its directory is, in another case", func(s sharing) { s.join("/srv/rr/Repo/Sub", 2) }, joinSameDir, map[string][]int{repoDir + "/sub": {0}}},
 		{"no free slot", func(s sharing) { s.join("/srv/rr/a", 2); s.join("/srv/rr/b", 2) }, joinFull, full},
 		{"a slot given back in the middle", func(s sharing) {
 			first := s.join("/srv/rr/a", 2)
@@ -286,7 +288,7 @@ func TestJoinShared_WhatItWrites(t *testing.T) {
 		require.Equal(t, joined, result)
 
 		assert.Equal(t, &share{dir: s.inLock("runs", dirKey(dir)), slots: []int{0}}, got)
-		assert.Equal(t, dir+"\n", string(s.read(filepath.Join(got.dir, "dir"))))
+		assert.Equal(t, "/srv/my app/it's \"$home\" `x` \\n\n", string(s.read(filepath.Join(got.dir, "dir"))), "in lower case, for comparing")
 		assert.Equal(t, "secret\n", string(s.read(filepath.Join(got.dir, "key.1"))))
 		assert.Empty(t, s.read(filepath.Join(got.dir, "slot.0")))
 		own, err := ParseLockInfo(s.read(filepath.Join(got.dir, "info.json")))

@@ -1286,6 +1286,9 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 			AllowedHosts: task.Hosts,
 			Require:      task.Require,
 			Exclusive:    exclusiveOr(exclusive, task.Exclusive),
+			// Nothing is pulled after a repeat. This only keeps two of them
+			// from writing the task's files at once on a host.
+			Pull: task.Pull,
 		}
 	}
 
@@ -1315,6 +1318,7 @@ func runTaskRepeated(taskName string, args []string, repeatCount int, hostFlag, 
 	parallelCfg := parallel.Config{
 		LocalReason: target.reason,
 		StartTime:   start,
+		MaxParallel: task.MaxParallel,
 		OutputMode:  parallel.OutputProgress,
 		SaveLogs:    true,
 		SyncOptions: syncNotices.optionsFor,

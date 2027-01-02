@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
@@ -282,55 +281,4 @@ func TestYield_HostThatHadTheLockWaitsLongerThanTheTimeout(t *testing.T) {
 
 	assert.Equal(t, []string{"one@a", "three@a", "two@b"}, ranOn(result))
 	assert.Empty(t, f.warnings)
-}
-
-// The next task syncs and sets up again after a yield, unless the sync marker
-// shows that nobody else synced to the directory.
-func TestYieldLock_KeepsTheSyncOnlyWhileTheMarkerIsTheSame(t *testing.T) {
-	marker := func(content string) func(*testing.T, *lockFleet, string) {
-		return func(t *testing.T, _ *lockFleet, file string) {
-			if content != "" {
-				require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
-			}
-		}
-	}
-	tests := []struct {
-		name  string
-		ours  string // the marker our sync left
-		found func(t *testing.T, f *lockFleet, file string)
-		keeps bool
-	}{
-		{"same", "mine", marker("mine"), true},
-		{"another sync", "mine", marker("theirs"), false},
-		{"can't be read", "mine", func(t *testing.T, f *lockFleet, file string) {
-			marker("mine")(t, f, file)
-			f.refuse["a"] = func(cmd string) bool { return strings.Contains(cmd, ".rr-source") }
-		}, false},
-		{"none, before and after", "", marker(""), false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newLockFleet(t, time.Hour, "a")
-			f.noSync["a"] = true // a host with a synced directory
-			tt.found(t, f, filepath.Join(f.hosts["a"].Dir, ".rr-source"))
-			orch := NewOrchestrator(nil, f.hosts, []string{"a"}, &config.ResolvedConfig{Project: &config.Config{Lock: f.lockCfg}}, Config{})
-			orch.connect = f.connect
-			w := &hostWorker{orchestrator: orch, hostName: "a", host: f.hosts["a"]}
-			defer w.close()
-			require.NoError(t, w.ensureConnection(t.Context()))
-			require.NoError(t, w.acquireLock(t.Context(), func() {}))
-			w.synced, w.marker = true, tt.ours
-			w.setups.byCommand = map[string]error{"npm ci": nil}
-
-			yielded := make(chan struct{})
-			f.queueUp("a", t.TempDir(), heldUntil(t, yielded))
-			f.until("the other run is in line", func() bool { return f.queueLength("a") > 0 })
-			letGo, err := w.yieldLock(t.Context(), func() { close(yielded) })
-			require.NoError(t, err)
-			assert.True(t, letGo)
-
-			assert.Equal(t, tt.keeps, w.synced)
-			assert.Equal(t, tt.keeps, len(w.setups.byCommand) > 0)
-		})
-	}
 }

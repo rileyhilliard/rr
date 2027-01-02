@@ -58,7 +58,7 @@ func silentFor(staleAfter time.Duration) string {
 // taking it over.
 //
 // overlaps says whether directories $1 and $2 are the same, or one is inside the
-// other.
+// other. Both have to be folded (see foldCase), as what's in a run's dir file is.
 //
 // free_slot sets slot to the lowest one below $1 that no run has.
 //

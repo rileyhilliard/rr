@@ -8,7 +8,8 @@ import (
 )
 
 // Whether the files of two pulls could be the same. It goes by the configured
-// paths alone, so when it can't tell, they could.
+// paths alone, so when it can't tell, they could. That goes for Report.xml and
+// report.xml too, which are one file on a disk that ignores case.
 
 // wildcards start the part of a pull path that the host's shell expands.
 const wildcards = "*?["
@@ -27,14 +28,15 @@ func pullsOverlap(a, b []config.PullItem) bool {
 	return false
 }
 
-// pullSource is a pull's path on the host.
+// pullSource is a pull's path on the host, as sourcesOverlap compares it.
 type pullSource struct {
 	root   string // where the path starts: "/", a home such as "~", or "" for the project directory
-	fixed  string // cleaned, up to the first wildcard; "" for the whole project directory
+	fixed  string // in lower case, cleaned, up to the first wildcard; "" for the whole project directory
 	isGlob bool   // a wildcard follows
 }
 
 func parsePullSource(src string) pullSource {
+	src = strings.ToLower(src)
 	source := pullSource{fixed: src}
 	if i := strings.IndexAny(src, wildcards); i >= 0 {
 		source.fixed, source.isGlob = src[:i], true

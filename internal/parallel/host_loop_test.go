@@ -75,9 +75,9 @@ func TestHostLoop_IdleHostGivesUpItsLock(t *testing.T) {
 	assert.Equal(t, []string{"last@a", "quick@b"}, ranOn(result))
 }
 
-// A task that comes back once the other host has gone idle runs there. The
-// host was unlocked meanwhile, so it syncs and sets up again.
-func TestHostLoop_IdleHostStartsOverForATaskThatComesBack(t *testing.T) {
+// A task that comes back once the other host has gone idle runs there. The host
+// was unlocked meanwhile, but what it synced and set up is still there.
+func TestHostLoop_IdleHostGoesOnWithATaskThatComesBack(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	setups := filepath.Join(t.TempDir(), "setups")
 	var counter syncCounter
@@ -96,10 +96,10 @@ func TestHostLoop_IdleHostStartsOverForATaskThatComesBack(t *testing.T) {
 		TaskInfo{Name: "quick", Command: "true", AllowedHosts: []string{"b"}})
 
 	assert.Equal(t, []string{"moves@b", "quick@b"}, ranOn(result))
-	assert.Equal(t, map[string]int{"b": 2}, counter.syncs)
+	assert.Equal(t, map[string]int{"b": 1}, counter.syncs)
 	data, err := os.ReadFile(setups)
 	require.NoError(t, err)
-	assert.Equal(t, 2, strings.Count(string(data), f.hosts["b"].Dir+"\n"))
+	assert.Equal(t, 1, strings.Count(string(data), f.hosts["b"].Dir+"\n"))
 }
 
 // The only other host stopped waiting for its lock because nothing was left
@@ -317,11 +317,14 @@ func TestHostLoop_DurationIsTheCommandsOwn(t *testing.T) {
 }
 
 // With more hosts at work than max_parallel allows tasks, a host that's going
-// through its tasks isn't pushed aside between two of them. It would have to
-// sync again to come back.
+// through its tasks isn't pushed aside between two of them. These hosts sync
+// every time they come back, because their sync marker can't be read.
 func TestHostLoop_MaxParallelLetsABusyHostCarryOn(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	f.lockCfg.Enabled = false // so nothing slows the other host down
+	f.syncTo("a", "b")
+	f.refuse["a"] = readsMarker
+	f.refuse["b"] = readsMarker
 	var counter syncCounter
 	quickPull := func(context.Context, TaskInfo, TaskResult) { time.Sleep(5 * time.Millisecond) }
 	tasks := []TaskInfo{{Name: "pinned", Command: "true", AllowedHosts: []string{"b"}}}

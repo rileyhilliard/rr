@@ -113,7 +113,7 @@ There's one lock per host, shared across projects, so another project's run on t
 
 You see the holder before the timeout: a `lock` `waiting` event (one host) or `connect` `waiting` event (several hosts) carries `details.holders` as soon as the wait starts.
 
-**A run waits although the host has unused slots**: `details.reason` says why. `same_dir` means another run uses the same directory on the host: work in separate git worktrees, with `sync.worktree_isolation` on and `${PROJECT}` in the host's `dir`. `slots_value` means another machine has a different `slots` for this host: set the same number everywhere. `exclusive` means this run asked for the whole host. `line` means a run ahead goes first, often an exclusive one or one of an older rr. Let it wait.
+**A run waits although the host has unused slots**: `details.reason` of the `waiting` event says why, or `details.hosts[].reason` when the run waits for several hosts. `same_dir` means another run uses the same directory on the host: work in separate git worktrees, with `sync.worktree_isolation` on and `${PROJECT}` in the host's `dir`. `slots_value` means another machine has a different `slots` for this host: set the same number everywhere. `exclusive` means this run asked for the whole host. `line` means a run ahead goes first, often an exclusive one or one of an older rr. Let it wait.
 
 **Tests fail only when another run is on the host** (address in use, missing or foreign rows): the runs share its ports and databases. Put `$RR_SLOT` in the names, see [config.md](config.md#host-slots). If shards lose each other's files, see [tasks.md](tasks.md#hosts-with-slots).
 

@@ -217,10 +217,11 @@ func (o *Orchestrator) record(result TaskResult) {
 }
 
 // warnKeptApart says once per run that subtasks can't run together on a host with
-// several slots, because they pull the same files.
+// several slots, because they pull the same files. Without an AfterTask the run
+// pulls nothing, so then that isn't true and it says nothing.
 func (o *Orchestrator) warnKeptApart() {
 	task := o.schedule.keptApart()
-	if task == "" {
+	if task == "" || o.config.AfterTask == nil {
 		return
 	}
 	o.warnPulls.Do(func() {

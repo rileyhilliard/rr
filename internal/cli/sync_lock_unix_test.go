@@ -78,3 +78,49 @@ func TestAcquireSyncLock_Interrupted(t *testing.T) {
 		})
 	}
 }
+
+// rr sync says what it waits for, as a run does.
+func TestSync_SaysWhatItWaitsFor(t *testing.T) {
+	// start has another run hold the host from the same directory, and syncs.
+	start := func(t *testing.T) (stdout, stderr string) {
+		t.Helper()
+		t.Cleanup(lock.SetRetryIntervalForTesting(20 * time.Millisecond))
+		scriptRsync(t, "exit 0")
+		scratch, slots := t.TempDir(), 2
+		cfg := config.LockConfig{Enabled: true, Timeout: 300 * time.Millisecond, Stale: 10 * time.Minute, Dir: filepath.Join(scratch, "locks")}
+		box := host.NewLocalHostConnection("box", config.Host{Dir: filepath.Join(scratch, "app"), Slots: &slots})
+		box.Host.Local = false
+		holder, err := lock.TryAcquire(box, cfg, "make test")
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, holder.Release()) })
+
+		writeGlobalConfig(t, "version: 1\nhosts:\n  box:\n    ssh: [box]\n    slots: 2\n    dir: "+box.Host.Dir+"\n")
+		writeTestSSHConfig(t, "box", (&pullTestHost{}).serve(t))
+		inProject(t, "version: 1\nhosts: [box]\nlock: {timeout: 300ms, dir: "+cfg.Dir+"}\n")
+		stdout, stderr = runCaptured(t, func() { err = Sync(SyncOptions{}) })
+		require.True(t, rrerrors.IsCode(err, rrerrors.ErrLock), "got %v", err)
+		return stdout, stderr
+	}
+	const why = "because the host's dir has no ${PROJECT}"
+
+	t.Run("as an event", func(t *testing.T) {
+		withStructuredOutput(t)
+		_, stderr := start(t)
+		waiting := eventsWith(parseEvents(t, stderr), "lock", "waiting")
+		require.Len(t, waiting, 1, stderr)
+		assert.Equal(t, "box", waiting[0].Host)
+		assert.Equal(t, "same_dir", waiting[0].Details["reason"])
+		assert.Equal(t, 0.3, waiting[0].Details["wait_timeout_s"])
+		assert.Contains(t, waiting[0].Details["message"], "'make test' held by")
+		assert.Contains(t, waiting[0].Details["message"], why)
+	})
+	t.Run("with --pretty", func(t *testing.T) {
+		withPrettyOutput(t)
+		withStdoutWidth(t, 0)
+		stdout, _ := start(t)
+		lines := outputLines(stdout)
+		require.NotEmpty(t, lines, stdout)
+		assert.Contains(t, lines[0], "'make test' held by")
+		assert.Contains(t, lines[0], why)
+	})
+}

@@ -21,16 +21,15 @@ func (f *lockFleet) giveSlots(name string, slots int) {
 }
 
 // On a host with slots, exclusive subtasks need another lock than the rest. The
-// host changes over once, and syncs again since others may have had it.
+// host changes over once, and that costs no second sync.
 func TestHostSlots_ExclusiveSubtasksGetTheirOwnLock(t *testing.T) {
 	tests := []struct {
 		name  string
 		slots int
 		order []string
-		syncs int
 	}{
-		{"4 slots", 4, []string{"bench-1", "bench-2", "lint", "test"}, 2},
-		{"1 slot", 1, []string{"bench-1", "lint", "bench-2", "test"}, 1},
+		{"4 slots", 4, []string{"bench-1", "bench-2", "lint", "test"}},
+		{"1 slot", 1, []string{"bench-1", "lint", "bench-2", "test"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -46,7 +45,7 @@ func TestHostSlots_ExclusiveSubtasksGetTheirOwnLock(t *testing.T) {
 
 			assert.Equal(t, 4, result.Passed)
 			assert.Equal(t, tt.order, j.words(t))
-			assert.Equal(t, map[string]int{"a": tt.syncs}, counter.syncs)
+			assert.Equal(t, map[string]int{"a": 1}, counter.syncs)
 			assert.False(t, f.isLocked("a"))
 		})
 	}
@@ -124,4 +123,34 @@ func TestHostSlots_CommandsSeeTheirSlot(t *testing.T) {
 		require.NoError(t, err)
 		check(t, result, setups)
 	})
+}
+
+// A setup runs once for all subtasks of a host, so it sees every slot there is,
+// also when the first one is exclusive and sees only its own.
+func TestHostSlots_SetupSeesEverySlotOfTheHost(t *testing.T) {
+	tests := []struct {
+		name            string
+		locked          bool
+		setup           string
+		solo, sharesToo string
+	}{
+		{"with the lock", true, "0/3", "0/1", "0/3"},
+		{"without it nobody has slots", false, "0/1", "0/1", "0/1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLockFleet(t, time.Hour, "a")
+			f.giveSlots("a", 3)
+			f.lockCfg.Enabled = tt.locked
+			setups, commands := newJournal(t), newJournal(t)
+			const slot = "$RR_SLOT/$RR_SLOTS"
+			result := f.run(t.Context(), Config{Setup: setups.note(slot), MaxParallel: 1}, []string{"a"},
+				TaskInfo{Name: "solo", Command: commands.note(slot), Exclusive: true},
+				TaskInfo{Name: "normal", Command: commands.note(slot)})
+
+			require.Equal(t, 2, result.Passed)
+			assert.Equal(t, []string{tt.setup}, setups.words(t))
+			assert.Equal(t, []string{tt.solo, tt.sharesToo}, commands.words(t))
+		})
+	}
 }

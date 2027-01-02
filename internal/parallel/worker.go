@@ -40,7 +40,8 @@ type hostWorker struct {
 	hadLock     bool // whether it ever got the host's lock in this run
 	unavailable bool // the worker already reported the host leaving the run
 
-	// What's done on the host under the lock it holds now (see release).
+	// What's done on the host in this run. It stays done while others have the
+	// host, unless one of them synced to the directory (see recheckSync).
 	synced bool
 	marker string // the sync marker our sync left, "" when it couldn't be read
 	setups setupResults
@@ -148,9 +149,8 @@ func (w *hostWorker) acquireLock(ctx context.Context, onWait func()) error {
 
 // yieldLock lets runs of other directories that wait for the host have it,
 // then takes it back, waiting until ctx ends. onWait is called once if any of
-// them gets it. If the project's directory was synced meanwhile, the next task
-// syncs and sets up again. yielded is false when it kept the lock as it was. Else
-// it has one slot afterwards, which can be another one.
+// them gets it. yielded is false when it kept the lock as it was. Else it has one
+// slot afterwards, which can be another one, and recheckSync is due.
 func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) (yielded bool, err error) {
 	lockCfg := w.orchestrator.lockConfig()
 	start := time.Now()
@@ -165,25 +165,25 @@ func (w *hostWorker) yieldLock(ctx context.Context, onWait func()) (yielded bool
 	if yielded {
 		w.durations.Queue += time.Since(start)
 	}
-	if err != nil {
-		return yielded, err
-	}
-	if !yielded || w.conn.InPlace() {
-		return yielded, nil
+	return yielded, err
+}
+
+// recheckSync is for a host that this run comes back to after others could have
+// had it. If the project's directory was synced meanwhile, or that can't be told,
+// the next task syncs and sets up again. Nobody syncs to a directory that rr uses
+// in place. It fails only when the host doesn't answer.
+func (w *hostWorker) recheckSync() error {
+	if !w.synced || w.conn.InPlace() {
+		return nil
 	}
 	marker, err := rrsync.MarkerStamp(w.conn)
 	if stderrors.Is(err, sshutil.ErrNoAnswer) {
-		return yielded, err
+		return err
 	}
 	if err != nil || marker == "" || marker != w.marker {
-		w.forgetSync()
+		w.synced, w.marker, w.setups = false, "", setupResults{}
 	}
-	return yielded, nil
-}
-
-// forgetSync makes the next task sync and set up again.
-func (w *hostWorker) forgetSync() {
-	w.synced, w.marker, w.setups = false, "", setupResults{}
+	return nil
 }
 
 // claimHost makes sure the host is still ours to use and puts names, the tasks
@@ -203,11 +203,11 @@ func (w *hostWorker) claimHost(names string) error {
 	return nil // failing to write the names leaves the lock ours
 }
 
-// release gives up the host's lock. Another run may use the directory from
-// here on, so whatever runs next has to lock, sync and set up again. It
-// reports failures and returns the cause if the host can't be used again.
+// release gives up the host's lock. Another run may use the directory from here
+// on, so whatever runs next has to lock again and see what's left of the sync
+// (see lockForWork). It reports failures and returns the cause if the host can't
+// be used again.
 func (w *hostWorker) release() error {
-	w.forgetSync()
 	w.orchestrator.setAtWork(w.hostName, false)
 	err := w.hostLock.Release()
 	if err == nil {
@@ -268,8 +268,7 @@ func (w *hostWorker) recordLocalJobs(hostLock *lock.Lock) {
 	})
 }
 
-// ensureSync syncs the project to the host, once for as long as it stays
-// locked.
+// ensureSync syncs the project to the host, unless that's done (see synced).
 func (w *hostWorker) ensureSync(ctx context.Context) error {
 	if w.synced || w.conn.IsLocal {
 		return nil
@@ -303,8 +302,8 @@ func (w *hostWorker) ensureSync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// An unreadable marker costs another sync after a yield. A host
-	// that didn't answer can't run the task at all.
+	// An unreadable marker costs another sync once others could have had the
+	// host. A host that didn't answer can't run the task at all.
 	marker, err := rrsync.MarkerStamp(w.conn)
 	if stderrors.Is(err, sshutil.ErrNoAnswer) {
 		return err
@@ -330,9 +329,10 @@ func (w *hostWorker) syncOptions() *rrsync.SyncOptions {
 	return opts
 }
 
-// ensureSetup runs the setup commands task needs, each once for as long as the
-// host stays locked. They see slot, the one the task gets.
+// ensureSetup runs the setup commands task needs, each once per sync. slot is the
+// one the task gets.
 func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo, slot rrexec.Slot) error {
+	slot = w.setupSlot(slot)
 	return w.setups.ensure(w.orchestrator.config.Setup, task, func(command string, env map[string]string) error {
 		var stdout, stderr bytes.Buffer
 		start := time.Now()
@@ -340,6 +340,16 @@ func (w *hostWorker) ensureSetup(ctx context.Context, task TaskInfo, slot rrexec
 		w.durations.Setup += time.Since(start)
 		return setupError(exitCode, err, stdout.String()+stderr.String())
 	})
+}
+
+// setupSlot is the slot a setup sees when the task it runs for gets slot. An
+// exclusive task has a count of 1. But the setup doesn't run again for the tasks
+// that share the host later, so it has to prepare every slot of the host.
+func (w *hostWorker) setupSlot(slot rrexec.Slot) rrexec.Slot {
+	if w.hostLock != nil { // without the lock nobody hands out slots
+		slot.Count = w.host.SlotCount()
+	}
+	return slot
 }
 
 // remoteDir is the project's directory on the host, empty for none.
