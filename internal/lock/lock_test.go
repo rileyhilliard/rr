@@ -321,10 +321,10 @@ func TestParseLockInfo_MissingFields(t *testing.T) {
 // ============================================================================
 
 // readsState reports whether cmd is the one that reads the lock and the queue.
-func readsState(cmd string) bool { return strings.Contains(cmd, "\nprint_lock\n") }
+func readsState(cmd string) bool { return sshtesting.LockCommand(cmd) == "read_state" }
 
 // lockReadingClient is a mock host that can also say what its lock looks like,
-// in the words of readStateCommand. It knows no queue and no file times.
+// in the words of script.Host.ReadState. It knows no queue and no file times.
 type lockReadingClient struct{ *sshtesting.MockClient }
 
 func (c lockReadingClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
@@ -521,7 +521,7 @@ func TestAcquire_ParentDirFailure(t *testing.T) {
 	conn, mock := newMockConnection("testhost")
 
 	// Set up mock to fail on mkdir -p for the parent
-	mock.SetCommandResponse(`mkdir -p "/nonexistent/path"`, sshtesting.CommandResponse{
+	mock.SetCommandResponse(sshtesting.LockCommandPattern("make_dir"), sshtesting.CommandResponse{
 		Stderr:   []byte("mkdir: cannot create directory: Permission denied"),
 		ExitCode: 1,
 	})

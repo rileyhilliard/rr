@@ -281,7 +281,7 @@ func TestOrchestrator_FailFastKeepsTheRequeuedSubtask(t *testing.T) {
 // the host drops out like one that never connected, and the others run its work.
 func TestOrchestrator_ConnectionDroppedWhileLockingHandsItsWorkOver(t *testing.T) {
 	client := sshtesting.NewMockClient("a")
-	client.SetCommandResponse("^mkdir ", sshtesting.CommandResponse{Error: errors.New("connection reset by peer")})
+	client.SetCommandResponse(sshtesting.LockCommandPattern("make_dir"), sshtesting.CommandResponse{Error: errors.New("connection reset by peer")})
 	hosts, resolved := twoLocalHosts(t)
 
 	var causes []error

@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,6 +54,22 @@ func (c cleaning) guarded(name, script string) *exec.Cmd {
 	require.NoError(c.t, err)
 	held := &Lock{Dir: c.self.dir, Info: info, cfg: c.cfg, capacity: 4}
 	return exec.CommandContext(c.t.Context(), c.shell, "-c", held.GuardRemoval(`"$1/$2"`, script, dirInUse), "rr", c.root, name)
+}
+
+// holdMutex starts a command of the cleaning run that holds the mutex until it gets a
+// signal, and returns once it has it.
+func (c cleaning) holdMutex() *exec.Cmd {
+	c.t.Helper()
+	got := filepath.Join(c.t.TempDir(), "got")
+	holder := c.guarded("unused", fmt.Sprintf("echo > %q; while :; do sleep 0.05; done", got))
+	holder.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	require.NoError(c.t, holder.Start())
+	c.t.Cleanup(func() {
+		_ = syscall.Kill(-holder.Process.Pid, syscall.SIGKILL)
+		_ = holder.Wait()
+	})
+	require.Eventually(c.t, func() bool { _, err := os.Stat(got); return err == nil }, 10*time.Second, 5*time.Millisecond, "the holder never got the mutex")
+	return holder
 }
 
 // waitForWaiter returns once a command waits for the host's mutex.
@@ -147,7 +165,7 @@ func TestGuardRemoval_LooksOnceItHasTheMutex(t *testing.T) {
 	joined := c.inLock("runs", dirKey(filepath.Join(c.root, "app@gone")))
 	notYet := filepath.Join(t.TempDir(), "run")
 	require.NoError(t, os.Rename(joined, notYet))
-	holder := holdMutex(t, c.cfg, "sh")
+	holder := c.holdMutex()
 
 	guarded := c.guarded("app@gone", moveAway)
 	require.NoError(t, guarded.Start())
@@ -202,7 +220,7 @@ func TestGuardRemoval_ExitCodes(t *testing.T) {
 	t.Run("can't be told in time", func(t *testing.T) {
 		c := newCleaning(t, "sh")
 		waitForMutex(t, time.Second)
-		holdMutex(t, c.cfg, "sh")
+		c.holdMutex()
 		guarded := c.guarded("app@gone", "echo ran")
 		out, _ := guarded.CombinedOutput()
 		assert.Equal(t, dirInUse, guarded.ProcessState.ExitCode())
@@ -213,7 +231,7 @@ func TestGuardRemoval_ExitCodes(t *testing.T) {
 		guarded := c.guarded("app@gone", "echo ran")
 		require.NoError(t, os.RemoveAll(c.cfg.Dir)) // root could write in a read-only one
 		out, _ := guarded.CombinedOutput()
-		assert.Equal(t, exitLockFailed, guarded.ProcessState.ExitCode())
+		assert.Equal(t, script.ExitFailed, guarded.ProcessState.ExitCode())
 		assert.Contains(t, string(out), "cannot write in "+c.cfg.Dir)
 		assert.NotContains(t, string(out), "ran\n")
 	})

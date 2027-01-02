@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,6 +27,7 @@ import (
 	rrexec "github.com/rileyhilliard/rr/internal/exec"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	toolcheck "github.com/rileyhilliard/rr/internal/require"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
@@ -269,48 +272,47 @@ func TestLanes_SharingRunGetsASlot(t *testing.T) {
 	assert.Empty(t, f.yields, "the run kept its other slot")
 }
 
-// What only the commands that take another slot or give one back have in them.
+// The commands that take another slot and give one back.
 const (
-	takesASlot    = `free_slot "$(head`
-	givesBackSlot = `rm -f "$slot"`
+	takesASlot    = "add_slot"
+	givesBackSlot = "drop_slot"
 )
 
-// lostAnswerClient carries out every command, but the answers to those with part
-// in them get lost, except the first few.
+// lostAnswerClient carries out every command, but the answers to those with this
+// name get lost, except the first few.
 type lostAnswerClient struct {
 	sshutil.SSHClient
-	part     string
+	name     string
 	answered *atomic.Int32 // how many of them are still answered
 }
 
 func (c lostAnswerClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
 	stdout, stderr, exitCode, err = c.SSHClient.Exec(cmd)
-	if strings.Contains(cmd, c.part) && c.answered.Add(-1) < 0 {
+	if sshtesting.LockCommand(cmd) == c.name && c.answered.Add(-1) < 0 {
 		return nil, nil, -1, stderrors.New("the session ended early")
 	}
 	return stdout, stderr, exitCode, err
 }
 
-// losesAnswers makes the answers of a host to commands with part in them get
+// losesAnswers makes the answers of a host to commands with this name get
 // lost, after the first answered ones.
-func (f *lockFleet) losesAnswers(name, part string, answered int32) {
+func (f *lockFleet) losesAnswers(name, command string, answered int32) {
 	left := &atomic.Int32{}
 	left.Store(answered)
-	f.wrap[name] = func(inner sshutil.SSHClient) sshutil.SSHClient { return lostAnswerClient{inner, part, left} }
+	f.wrap[name] = func(inner sshutil.SSHClient) sshutil.SSHClient { return lostAnswerClient{inner, command, left} }
 }
 
 // busyMutexClient is a host where others are changing the lock when the first
-// command with part in it comes.
+// command with this name comes.
 type busyMutexClient struct {
 	sshutil.SSHClient
-	part string
+	name string
 	met  *atomic.Bool
 }
 
 func (c busyMutexClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
-	const exitMutexBusy = 79 // as in internal/lock
-	if strings.Contains(cmd, c.part) && !c.met.Swap(true) {
-		return nil, nil, exitMutexBusy, nil
+	if sshtesting.LockCommand(cmd) == c.name && !c.met.Swap(true) {
+		return nil, nil, script.ExitBusy, nil
 	}
 	return c.SSHClient.Exec(cmd)
 }

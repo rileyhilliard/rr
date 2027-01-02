@@ -3,13 +3,11 @@ package lock
 // What a run changes in its info.json while it has the host.
 
 import (
-	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // UpdateCommand updates the command field in the lock info file.
@@ -71,21 +69,17 @@ func (l *Lock) writeInfo(a *asker) error {
 	if !held {
 		return notHolderError(l.conn.Name)
 	}
-	infoFile := filepath.Join(l.Dir, "info.json")
+	infoFile := script.InfoFile(l.Dir)
 	infoJSON, err := l.Info.Marshal()
 	if err != nil {
 		return err
 	}
 
-	// The host can run this after rr gave up on it, when another run may have
-	// the lock. So it looks once more for itself.
-	writeCmd := fmt.Sprintf(`f=%q; [ "$(cat "$f")" = %s ] || exit %d; printf '%%s\n' %s > "$f.new" && mv -f "$f.new" "$f" || { rm -f "$f.new"; exit %d; }`,
-		infoFile, util.ShellQuote(strings.TrimRight(string(current), "\n")), exitLockHeld, util.ShellQuote(string(infoJSON)), exitLockFailed)
-	answer, err := a.ask(writeCmd)
+	answer, err := a.ask(on(l.cfg).UpdateInfo(l.Dir, current, infoJSON))
 	if err != nil {
 		return lockCommandError(err)
 	}
-	if answer.ExitCode == exitLockHeld {
+	if answer.ExitCode == script.ExitHeld {
 		return notHolderError(l.conn.Name)
 	}
 	if answer.ExitCode != 0 {

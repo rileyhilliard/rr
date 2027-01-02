@@ -15,6 +15,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // sharing is a host that runs its commands in one shell.
@@ -170,7 +171,7 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 		{"run of its directory that stopped coming back", func(s sharing) {
 			ticket := "1000000000-1-aaaaaaaa-r" + dirHash(repoDir)
 			writeTicket(s.t, s.cfg, ticket, "")
-			age(s.t, filepath.Join(queueDir(s.cfg), ticket), time.Minute)
+			age(s.t, filepath.Join(on(s.cfg).QueueDir(), ticket), time.Minute)
 		}, joined, map[string][]int{repoDir: {0}}},
 		{"run in place in its directory", func(s sharing) { s.join(repoDir+"/.", 2) }, joinSameDir, map[string][]int{repoDir + "/.": {0}}},
 		{"run in place inside its directory", func(s sharing) { s.join(repoDir+"/sub/.", 2) }, joinSameDir, map[string][]int{repoDir + "/sub/.": {0}}},
@@ -426,7 +427,7 @@ func TestJoinShared_AgainstAnOlderVersionsMkdir(t *testing.T) {
 			var wg sync.WaitGroup
 			wg.Go(func() {
 				var err error
-				olderHasIt, err = s.asker(otherDir).claimLock(s.inLock(), older, "")
+				olderHasIt, err = s.asker(otherDir).claimLock(s.cfg, older, "", "")
 				assert.NoError(t, err)
 			})
 			wg.Go(func() {
@@ -441,7 +442,7 @@ func TestJoinShared_AgainstAnOlderVersionsMkdir(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, left)
 			} else {
-				removed, _, err := s.asker(otherDir).removeLockHeldBy(s.inLock(), older, 0, ignoreJobs)
+				removed, _, err := s.asker(otherDir).removeLockHeldBy(s.cfg, older, 0, script.IgnoreJobs)
 				require.NoError(t, err)
 				require.True(t, removed)
 			}
@@ -704,7 +705,7 @@ func TestSharing_LoginShellWithNoclobber(t *testing.T) {
 		require.Equal(t, joined, result)
 		s.write(filepath.Join(got.dir, "retired"), "")
 		holder := s.read(filepath.Join(got.dir, "info.json"))
-		removed, _, err := asker().takeOverShared(s.cfg, got.dir, holder, 0, stopJobs)
+		removed, _, err := asker().takeOverShared(s.cfg, got.dir, holder, 0, script.StopJobs)
 		require.NoError(t, err)
 		assert.True(t, removed)
 		assert.Empty(t, lockEntries(t, s.cfg))

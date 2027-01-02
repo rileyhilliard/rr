@@ -4,7 +4,6 @@ package lock
 // whether they're alive, and doesn't stop their commands.
 
 import (
-	"crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // releaseAttempts is how often ReleaseRuns looks for the run with a slot. A live
@@ -48,7 +47,7 @@ func ReleaseRuns(conn *host.Connection, cfg config.LockConfig, slot *int) (relea
 	}
 	a := background(conn)
 	if slot == nil {
-		return a.releaseLock(cfg, "")
+		return a.releaseLock(cfg, on(cfg).ReleaseLock())
 	}
 	for range releaseAttempts {
 		state, err := a.readHostState(cfg, anyDir, nil, true)
@@ -75,10 +74,7 @@ func (a *asker) releaseSlot(cfg config.LockConfig, state *hostState, slot int) (
 		if slot != 0 {
 			return nil, &SlotNotHeldError{Slot: slot, InUse: []int{0}}
 		}
-		return a.releaseLock(cfg, fmt.Sprintf(`holder=%s
-must_claim_removal "$lock" %d
-if [ -e "$lock/shared" ] || [ "$(head -c "$limit" "$lock/info.json" 2>/dev/null)" != "$holder" ]; then let_go "$lock"; exit "$held"; fi`,
-			util.ShellQuote(strings.TrimRight(string(state.holder), "\n")), removalWaitSeconds))
+		return a.releaseLock(cfg, on(cfg).ReleaseWhole(state.holder))
 	}
 	i := slices.IndexFunc(state.runs, func(run sharedRun) bool { return slices.Contains(run.slots, slot) })
 	if i < 0 {
@@ -86,34 +82,17 @@ if [ -e "$lock/shared" ] || [ "$(head -c "$limit" "$lock/info.json" 2>/dev/null)
 	}
 	run := state.runs[i]
 	runDir := occupantDir(cfg, run.key)
-	_, removed, err := a.changeShared("release the run in "+runDir, withMutexAfter(cfg, onRun(cfg, runDir, run.raw),
-		removeIf(fmt.Sprintf(`is_holder && [ -e "$run/slot.%d" ]`, slot)))) // it can have given the slot to another run
+	_, removed, err := a.changeShared("release the run in "+runDir,
+		on(cfg).RemoveRun(script.Run{Dir: runDir, Info: run.raw}, script.HasSlot(slot), false))
 	if !removed {
 		return nil, err
 	}
 	return []Holding{{Info: run.info, Slots: run.slots}}, nil
 }
 
-// releaseLock removes the whole lock and returns the runs that were in it. check
-// is shell that can keep it from that, with the exit code $held.
-//
-// One rename takes it away, so a run that's just joining is either in it or
-// finds no lock. That's why it can do without the mutex, which a stuck host may
-// not give. What it prints is read after the rename, so it's exactly what was
-// removed. A lock that can't be deleted is put back: its files would only be in
-// the way under another name.
-func (a *asker) releaseLock(cfg config.LockConfig, check string) ([]Holding, error) {
-	cmd := onLock(cfg) + readStateFunctions + fmt.Sprintf(`
-gone="${lock%%/*}/rr.scratch.%s"; guard=
-let_go() { [ -z "$guard" ] || rm -f "$1/${guard##*/}"; }
-[ -d "$lock" ] || exit "$held"
-%s
-mv "$lock" "$gone" || { let_go "$lock"; exit "$failed"; }
-taken=$lock; lock=$gone
-( print_lock )
-rm -rf "$gone" && exit
-[ -e "$taken" ] || { let_go "$gone"; mv "$gone" "$taken"; }
-exit "$failed"`, rand.Text(), check)
+// releaseLock removes the whole lock with cmd, a script.Host.ReleaseLock or
+// ReleaseWhole, and returns the runs that were in it.
+func (a *asker) releaseLock(cfg config.LockConfig, cmd string) ([]Holding, error) {
 	answer, err := a.askWithin(answerLimit+removalExtra, cmd)
 	debugf("releasing %s: exitCode=%d, stderr=%q, err=%v", LockDir(cfg), answer.ExitCode, string(answer.Stderr), err)
 	if err != nil {
@@ -121,7 +100,7 @@ exit "$failed"`, rand.Text(), check)
 	}
 	switch answer.ExitCode {
 	case 0:
-	case exitLockHeld:
+	case script.ExitHeld:
 		return nil, nil
 	default:
 		return nil, sharedError(a.conn.Name, "remove the lock in "+LockDir(cfg), answer)

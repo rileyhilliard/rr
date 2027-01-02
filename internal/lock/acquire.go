@@ -4,8 +4,6 @@ package lock
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -125,8 +123,8 @@ func prepare(conn *host.Connection, cfg config.LockConfig, command string, optio
 	info.Dir = runDir(conn)
 
 	a := &asker{conn: conn, ctx: options.ctx, slow: options.slowFunc}
-	if baseDir := filepath.Dir(LockDir(cfg)); baseDir != "/tmp" {
-		if err := a.createBaseDir(baseDir); err != nil {
+	if on(cfg).Dir != "/tmp" {
+		if err := a.createBaseDir(cfg); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -135,13 +133,13 @@ func prepare(conn *host.Connection, cfg config.LockConfig, command string, optio
 
 // createBaseDir makes lock.dir, which holds the lock directory, if it isn't
 // there yet.
-func (a *asker) createBaseDir(baseDir string) error {
-	answer, err := a.ask(fmt.Sprintf("mkdir -p %q", baseDir))
+func (a *asker) createBaseDir(cfg config.LockConfig) error {
+	answer, err := a.ask(on(cfg).MakeDir())
 	if err != nil {
 		return lockCommandError(err)
 	}
 	if answer.ExitCode != 0 {
-		return lockFailedError(a.conn.Name, "create the lock directory", baseDir, answer.ExitCode, answer.Stderr)
+		return lockFailedError(a.conn.Name, "create the lock directory", on(cfg).Dir, answer.ExitCode, answer.Stderr)
 	}
 	return nil
 }

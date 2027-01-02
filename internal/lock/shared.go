@@ -1,13 +1,12 @@
 package lock
 
 // Takes, changes and gives up a share of a host. The commands here change the
-// shared lock only while they hold the host's mutex (see mutex.go). A host can
+// shared lock only while they hold the host's mutex (see script.Host). A host can
 // run one long after rr gave up on it, when someone else has the host, so each
 // checks again whose run it's about.
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // share is a run's place on a shared host.
@@ -56,13 +56,15 @@ func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, sl
 	if err != nil {
 		return nil, joinBusy, serializeError(err)
 	}
-	runDir := filepath.Join(LockDir(cfg), "runs", dirKey(dir))
-	cmd := joining{
-		infoJSON: infoJSON, groupJSON: groupJSON, dir: dir, configDir: info.Dir,
-		slots: slots, resuming: resuming, keyCommand: keyCommand,
-	}.command(cfg)
-
-	answer, err := a.askWithin(answerLimit+removalExtra, cmd)
+	join := script.Joining{
+		Key: dirKey(dir), Dir: dir, FoldedDir: foldName(dir),
+		Info: infoJSON, Group: groupJSON, Slots: slots, MakeJobKey: keyCommand,
+	}
+	if !resuming {
+		join.ComingBack = dirHash(info.Dir)
+	}
+	runDir := on(cfg).RunDir(join.Key)
+	answer, err := a.askWithin(answerLimit+removalExtra, on(cfg).Join(join))
 	debugf("joining %s: exitCode=%d, stdout=%q, stderr=%q, err=%v", LockDir(cfg), answer.ExitCode, string(answer.Stdout), string(answer.Stderr), err)
 	if err != nil {
 		a.leaveIfJoined(cfg, runDir, infoJSON)
@@ -73,11 +75,11 @@ func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, sl
 		return nil, refusal, nil
 	}
 	if answer.ExitCode == 0 {
-		if slot, err := strconv.Atoi(lastLine(answer.Stdout)); err == nil {
+		if slot, err := strconv.Atoi(script.LastLine(answer.Stdout)); err == nil {
 			return &share{dir: runDir, slots: []int{slot}}, joined, nil
 		}
 	}
-	if !refused && answer.ExitCode != exitLockFailed { // killed, for one
+	if !refused && answer.ExitCode != script.ExitFailed { // killed, for one
 		a.leaveIfJoined(cfg, runDir, infoJSON)
 	}
 	return nil, joinBusy, sharedError(a.conn.Name, "share the lock in "+LockDir(cfg), answer)
@@ -86,10 +88,10 @@ func (a *asker) joinShared(cfg config.LockConfig, info *LockInfo, dir string, sl
 // joinRefusals are the exit codes of a join that didn't get in and changed
 // nothing.
 var joinRefusals = map[int]joinResult{
-	exitNoSlot:    joinFull,
-	exitSameDir:   joinSameDir,
-	exitLockHeld:  joinHeld,
-	exitMutexBusy: joinBusy,
+	script.ExitNoSlot:  joinFull,
+	script.ExitSameDir: joinSameDir,
+	script.ExitHeld:    joinHeld,
+	script.ExitBusy:    joinBusy,
 }
 
 // leaveShared gives up the run in runDir with all its slots, if holder is still
@@ -102,7 +104,7 @@ var joinRefusals = map[int]joinResult{
 // then still has its slots.
 func (a *asker) leaveShared(cfg config.LockConfig, runDir string, holder []byte) (left bool, err error) {
 	_, left, err = a.changeShared("give up the run in "+runDir,
-		withMutex(cfg, onRun(cfg, runDir, holder)+removeIf("is_active")))
+		on(cfg).RemoveRun(script.Run{Dir: runDir, Info: holder}, script.IsActive(), false))
 	return left, err
 }
 
@@ -110,10 +112,7 @@ func (a *asker) leaveShared(cfg config.LockConfig, runDir string, holder []byte)
 // free or the run has lost the host. Errors are those of leaveShared.
 func (a *asker) addSlot(cfg config.LockConfig, runDir string, holder []byte) (slot int, ok bool, err error) {
 	const action = "take another slot"
-	said, ok, err := a.changeShared(action, withMutex(cfg, onRun(cfg, runDir, holder)+`is_active || exit "$held"
-free_slot "$(head -c 20 "$lock/shared" | tr -cd 0-9)" || exit "$held"
-true > "$run/slot.$slot" || exit "$failed"
-echo "$slot"`))
+	said, ok, err := a.changeShared(action, on(cfg).AddSlot(script.Run{Dir: runDir, Info: holder}))
 	if !ok {
 		return 0, false, err
 	}
@@ -131,12 +130,8 @@ echo "$slot"`))
 // It returns an ErrLock error when the run has lost the host, an ErrLockFailed
 // error for the last slot, and else those of leaveShared.
 func (a *asker) dropSlot(cfg config.LockConfig, runDir string, holder []byte, slot int) error {
-	_, ok, err := a.changeShared(fmt.Sprintf("give back slot %d", slot), withMutex(cfg, onRun(cfg, runDir, holder)+fmt.Sprintf(`is_active || exit "$held"
-slot="$run/slot.%d"
-[ -e "$slot" ] || exit 0
-if [ "$(ls "$run" | grep -c '^slot[.]')" -lt 2 ]; then echo "it is the only slot this run has" >&2; exit %d; fi
-rm -f "$slot"
-[ ! -e "$slot" ] || exit "$failed"`, slot, exitLastSlot)))
+	_, ok, err := a.changeShared(fmt.Sprintf("give back slot %d", slot),
+		on(cfg).DropSlot(script.Run{Dir: runDir, Info: holder}, slot))
 	if err == nil && !ok {
 		return notHolderError(a.conn.Name)
 	}
@@ -147,9 +142,7 @@ rm -f "$slot"
 // whether it did. Joining and leaving never make one, but a removal that was cut
 // short can, and no run would ever give it up. Errors are those of leaveShared.
 func (a *asker) closeEmptyShared(cfg config.LockConfig) (closed bool, err error) {
-	_, closed, err = a.changeShared("remove the empty lock in "+LockDir(cfg), withMutexAfter(cfg, onLock(cfg)+lockIsOurs,
-		`[ -f "$lock/shared" ] && has_no_runs || exit "$held"
-close_lock ''`))
+	_, closed, err = a.changeShared("remove the empty lock in "+LockDir(cfg), on(cfg).CloseEmpty())
 	return closed, err
 }
 
@@ -164,8 +157,8 @@ func (a *asker) changeShared(action, cmd string) (said string, ok bool, err erro
 	}
 	switch answer.ExitCode {
 	case 0:
-		return lastLine(answer.Stdout), true, nil
-	case exitLockHeld:
+		return script.LastLine(answer.Stdout), true, nil
+	case script.ExitHeld:
 		return "", false, nil
 	}
 	return "", false, sharedError(a.conn.Name, action, answer)
@@ -176,7 +169,7 @@ func (a *asker) changeShared(action, cmd string) (said string, ok bool, err erro
 // was in the way, or the host killed this one.
 func sharedError(hostName, action string, answer host.Answer) error {
 	reason := strings.TrimSpace(string(answer.Stderr))
-	if answer.ExitCode == exitMutexBusy {
+	if answer.ExitCode == script.ExitBusy {
 		held := mutexHolder(answer)
 		if held == nil && reason == "" {
 			held = &mutexHeldError{}
@@ -201,11 +194,4 @@ func sharedError(hostName, action string, answer host.Answer) error {
 
 func serializeError(cause error) error {
 	return errors.WrapWithCode(cause, errors.ErrLockFailed, "Couldn't serialize lock info", "This is unexpected - please report this bug!")
-}
-
-// lastLine is the last line a command printed. A login shell's startup files can
-// print things before it.
-func lastLine(stdout []byte) string {
-	text := strings.TrimSpace(string(stdout))
-	return text[strings.LastIndexByte(text, '\n')+1:]
 }

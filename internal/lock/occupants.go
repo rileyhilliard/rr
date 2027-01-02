@@ -5,7 +5,6 @@ package lock
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -69,7 +68,7 @@ func occupantDir(cfg config.LockConfig, key string) string {
 	if key == "" {
 		return LockDir(cfg)
 	}
-	return filepath.Join(LockDir(cfg), "runs", key)
+	return on(cfg).RunDir(key)
 }
 
 // IsGroupInfo reports whether an info.json stands for all the runs that share a

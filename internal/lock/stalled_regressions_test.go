@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -16,12 +15,14 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 // removeLockHeldBy runs the removal tests without a caller deadline.
-func removeLockHeldBy(conn *host.Connection, dir string, holder []byte, stale time.Duration, jobs jobsMode) (bool, bool, error) {
-	return background(conn).removeLockHeldBy(dir, holder, stale, jobs)
+func removeLockHeldBy(conn *host.Connection, cfg config.LockConfig, holder []byte, stale time.Duration, jobs script.Jobs) (bool, bool, error) {
+	return background(conn).removeLockHeldBy(cfg, holder, stale, jobs)
 }
 
 // The update must finish before the heartbeat gets an answer or times out.
@@ -96,7 +97,7 @@ func TestFailedLockCommandRemovesItsOwnLock(t *testing.T) {
 			cfg, conn := freeLocalLock(t, time.Minute)
 			scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
 				out, stderr, code, err := local.Exec(cmd)
-				if makesLockDir(cfg, cmd) && err == nil && code == 0 {
+				if makesLockDir(cmd) && err == nil && code == 0 {
 					return nil, nil, failure.code, failure.err
 				}
 				return out, stderr, code, err
@@ -159,7 +160,7 @@ func TestStalled_LateUpdateLeavesTheNextHolderAlone(t *testing.T) {
 		client := stalling(t, conn)
 		held, err := TryAcquire(conn, cfg, "one")
 		require.NoError(t, err)
-		client.stallWhen(func(cmd string) bool { return strings.Contains(cmd, ".new") })
+		client.stallWhen(func(cmd string) bool { return sshtesting.LockCommand(cmd) == "update_info" })
 		soon(t, "UpdateCommand", func() { err = held.UpdateCommand("two") })
 		require.ErrorIs(t, err, sshutil.ErrNoAnswer)
 		other := host.NewLocalHostConnection("dev", config.Host{Local: true})

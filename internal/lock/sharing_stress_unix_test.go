@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // killingClient runs commands in shell, and can kill one partway. Only the shell
@@ -177,7 +178,7 @@ func TestSharing_UnderLoadAndKills(t *testing.T) {
 					time.Sleep(700 * time.Millisecond) // the others have the host meanwhile
 					olderWants.Store(true)
 				}
-				taken, err := a.claimLock(s.inLock(), older, "")
+				taken, err := a.claimLock(s.cfg, older, "", "")
 				if !assert.NoError(t, err) || !taken {
 					time.Sleep(5 * time.Millisecond)
 					continue
@@ -187,7 +188,7 @@ func TestSharing_UnderLoadAndKills(t *testing.T) {
 				who.enter(run)
 				time.Sleep(20 * time.Millisecond)
 				who.leave(run)
-				removed, _, err := a.removeLockHeldBy(s.inLock(), older, 0, ignoreJobs)
+				removed, _, err := a.removeLockHeldBy(s.cfg, older, 0, script.IgnoreJobs)
 				assert.NoError(t, err)
 				assert.True(t, removed)
 				olderWants.Store(false)

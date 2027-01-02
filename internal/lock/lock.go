@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/rileyhilliard/rr/internal/logger"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
@@ -124,7 +126,7 @@ func (l *Lock) release(a *asker) error {
 		if l.Shared() {
 			held, err = a.leaveShared(l.cfg, l.Dir, current)
 		} else {
-			held, _, err = a.removeLockHeldBy(l.Dir, current, 0, ignoreJobs)
+			held, _, err = a.removeLockHeldBy(l.cfg, current, 0, script.IgnoreJobs)
 		}
 		if err != nil {
 			return err
@@ -209,7 +211,8 @@ func (l *Lock) warnf(format string, args ...any) {
 // It returns an ErrSSH error when the command can't run, which says nothing
 // about the lock.
 func (l *Lock) stillOurs(a *asker) ([]byte, bool, error) {
-	answer, err := a.ask(readHolderCommand(l.place()))
+	dir, _ := l.place()
+	answer, err := a.ask(on(l.cfg).ReadHolder(dir))
 	if err != nil {
 		return nil, false, commandError(err, fmt.Sprintf("Couldn't check who holds the lock on %s", l.conn.Name))
 	}
@@ -229,24 +232,6 @@ func (l *Lock) stillOurs(a *asker) ([]byte, bool, error) {
 	return answer.Stdout, true, nil
 }
 
-// readHolderCommand prints the info.json in dir, a lock's Dir. It fails for a
-// run on a shared host that's being taken over: that has lost the host, whatever
-// the file says.
-func readHolderCommand(dir string, shared bool) string {
-	cmd := fmt.Sprintf("cat %q", filepath.Join(dir, "info.json"))
-	if shared {
-		cmd += fmt.Sprintf(" && [ ! -e %q ]", filepath.Join(dir, "retired"))
-	}
-	return cmd
-}
-
-// mtimeOf is shell that prints when file was last written, in Unix seconds, or
-// 0 when it's missing or neither GNU nor BSD stat works. file goes in double
-// quotes, so it can be a variable.
-func mtimeOf(file string) string {
-	return fmt.Sprintf(`stat -c %%Y "%[1]s" 2>/dev/null || stat -f %%m "%[1]s" 2>/dev/null || echo 0`, file)
-}
-
 // LockDir returns the lock directory path for a given config.
 // This is useful for unlock commands and monitoring.
 func LockDir(cfg config.LockConfig) string {
@@ -254,8 +239,26 @@ func LockDir(cfg config.LockConfig) string {
 	if baseDir == "" {
 		baseDir = "/tmp"
 	}
-	return filepath.Join(baseDir, "rr.lock")
+	return script.Host{Dir: baseDir}.LockDir()
 }
+
+// on is the lock directory on a host, for its commands.
+func on(cfg config.LockConfig) script.Host {
+	return script.Host{
+		Dir:          filepath.Dir(LockDir(cfg)),
+		MutexWait:    mutexWait,
+		MutexGrace:   mutexGrace,
+		RemovalGuard: removalGuardTTL,
+		TicketTTL:    ticketTTL,
+	}
+}
+
+// Limits of the commands on a host, see script.Host. Vars so tests can shorten them.
+var (
+	mutexWait       = 10 * time.Second
+	mutexGrace      = 3 * time.Second
+	removalGuardTTL = time.Minute
+)
 
 // holderName describes the holder that an info file with this content names,
 // or gives the content itself when it doesn't parse.

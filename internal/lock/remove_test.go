@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +15,14 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/rileyhilliard/rr/internal/util"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 // removesLock reports whether cmd is the one that removes a held lock.
 func removesLock(cmd string) bool {
-	return strings.HasPrefix(cmd, "d=") && strings.Contains(cmd, "claim_removal \"$d\"")
+	return sshtesting.LockCommand(cmd) == "remove_whole"
 }
 
 // beforeRemoval runs hook once, right before conn's first removal command.
@@ -251,7 +252,7 @@ func TestRemoveLockHeldBy(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "info.json"), []byte(holder+"\n"), 0o644))
 				tt.setup(t, dir)
 
-				removed, _, err := removeLockHeldBy(conn, dir, []byte(holder+"\n"), tt.staleAfter, ignoreJobs)
+				removed, _, err := removeLockHeldBy(conn, cfg, []byte(holder+"\n"), tt.staleAfter, script.IgnoreJobs)
 				require.NoError(t, err)
 				assert.Equal(t, tt.removed, removed)
 				if tt.removed {

@@ -17,6 +17,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
@@ -195,9 +196,8 @@ func TestBuildAllHostsLockedError_NamesHoldersWithoutUnlockAdvice(t *testing.T) 
 // own in-memory filesystem.
 const mockLockDir = "/mock-locks"
 
-// makeMockLock starts the command that makes a mock host's lock directory.
-// It exits 73 when another run holds the lock and 74 when it can't be made.
-const makeMockLock = `mkdir "` + mockLockDir + `/rr.lock"`
+// makesLock tells the command that takes a whole host from the rest.
+func makesLock(cmd string) bool { return sshtesting.LockCommand(cmd) == "claim" }
 
 // waitedOnHost is a host the first pass found locked, as roundRobinWait gets
 // it. state is what the wait then finds there: "free", "held", "full disk"
@@ -208,11 +208,11 @@ func waitedOnHost(t *testing.T, name, state string) hostAttempt {
 	switch state {
 	case "free":
 	case "held":
-		client.SetCommandResponse("^"+makeMockLock, sshtesting.CommandResponse{ExitCode: 73})
+		client.SetCommandResponse(sshtesting.LockCommandPattern("claim"), sshtesting.CommandResponse{ExitCode: script.ExitHeld})
 	case "full disk":
-		client.SetCommandResponse("^"+makeMockLock, sshtesting.CommandResponse{
+		client.SetCommandResponse(sshtesting.LockCommandPattern("claim"), sshtesting.CommandResponse{
 			Stderr:   []byte("mkdir: No space left on device"),
-			ExitCode: 74,
+			ExitCode: script.ExitFailed,
 		})
 	case "disconnected":
 		require.NoError(t, client.Close())
@@ -461,7 +461,7 @@ func (c hookedClient) SendRequest(name string, wantReply bool, payload []byte) (
 func TestRoundRobinWait_InterruptedWhileALockFails(t *testing.T) {
 	onMkdir := func(cancel func()) hookedClient {
 		return hookedClient{onExec: func(cmd string) {
-			if strings.HasPrefix(cmd, makeMockLock) {
+			if makesLock(cmd) {
 				cancel()
 			}
 		}}
@@ -642,7 +642,7 @@ func TestStopWaiting(t *testing.T) {
 			attempt := waitedOnHost(t, "mini", "held")
 			block := blockCommand(t)
 			attempt.conn.Client = hookedClient{MockClient: attempt.conn.Client.(*sshtesting.MockClient), onExec: func(cmd string) {
-				if strings.HasPrefix(cmd, makeMockLock) {
+				if makesLock(cmd) {
 					ctx.cancel()
 					if stalled {
 						block(cmd)

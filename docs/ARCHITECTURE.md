@@ -896,7 +896,7 @@ flowchart TB
 - **Host Selector**: Resolve which hosts the project may use, try each host's SSH aliases in order, with one login per connection, cache the connection, handle local fallback. Multi-host load balancing (try-lock each host, idle ones first and then those with a free slot, wait when all are busy) lives in `internal/cli/loadbalance.go`.
 - **Sync Engine**: Build the rsync command with excludes/preserves and `.gitignore` filters, invalidate stale install dirs, write the `.rr-source` provenance marker, remove synced dirs nothing needs any more, show progress
 - **Command Executor**: Execute commands via SSH or locally, handle streaming output, run task steps
-- **Lock Manager**: Acquire/release the per-host lock or a slot of it, heartbeat while held, reclaim stale and dead-holder locks, handle timeout
+- **Lock Manager**: Acquire/release the per-host lock or a slot of it, heartbeat while held, reclaim stale and dead-holder locks, handle timeout. `internal/lock` decides who may have a host, and `internal/lock/script` has the shell scripts that change one. Start with the two packages' `doc.go` files: where things are, the files on the host, and what always has to hold for them
 - **Parallel Orchestrator**: Decide which host runs which subtask next, longest first, and share hosts with other runs (`internal/parallel`)
 
 **Output Layer**

@@ -2,59 +2,38 @@ package lock
 
 // Keeps the directories of the other runs on a shared host from being cleaned up.
 
-import "fmt"
+import (
+	"fmt"
 
-// GuardRemoval makes script, which moves the directory target out of the way,
-// safe on a shared host. The result runs script only if no other run works in
-// target, inside it or around it, and no run can begin to while script runs. If
+	"github.com/rileyhilliard/rr/internal/lock/script"
+)
+
+// GuardRemoval makes removal, a script which moves the directory target out of the way,
+// safe on a shared host. The result runs removal only if no other run works in
+// target, inside it or around it, and no run can begin to while removal runs. If
 // one does, or that can't be told in time, it exits with inUse. It also does for
 // a directory that this run works in or that contains it, and when this run has
-// lost the host. script and the result are for sh. target is an absolute path in
-// shell syntax, quoted, so it can use script's parameters. It's script itself
+// lost the host. removal and the result are for sh. target is an absolute path in
+// shell syntax, quoted, so it can use removal's parameters. It's removal itself
 // when the host isn't shared.
 //
-// Everyone who wants to join or leave waits while script runs, so it has to be
-// quick. Otherwise the result exits as script does, or with a reason on stderr
+// Everyone who wants to join or leave waits while removal runs, so it has to be
+// quick. Otherwise the result exits as removal does, or with a reason on stderr
 // when the host can't write in lock.dir.
-func (l *Lock) GuardRemoval(target, script string, inUse int) string {
+func (l *Lock) GuardRemoval(target, removal string, inUse int) string {
 	if l == nil {
-		return script
+		return removal
 	}
 	l.infoMu.Lock()
 	defer l.infoMu.Unlock()
 	dir, shared := l.place()
 	if !shared {
-		return script
+		return removal
 	}
-	refuse := fmt.Sprintf("exit %d", inUse)
 	holder, err := l.Info.Marshal()
 	if err != nil {
 		debugf("removing nothing on a shared host: %v", err)
-		return refuse
+		return fmt.Sprintf("exit %d", inUse)
 	}
-	// The mutex functions exit with $mutex_busy when they don't get it in time. Who
-	// has it doesn't matter here: the directory stays for a later cleanup.
-	return withMutexAfter(l.cfg, fmt.Sprintf("mutex_busy=%d; mutex_say_held() { :; }", inUse), onRun(l.cfg, dir, holder)+
-		guardFunctions+fmt.Sprintf(`
-is_active && target=$(real_dir %[1]s) && target=$(printf '%%s\n' "$target" | fold_case) && is_unused "$target" || %[2]s
-(
-%[3]s
-)`, target, refuse, script))
+	return on(l.cfg).GuardRemoval(script.Run{Dir: dir, Info: holder}, target, removal, inUse)
 }
-
-// guardFunctions are what GuardRemoval needs besides sharedFunctions.
-//
-// is_unused says whether nobody would miss the directory $1, which has to be
-// folded (see overlaps). A run being taken over counts, since its command may
-// still be going, and so does one whose directory can't be read: it could be
-// anywhere. Directories inside this run's own are its own business.
-const guardFunctions = realDirFunction + `
-is_unused() {
-	own=$(fold_case < "$run/dir") || return 1
-	case "${own%/}/" in ("${1%/}/"*) return 1;; esac
-	names=$(ls "$lock/runs") || return 1
-	printf '%s\n' "$names" | ( while IFS= read -r name; do
-		[ "$name" = "$key" ] && continue
-		other=$(fold_case < "$lock/runs/$name/dir") && ! overlaps "$1" "$other" || exit 1
-	done )
-}`

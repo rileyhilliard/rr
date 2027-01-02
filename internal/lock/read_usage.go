@@ -14,7 +14,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
-	"github.com/rileyhilliard/rr/pkg/sshutil"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // anyDir is for reading a lock when it doesn't matter which directory the
@@ -72,14 +72,14 @@ func (a *asker) checkQueue(cfg config.LockConfig, state *hostState) error {
 	if len(state.tickets) > 0 {
 		return nil
 	}
-	answer, err := a.ask(fmt.Sprintf("q=%q\n"+`[ ! -e "$q" ] || ls "$q/" >/dev/null`, queueDir(cfg)))
+	answer, err := a.ask(on(cfg).CheckQueue())
 	if err != nil {
 		return commandError(err, fmt.Sprintf("Couldn't read the queue on %s", a.conn.Name))
 	}
 	if answer.ExitCode != 0 {
 		return errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't read the queue on %s: %s", a.conn.Name, strings.TrimSpace(string(answer.Stderr))),
-			fmt.Sprintf("Check that %s on that host is a directory you can read.", queueDir(cfg)))
+			fmt.Sprintf("Check that %s on that host is a directory you can read.", on(cfg).QueueDir()))
 	}
 	return nil
 }
@@ -123,26 +123,20 @@ func (a *asker) leaveOutEnded(cfg config.LockConfig, state *hostState) {
 // withoutJobs returns those of the runs with these keys that have no command
 // running. A host that can't say doesn't make a run idle.
 func (a *asker) withoutJobs(cfg config.LockConfig, keys []string) (idle []string) {
-	const answerPrefix = "jobs "
-	var cmd strings.Builder
+	keyOf := map[string]string{}
+	var dirs []string
 	for _, key := range keys {
-		cmd.WriteString(sshutil.CheckJobs(fmt.Sprintf("%q", occupantDir(cfg, key))) + "\necho " + answerPrefix + "$?\n")
+		dir := occupantDir(cfg, key)
+		keyOf[dir] = key
+		dirs = append(dirs, dir)
 	}
-	answer, err := a.ask(cmd.String())
+	answer, err := a.ask(on(cfg).FindJobs(dirs))
 	if err != nil {
 		debugf("couldn't ask %s which runs have a command left: %v", a.conn.Name, err)
 		return nil
 	}
-	next := 0
-	for line := range strings.Lines(string(answer.Stdout)) {
-		code, ok := strings.CutPrefix(strings.TrimSpace(line), answerPrefix)
-		if !ok || next == len(keys) {
-			continue
-		}
-		if code != fmt.Sprint(sshutil.JobsRunning) {
-			idle = append(idle, keys[next])
-		}
-		next++
+	for _, dir := range script.ParseJobs(answer.Stdout, dirs) {
+		idle = append(idle, keyOf[dir])
 	}
 	return idle
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/rileyhilliard/rr/internal/lock/script"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -121,8 +122,7 @@ EOF`
 	assert.Equal(t, "hello world", string(content))
 }
 
-// The lock command claims the directory only if mkdir succeeds. Its exit
-// code tells a held lock from a directory the host can't create.
+// The commands about rr's lock work on the virtual filesystem too.
 func TestMockClient_Exec_LockCommands(t *testing.T) {
 	client := NewMockClient("testhost")
 	run := func(cmd string) int {
@@ -130,24 +130,23 @@ func TestMockClient_Exec_LockCommands(t *testing.T) {
 		require.NoError(t, err)
 		return code
 	}
-	mkdir := func(dir string) string {
-		return `mkdir "` + dir + `" || { [ -d "` + dir + `" ] && exit 73; exit 74; }`
-	}
-	claim := func(content string) string {
-		return `f="/tmp/rr.lock/info.json"; set -C; true > "$f" || { [ -f "$f" ] && exit 73; exit 75; }; set +C; printf '%s\n' '` + content + `' > "$f" || exit 75`
-	}
+	tmp, missing := script.Host{Dir: "/tmp"}, script.Host{Dir: "/missing"}
+	first, second := []byte(`{"command":"it's first"}`), []byte(`{"command":"second"}`)
 
-	first := claim(`{"user":"first"}`)
-	second := claim(`{"user":"second"}`)
-	assert.Equal(t, 0, run(mkdir("/tmp/rr.lock")+"\n"+first), "a new directory is created and claimed")
-	assert.True(t, client.GetFS().IsDir("/tmp/rr.lock"))
-	assert.Equal(t, 73, run(mkdir("/tmp/rr.lock")+"\n"+second), "an existing one is held")
-	assert.Equal(t, 74, run(mkdir("/missing/rr.lock")+"\n"+second), "one without a parent can't be created")
-	assert.Equal(t, 73, run(second), "an existing file is held even if mkdir succeeded")
-
-	content, err := client.GetFS().ReadFile("/tmp/rr.lock/info.json")
+	assert.Equal(t, 0, run(tmp.Claim(first, "", "")))
+	assert.Equal(t, script.ExitHeld, run(tmp.Claim(second, "", "")))
+	assert.Equal(t, script.ExitFailed, run(missing.Claim(second, "", "")), "its parent isn't there")
+	stdout, _, _, err := client.Exec(tmp.ReadHolder(tmp.LockDir()))
 	require.NoError(t, err)
-	assert.Equal(t, `{"user":"first"}`, string(content))
+	assert.Equal(t, string(first), string(stdout))
+
+	assert.Equal(t, script.ExitHeld, run(tmp.UpdateInfo(tmp.LockDir(), second, second)))
+	assert.Equal(t, 0, run(tmp.UpdateInfo(tmp.LockDir(), first, second)))
+	assert.Equal(t, script.ExitHeld, run(tmp.RemoveWhole(first, 0, script.IgnoreJobs)))
+	assert.Equal(t, 0, run(tmp.RemoveWhole(second, 0, script.IgnoreJobs)))
+	assert.False(t, client.GetFS().IsDir(tmp.LockDir()))
+	assert.Equal(t, "remove_whole", LockCommand("set -C\n"+tmp.RemoveWhole(second, 0, script.IgnoreJobs)))
+	assert.Empty(t, LockCommand("make test"))
 }
 
 func TestMockClient_Exec_CatRead(t *testing.T) {

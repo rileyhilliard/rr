@@ -18,6 +18,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script/shelltest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,11 +27,7 @@ import (
 // guaranteed dead.
 func deadPid(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command("true")
-	require.NoError(t, cmd.Start())
-	pid := cmd.Process.Pid
-	require.NoError(t, cmd.Wait())
-	return pid
+	return shelltest.DeadPID(t)
 }
 
 func TestProcessAlive_DeadPID(t *testing.T) {

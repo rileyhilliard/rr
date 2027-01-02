@@ -11,7 +11,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
-	"github.com/rileyhilliard/rr/internal/util"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // lockKind is how a host is held.
@@ -69,13 +69,13 @@ type ticketState struct {
 // It returns an ErrSSH error when the command can't run, and an ErrLockFailed
 // error when dir can't be resolved or the lock can't be read.
 func (a *asker) readHostState(cfg config.LockConfig, dir string, own *Ticket, readOnly bool) (*hostState, error) {
-	answer, err := a.ask(readStateCommand(cfg, dir, own, readOnly))
+	answer, err := a.ask(on(cfg).ReadState(dir, own.file(), readOnly))
 	if err != nil {
 		return nil, lockCommandError(err)
 	}
 	switch answer.ExitCode {
 	case 0:
-	case exitUnknownDir:
+	case script.ExitUnknownDir:
 		return nil, errors.New(errors.ErrLockFailed,
 			fmt.Sprintf("Couldn't tell which directory %s is on %s: %s", strconv.Quote(dir), a.conn.Name, strings.TrimSpace(string(answer.Stderr))),
 			"rr needs to know, so that two runs don't share a directory. Check the host's dir, and that your login directory on it exists.")
@@ -95,6 +95,33 @@ func (a *asker) readHostState(cfg config.LockConfig, dir string, own *Ticket, re
 	return state, nil
 }
 
+// parseHostState reads what script.Host.ReadState and ReleaseLock print.
+func parseHostState(stdout []byte) *hostState {
+	said := script.ParseState(stdout, func(line string) { debugf("skipping what the host printed: %q", line) })
+	state := &hostState{dir: said.Dir}
+	switch {
+	case said.Whole != nil:
+		state.kind, state.holder, state.heartbeat = lockWhole, said.Whole.Info, said.Whole.Age
+	case said.Shared:
+		state.kind, state.capacity = lockShared, said.Capacity
+	}
+	for _, run := range said.Runs {
+		info, err := ParseLockInfo(run.Info)
+		if err != nil {
+			info = nil
+		}
+		state.runs = append(state.runs, sharedRun{
+			key: run.Key, raw: run.Info, info: info, heartbeat: run.Age, dir: run.Dir, slots: run.Slots, retired: run.Retired,
+		})
+	}
+	for _, ticket := range said.Tickets {
+		if place, ok := parseTicketName(ticket.Name); ok {
+			state.tickets = append(state.tickets, ticketState{ticketPlace: place, run: describeTicket(place, ticket.Content)})
+		}
+	}
+	return state
+}
+
 // dropEndedTickets takes out the tickets of runs on this machine that were
 // killed, and returns their names.
 func (s *hostState) dropEndedTickets() (ended []string) {
@@ -110,11 +137,7 @@ func (s *hostState) dropEndedTickets() (ended []string) {
 // removeTickets removes tickets from the queue. One that stays is only looked at
 // again the next time, until it expires.
 func (a *asker) removeTickets(cfg config.LockConfig, names []string) {
-	cmd := fmt.Sprintf("cd %q && rm -f", queueDir(cfg))
-	for _, name := range names {
-		cmd += " " + util.ShellQuote("./"+name)
-	}
-	answer, err := a.ask(cmd)
+	answer, err := a.ask(on(cfg).DeleteTickets(names...))
 	if err != nil || answer.ExitCode != 0 {
 		debugf("couldn't remove the tickets of dead runs on %s: exitCode=%d, stderr=%q, err=%v",
 			a.conn.Name, answer.ExitCode, string(answer.Stderr), err)

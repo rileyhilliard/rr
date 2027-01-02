@@ -1,0 +1,14 @@
+shell=sh
+
+# Every command gets every setting, and some values are empty.
+disable=SC1007,SC2034
+# A && B || C is meant as it is: C also runs when B fails.
+disable=SC2015
+# $ in single quotes is for another program.
+disable=SC2016
+# Only ls reads a directory in the same way everywhere.
+disable=SC2010,SC2012
+# Only ASCII letters, in any locale.
+disable=SC2018,SC2019
+# A library has more than one command needs.
+disable=SC2317,SC2329

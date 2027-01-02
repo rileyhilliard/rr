@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rileyhilliard/rr/internal/errors"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 const staleAge = time.Minute
@@ -30,7 +31,7 @@ func (s sharing) goStale(run member) {
 	age(s.t, filepath.Join(run.dir, "info.json"), 2*staleAge)
 }
 
-func (s sharing) takeOver(run member, staleAfter time.Duration, jobs jobsMode) (removed, stopped bool) {
+func (s sharing) takeOver(run member, staleAfter time.Duration, jobs script.Jobs) (removed, stopped bool) {
 	s.t.Helper()
 	removed, stopped, err := s.asker(repoDir).takeOverShared(s.cfg, run.dir, run.holder, staleAfter, jobs)
 	require.NoError(s.t, err)
@@ -44,13 +45,13 @@ func TestTakeOverShared_StopsTheCommandOfAStaleRun(t *testing.T) {
 		command := s.withJob(gone)
 		s.join(otherDir, 2)
 
-		removed, stopped := s.takeOver(gone, staleAge, stopJobs)
+		removed, stopped := s.takeOver(gone, staleAge, script.StopJobs)
 		assert.False(t, removed || stopped, "it was alive a moment ago")
 		assert.NoFileExists(t, filepath.Join(gone.dir, "retired"))
 		assert.True(t, processAlive(command))
 
 		s.goStale(gone)
-		removed, stopped = s.takeOver(gone, staleAge, stopJobs)
+		removed, stopped = s.takeOver(gone, staleAge, script.StopJobs)
 		assert.True(t, removed)
 		assert.True(t, stopped)
 		assert.Eventually(t, func() bool { return !processAlive(command) }, 5*time.Second, 5*time.Millisecond)
@@ -72,7 +73,7 @@ func TestTakeOverShared_KeepsThePlaceOfACommandItCannotStop(t *testing.T) {
 	s.join(otherDir, 2)
 	s.goStale(gone)
 
-	removed, stopped := s.takeOver(gone, staleAge, stopJobs)
+	removed, stopped := s.takeOver(gone, staleAge, script.StopJobs)
 	assert.False(t, removed || stopped)
 	assert.Equal(t, map[string][]int{repoDir: {0}, otherDir: {1}}, s.occupied())
 	_, result, err := s.try(thirdDir, 2)
@@ -90,7 +91,7 @@ func TestTakeOverShared_KeepsThePlaceOfACommandItCannotStop(t *testing.T) {
 	now := time.Now()
 	require.NoError(t, os.Chtimes(filepath.Join(gone.dir, "info.json"), now, now))
 	require.NoError(t, os.Remove(running))
-	removed, _ = s.takeOver(gone, staleAge, stopJobs)
+	removed, _ = s.takeOver(gone, staleAge, script.StopJobs)
 	assert.True(t, removed)
 	assert.Equal(t, map[string][]int{otherDir: {1}}, s.occupied())
 }
@@ -102,7 +103,7 @@ func TestTakeOverShared_EndedRunWaitsForItsCommand(t *testing.T) {
 		ended := s.join(repoDir, 2)
 		command := s.withJob(ended)
 
-		removed, _ := s.takeOver(ended, 0, checkJobs)
+		removed, _ := s.takeOver(ended, 0, script.CheckJobs)
 		assert.False(t, removed)
 		assert.NoFileExists(t, filepath.Join(ended.dir, "retired"))
 		assert.NoFileExists(t, filepath.Join(ended.dir, "removing.1"))
@@ -110,7 +111,7 @@ func TestTakeOverShared_EndedRunWaitsForItsCommand(t *testing.T) {
 
 		require.NoError(t, syscall.Kill(-command, syscall.SIGKILL))
 		require.Eventually(t, func() bool { return !processAlive(command) }, 5*time.Second, 5*time.Millisecond)
-		removed, stopped := s.takeOver(ended, 0, checkJobs)
+		removed, stopped := s.takeOver(ended, 0, script.CheckJobs)
 		assert.True(t, removed)
 		assert.False(t, stopped)
 		assert.Empty(t, lockEntries(t, s.cfg), "it was the last one")
@@ -131,7 +132,7 @@ func TestTakeOverShared_FinishesAnInterruptedOne(t *testing.T) {
 				age(t, filepath.Join(gone.dir, "removing.1"), 2*removalGuardTTL)
 				s.write(filepath.Join(gone.dir, "info.json"), `{"command":"changed"}`)
 
-				removed, stopped := s.takeOver(gone, staleAge, stopJobs)
+				removed, stopped := s.takeOver(gone, staleAge, script.StopJobs)
 				assert.True(t, removed)
 				assert.True(t, stopped)
 				assert.Eventually(t, func() bool { return !processAlive(command) }, 5*time.Second, 5*time.Millisecond)
@@ -148,14 +149,14 @@ func TestTakeOverShared_RunWithoutInfo(t *testing.T) {
 		s := newSharing(t, shell)
 		broken := s.join(repoDir, 2)
 		broken.holder = nil
-		removed, _ := s.takeOver(broken, staleAge, stopJobs)
+		removed, _ := s.takeOver(broken, staleAge, script.StopJobs)
 		assert.False(t, removed, "its info.json can be read")
 
 		require.NoError(t, os.Remove(filepath.Join(broken.dir, "info.json")))
-		removed, _ = s.takeOver(broken, staleAge, stopJobs)
+		removed, _ = s.takeOver(broken, staleAge, script.StopJobs)
 		assert.False(t, removed, "it was just made")
 		age(t, broken.dir, 2*staleAge)
-		removed, _ = s.takeOver(broken, staleAge, stopJobs)
+		removed, _ = s.takeOver(broken, staleAge, script.StopJobs)
 		assert.True(t, removed)
 		assert.Empty(t, lockEntries(t, s.cfg))
 	})
@@ -189,13 +190,13 @@ func TestTakeOverShared_LeavesTheNextRunAlone(t *testing.T) {
 					return
 				}
 				require.Contains(t, cmd, "\nremove_run")
-				s.takeOver(gone, staleAge, stopJobs)
+				s.takeOver(gone, staleAge, script.StopJobs)
 				next := s.join(repoDir, 2)
 				if tt.retired {
 					s.write(filepath.Join(next.dir, "retired"), "someone else\n")
 				}
 			}
-			removed, _, err := a.takeOverShared(s.cfg, gone.dir, gone.holder, staleAge, stopJobs)
+			removed, _, err := a.takeOverShared(s.cfg, gone.dir, gone.holder, staleAge, script.StopJobs)
 			require.NoError(t, err)
 			assert.False(t, removed)
 			assert.Equal(t, map[string][]int{repoDir: {0}}, s.occupied())
@@ -213,7 +214,7 @@ func TestTakeOverShared_OneAtATime(t *testing.T) {
 	s.write(guard, "")
 	time.AfterFunc(500*time.Millisecond, func() { _ = os.Remove(guard) })
 	started := time.Now()
-	removed, _ := s.takeOver(gone, staleAge, stopJobs)
+	removed, _ := s.takeOver(gone, staleAge, script.StopJobs)
 	assert.True(t, removed)
 	assert.GreaterOrEqual(t, time.Since(started), 500*time.Millisecond)
 }
@@ -222,7 +223,7 @@ func TestTakeOverShared_RunIsGone(t *testing.T) {
 	s := newSharing(t, "/bin/sh")
 	gone := s.join(repoDir, 2)
 	require.NoError(t, os.RemoveAll(s.inLock()))
-	for _, jobs := range []jobsMode{ignoreJobs, checkJobs, stopJobs} {
+	for _, jobs := range []script.Jobs{script.IgnoreJobs, script.CheckJobs, script.StopJobs} {
 		removed, stopped := s.takeOver(gone, 0, jobs)
 		assert.False(t, removed || stopped)
 	}
@@ -237,7 +238,7 @@ func TestTakeOverShared_HostThatCannotWrite(t *testing.T) {
 	gone := s.join(repoDir, 2)
 	require.NoError(t, os.Chmod(gone.dir, 0o555))
 	t.Cleanup(func() { _ = os.Chmod(gone.dir, 0o755) })
-	removed, _, err := s.asker(repoDir).takeOverShared(s.cfg, gone.dir, gone.holder, 0, stopJobs)
+	removed, _, err := s.asker(repoDir).takeOverShared(s.cfg, gone.dir, gone.holder, 0, script.StopJobs)
 	assert.False(t, removed)
 	require.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
 	assert.Contains(t, err.Error(), "Couldn't take over the run in "+gone.dir+" on dev")

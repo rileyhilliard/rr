@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // leftoverLimit is how long a command may go on after its run ended (stopped by
@@ -103,7 +104,7 @@ func (a *asker) takeAbandoned(cfg config.LockConfig, run sharedRun, warn func(st
 	ended := info != nil && info.Ended()
 	if ended && !run.retired {
 		debugf("a run on %s has ended (pid %d), attempting removal", a.conn.Name, info.PID)
-		if removed, _ := a.end(cfg, run, 0, checkJobs, &c); removed {
+		if removed, _ := a.end(cfg, run, 0, script.CheckJobs, &c); removed {
 			if !info.Stopping { // else it's a normal end, only later
 				warnf(warn, "Warning: removing %s on %s held by dead local process (%s)", run.whatItHas(), a.conn.Name, info.Describe())
 			}
@@ -127,7 +128,7 @@ func (a *asker) takeAbandoned(cfg config.LockConfig, run sharedRun, warn func(st
 	default:
 		stale = 0
 	}
-	removed, stopped := a.end(cfg, run, stale, stopJobs, &c)
+	removed, stopped := a.end(cfg, run, stale, script.StopJobs, &c)
 	if !removed && !stopped {
 		return c
 	}
@@ -148,12 +149,12 @@ func (a *asker) takeAbandoned(cfg config.LockConfig, run sharedRun, warn func(st
 // end removes run if it's still the same one, and was silent for longer than
 // staleAfter when that's set, and notes in c how that went. After a failure the
 // other one keeps its place, and the next look tries again.
-func (a *asker) end(cfg config.LockConfig, run sharedRun, staleAfter time.Duration, jobs jobsMode, c *clearance) (removed, stopped bool) {
+func (a *asker) end(cfg config.LockConfig, run sharedRun, staleAfter time.Duration, jobs script.Jobs, c *clearance) (removed, stopped bool) {
 	var err error
-	if dir := occupantDir(cfg, run.key); run.key == "" {
-		removed, stopped, err = a.removeLockHeldBy(dir, run.raw, staleAfter, jobs)
+	if run.key == "" {
+		removed, stopped, err = a.removeLockHeldBy(cfg, run.raw, staleAfter, jobs)
 	} else {
-		removed, stopped, err = a.takeOverShared(cfg, dir, run.raw, staleAfter, jobs)
+		removed, stopped, err = a.takeOverShared(cfg, occupantDir(cfg, run.key), run.raw, staleAfter, jobs)
 	}
 	if err != nil {
 		debugf("couldn't take the %s on %s from %s: %v", run.whatItHas(), a.conn.Name, holderName(run.raw), err)

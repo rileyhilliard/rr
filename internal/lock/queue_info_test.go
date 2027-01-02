@@ -33,7 +33,7 @@ func TestReadUsage_WaitingInOrder(t *testing.T) {
 	writeTicket(t, cfg, "notes.txt", `{"user":"nobody","pid":1}`)
 	writeTicket(t, cfg, "1000000000-10-eeeeeeee-w045ad805", `{"user":"gone","pid":10}`)
 	expired := time.Now().Add(-ticketTTL - 10*time.Second)
-	require.NoError(t, os.Chtimes(filepath.Join(queueDir(cfg), "1000000000-10-eeeeeeee-w045ad805"), expired, expired))
+	require.NoError(t, os.Chtimes(filepath.Join(on(cfg).QueueDir(), "1000000000-10-eeeeeeee-w045ad805"), expired, expired))
 	before := queued(t, cfg)
 
 	assert.Equal(t, []QueuedRun{

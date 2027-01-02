@@ -19,6 +19,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 const fourthDir = "/srv/rr/fourth"
@@ -51,7 +52,7 @@ func olderTicket(t *testing.T, cfg config.LockConfig, dir string) string {
 	t.Helper()
 	name := "1000000001-7-aaaaaaaa-w" + dirHash(dir)
 	writeTicket(t, cfg, name, fmt.Sprintf(`{"user":"sam","hostname":"box","command":"older","dir":%q,"pid":7,"since":"2026-12-01T10:00:00Z"}`, dir))
-	return filepath.Join(queueDir(cfg), name)
+	return filepath.Join(on(cfg).QueueDir(), name)
 }
 
 // olderTries does what an rr 0.32 does to get a host: it ends a lock whose
@@ -64,7 +65,7 @@ func olderTries(t *testing.T, cfg config.LockConfig) bool {
 	if err == nil && time.Since(info.ModTime()) > cfg.Stale {
 		holder, err := os.ReadFile(file)
 		require.NoError(t, err)
-		_, _, err = a.removeLockHeldBy(LockDir(cfg), holder, cfg.Stale, stopJobs)
+		_, _, err = a.removeLockHeldBy(cfg, holder, cfg.Stale, script.StopJobs)
 		require.NoError(t, err)
 	}
 	taken, err := a.takeFreeLock(cfg, &LockInfo{Command: "older"}, false)
@@ -437,7 +438,7 @@ func TestShareLine_WaitEndsWithoutTheHost(t *testing.T) {
 
 				assert.Equal(t, []WaitReason{tt.reason}, waits, "it's told once")
 				assert.Equal(t, before, onHost(t, cfg))
-				left, globErr := filepath.Glob(filepath.Join(queueDir(cfg), "*"))
+				left, globErr := filepath.Glob(filepath.Join(on(cfg).QueueDir(), "*"))
 				require.NoError(t, globErr)
 				if tt.reason == WaitInLine {
 					assert.Len(t, left, 1, "the older rr's")

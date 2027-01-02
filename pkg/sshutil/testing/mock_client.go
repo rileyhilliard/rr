@@ -175,24 +175,12 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 		}
 	}
 
-	// Handle the commands that take and update rr's lock
-	first, rest, _ := strings.Cut(cmd, "\n")
-	if match := lockMkdirPattern.FindStringSubmatch(first); match != nil {
-		stdout, stderr, exitCode, err = m.handleLockMkdir(match[1], match[2], match[3])
-		if err != nil || exitCode != 0 || rest == "" {
-			return stdout, stderr, exitCode, err
+	// Handle the commands about rr's lock
+	if name := LockCommand(cmd); name != "" {
+		if handle, ok := lockCommands[name]; ok {
+			return handle(m, cmd)
 		}
-		cmd = rest // the claim runs only if mkdir succeeded
-	}
-	if match := lockClaimPattern.FindStringSubmatch(cmd); match != nil {
-		return m.handleLockClaim(match[1], match[2], match[3])
-	}
-
-	if match := lockRemovePattern.FindStringSubmatch(cmd); match != nil {
-		return m.handleLockRemove(match[1], match[2], match[3])
-	}
-	if match := lockUpdatePattern.FindStringSubmatch(cmd); match != nil {
-		return m.handleLockUpdate(match[1], match[2], match[3], match[4])
+		_, cmd, _ = strings.Cut(cmd, "\n") // a short one, in plain shell
 	}
 
 	// Handle mkdir
@@ -239,68 +227,83 @@ func (m *MockClient) parseAndExecute(cmd string) (stdout, stderr []byte, exitCod
 	return nil, nil, 0, nil
 }
 
-// lockMkdirPattern matches the command that creates the lock directory:
-// mkdir "dir" || { [ -d "dir" ] && exit <held>; exit <failed>; }
-var lockMkdirPattern = regexp.MustCompile(`^(mkdir "[^"]+") \|\| \{ \[ -d "[^"]+" \] && exit (\d+); exit (\d+); \}$`)
+// lockCommandName is the first line of a command about rr's lock (see
+// internal/lock/script), which names it.
+var lockCommandName = regexp.MustCompile(`(?m)^: rr-lock (\w+)$`)
 
-// lockClaimPattern matches the command that writes the lock's info file,
-// unless there is one: f="file"; set -C; ... exit <held>; ... printf '%s\n' '<json>' > "$f" ...
-var lockClaimPattern = regexp.MustCompile(`(?s)^f="([^"]+)"; set -C; .*? && exit (\d+); .* printf '%s\\n' '(.*)' > "\$f"`)
-
-// lockUpdatePattern matches the command that rewrites the lock's info file if
-// it still has the given content:
-// f="file"; [ "$(cat "$f")" = '<json>' ] || exit <held>; printf '%s\n' '<json>' > "$f.new" && mv ...
-var lockUpdatePattern = regexp.MustCompile(`(?s)^f="([^"]+)"; \[ "\$\(cat "\$f"\)" = '(.*?)' \] \|\| exit (\d+); printf '%s\\n' '(.*)' > "\$f\.new" && mv `)
-
-// lockRemovePattern matches the command that removes the lock if its info file
-// still has the given content: d="dir"; holder='<json>'; ... exit <held>; ...
-var lockRemovePattern = regexp.MustCompile(`(?s)^d="([^"]+)"; holder='(.*?)'; f="\$d/info\.json"; .*?\[ -d "\$d" \] \|\| exit (\d+)`)
-
-// handleLockUpdate writes content to file, or exits with held when the file is
-// missing or doesn't have the current content.
-func (m *MockClient) handleLockUpdate(file, current, held, content string) (stdout, stderr []byte, exitCode int, err error) {
-	was, readErr := m.fs.ReadFile(file)
-	if readErr != nil || strings.TrimRight(string(was), "\n") != current {
-		exitCode, err = strconv.Atoi(held)
-		return nil, nil, exitCode, err
+// LockCommand is the name of a command about rr's lock, as in
+// internal/lock/script/commands, or "" for any other command.
+func LockCommand(cmd string) string {
+	if match := lockCommandName.FindStringSubmatch(cmd); match != nil {
+		return match[1]
 	}
-	return nil, nil, 0, m.fs.WriteFile(file, []byte(content))
+	return ""
 }
 
-// handleLockRemove removes dir, or exits with held when its info file is
-// missing or names another holder. It doesn't look at the file's age.
-func (m *MockClient) handleLockRemove(dir, holder, held string) (stdout, stderr []byte, exitCode int, err error) {
-	content, readErr := m.fs.ReadFile(filepath.Join(dir, "info.json"))
-	if readErr != nil || strings.TrimRight(string(content), "\n") != holder {
-		exitCode, err = strconv.Atoi(held)
-		return nil, nil, exitCode, err
+// LockCommandPattern is LockCommand for SetCommandResponse.
+func LockCommandPattern(name string) string { return "(?m)^: rr-lock " + name + "$" }
+
+// lockCommands stand in for the scripts about a whole host's lock. They don't look
+// at ages, guards or the queue.
+var lockCommands = map[string]func(m *MockClient, cmd string) (stdout, stderr []byte, exitCode int, err error){
+	"claim":        (*MockClient).handleLockClaim,
+	"read_holder":  (*MockClient).handleLockRead,
+	"touch":        func(*MockClient, string) (stdout, stderr []byte, exitCode int, err error) { return nil, nil, 0, nil },
+	"update_info":  (*MockClient).handleLockUpdate,
+	"remove_whole": (*MockClient).handleLockRemove,
+}
+
+// lockVariable is what the command about the lock sets a variable to.
+func lockVariable(cmd, name string) string {
+	_, after, _ := strings.Cut(cmd, "\n"+name+"=")
+	value, _, _ := strings.Cut(after, "\n")
+	return strings.ReplaceAll(strings.Trim(value, `'"`), `'\''`, "'")
+}
+
+// lockExit is the exit code that the command about the lock has in a variable.
+func lockExit(cmd, name string) (stdout, stderr []byte, exitCode int, err error) {
+	exitCode, err = strconv.Atoi(lockVariable(cmd, name))
+	return nil, nil, exitCode, err
+}
+
+// handleLockClaim makes the lock with its info file, unless there is one.
+func (m *MockClient) handleLockClaim(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	dir := lockVariable(cmd, "lock")
+	if _, stderr, code, err := m.handleMkdir(fmt.Sprintf("mkdir %q", dir)); err != nil || code != 0 {
+		why := "failed"
+		if m.fs.IsDir(dir) {
+			why = "held"
+		}
+		_, _, exitCode, err = lockExit(cmd, why)
+		return nil, stderr, exitCode, err
+	}
+	return nil, nil, 0, m.fs.WriteFile(filepath.Join(dir, "info.json"), []byte(lockVariable(cmd, "info")))
+}
+
+func (m *MockClient) handleLockRead(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	return m.handleCatRead(fmt.Sprintf("cat %q", filepath.Join(lockVariable(cmd, "dir"), "info.json")))
+}
+
+// lockNames reports whether dir's info file says what the command takes its holder for.
+func (m *MockClient) lockNames(dir, cmd string) bool {
+	content, err := m.fs.ReadFile(filepath.Join(dir, "info.json"))
+	return err == nil && strings.TrimRight(string(content), "\n") == lockVariable(cmd, "holder")
+}
+
+func (m *MockClient) handleLockUpdate(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	dir := lockVariable(cmd, "dir")
+	if !m.lockNames(dir, cmd) {
+		return lockExit(cmd, "held")
+	}
+	return nil, nil, 0, m.fs.WriteFile(filepath.Join(dir, "info.json"), []byte(lockVariable(cmd, "info")))
+}
+
+func (m *MockClient) handleLockRemove(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	dir := lockVariable(cmd, "lock")
+	if !m.lockNames(dir, cmd) {
+		return lockExit(cmd, "held")
 	}
 	return nil, nil, 0, m.fs.Remove(dir)
-}
-
-// handleLockMkdir runs mkdir, and on failure exits with held when the
-// directory is there and failed when it isn't.
-func (m *MockClient) handleLockMkdir(mkdir, held, failed string) (stdout, stderr []byte, exitCode int, err error) {
-	stdout, stderr, exitCode, err = m.handleMkdir(mkdir)
-	if err != nil || exitCode == 0 {
-		return stdout, stderr, exitCode, err
-	}
-	code := failed
-	if m.fs.IsDir(extractPath(strings.TrimPrefix(mkdir, "mkdir "))) {
-		code = held
-	}
-	exitCode, err = strconv.Atoi(code)
-	return stdout, stderr, exitCode, err
-}
-
-// handleLockClaim writes content to path, or exits with held when the file
-// is already there.
-func (m *MockClient) handleLockClaim(path, held, content string) (stdout, stderr []byte, exitCode int, err error) {
-	if m.fs.IsFile(path) {
-		exitCode, err = strconv.Atoi(held)
-		return nil, []byte(path + ": cannot overwrite existing file"), exitCode, err
-	}
-	return nil, nil, 0, m.fs.WriteFile(path, []byte(content))
 }
 
 // handleMkdir processes: mkdir [-p] "path" or mkdir [-p] path

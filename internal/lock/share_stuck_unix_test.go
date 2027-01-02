@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 // killed puts a run on the host whose rr was killed, and returns its lock.
@@ -142,20 +144,24 @@ func TestShareStuck_HostKillsTheCommandThatClears(t *testing.T) {
 	assert.NoDirExists(t, gone.Dir)
 }
 
+// joinsOrLeaves reports whether cmd is a join, or the cleanup after one that failed.
+func joinsOrLeaves(cmd string) bool {
+	return slices.Contains([]string{"join", "remove_run"}, sshtesting.LockCommand(cmd))
+}
+
 // The same goes for a run that wants a slot, whichever of its commands is killed.
 // A join may have put it on the host by then, and it mustn't wait for itself.
 func TestShareStuck_HostKillsACommandOfARunThatJoins(t *testing.T) {
 	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
-	joins := func(cmd string) bool { return strings.Contains(cmd, "/shared") && !readsState(cmd) }
 	tests := []struct {
 		name  string
 		kills int
 		picks func(cmd string) bool
 	}{
 		{"the one that reads the lock", 1, readsState},
-		{"the join", 1, joins},
-		{"the join and the cleanup after it", 2, joins},
-		{"the join and two cleanups", 3, joins},
+		{"the join", 1, joinsOrLeaves},
+		{"the join and the cleanup after it", 2, joinsOrLeaves},
+		{"the join and two cleanups", 3, joinsOrLeaves},
 	}
 	for _, tt := range tests {
 		for _, tries := range []string{"waiting", "trying host after host"} {
@@ -199,7 +205,7 @@ func TestShareStuck_HostKillsEveryJoin(t *testing.T) {
 	cfg, _ := freeLocalLock(t, 50*time.Millisecond)
 	conn, client := scriptedConn(repoDir)
 	conn.Host.Slots = slotsIn(repoDir, 2).Host.Slots
-	client.kill = func(cmd string) bool { return strings.Contains(cmd, "/shared") && !readsState(cmd) }
+	client.kill = joinsOrLeaves
 	var waits []Wait
 	_, err := Acquire(conn, cfg, "make test", WithWaitFunc(func(wait Wait) { waits = append(waits, wait) }))
 

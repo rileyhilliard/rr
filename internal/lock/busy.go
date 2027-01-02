@@ -6,21 +6,16 @@ package lock
 import (
 	stderrors "errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
-
-// mutexHeldPrefix starts the line on stderr with which a command says who kept
-// the mutex from it: the pid and then the guard's path.
-const mutexHeldPrefix = "rr-mutex-held "
 
 // mutexHeldError is why a command didn't get the host's mutex in time.
 type mutexHeldError struct {
 	pid   int    // the process on the host that has it, 0 when unknown
-	guard string // the file that names that process (see withMutex), "" when unknown
+	guard string // the file that names that process (see script.ReadMutexHolder), "" when unknown
 }
 
 func (e *mutexHeldError) Error() string {
@@ -104,17 +99,9 @@ func blocked(hostName, action string, by error, advice string) error {
 // mutexHolder reads from a command's answer who kept the mutex from it. It's nil
 // when the command says nothing about that.
 func mutexHolder(answer host.Answer) *mutexHeldError {
-	for line := range strings.Lines(string(answer.Stderr)) {
-		said, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), mutexHeldPrefix)
-		if !ok {
-			continue
-		}
-		pid, guard, _ := strings.Cut(said, " ")
-		number, err := strconv.Atoi(pid)
-		if err != nil {
-			debugf("the host named no process for %s: %q", guard, pid)
-		}
-		return &mutexHeldError{pid: number, guard: guard}
+	pid, guard, ok := script.ReadMutexHolder(answer.Stderr)
+	if !ok {
+		return nil
 	}
-	return nil
+	return &mutexHeldError{pid: pid, guard: guard}
 }

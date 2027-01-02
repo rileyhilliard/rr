@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -397,7 +399,7 @@ func TestHostLoop_FailedReleaseIsTriedAgain(t *testing.T) {
 	f := newLockFleet(t, time.Hour, "a", "b")
 	var refused atomic.Int32
 	f.refuse["b"] = func(cmd string) bool {
-		return f.ended(1) && strings.Contains(cmd, "rm -rf") && refused.Add(1) <= 1
+		return f.ended(1) && sshtesting.LockCommand(cmd) == "remove_whole" && refused.Add(1) <= 1
 	}
 	check := func(_ context.Context, conn *host.Connection, task TaskInfo) error {
 		if conn.Name == "a" && task.Name == "moves" {

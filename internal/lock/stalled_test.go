@@ -189,7 +189,7 @@ func TestStalled_LateLockNamesItsHolder(t *testing.T) {
 				defer SetAnswerLimitForTesting(100 * time.Millisecond)()
 				cfg, conn := freeLocalLock(t, time.Minute)
 				client := stalling(t, conn)
-				client.stallWhen(func(cmd string) bool { return makesLockDir(cfg, cmd) })
+				client.stallWhen(makesLockDir)
 				soon(t, name, func() {
 					_, err := acquire(conn, cfg, "make test")
 					require.ErrorIs(t, err, sshutil.ErrNoAnswer)
@@ -215,7 +215,7 @@ func TestFailedLockCommandLeavesTheHoldersLock(t *testing.T) {
 			cfg, conn := freeLocalLock(t, time.Minute)
 			other := host.NewLocalHostConnection("dev", config.Host{Local: true})
 			scripted(conn, func(local *host.LocalClient, cmd string) ([]byte, []byte, int, error) {
-				if !makesLockDir(cfg, cmd) {
+				if !makesLockDir(cmd) {
 					return local.Exec(cmd)
 				}
 				_, err := TryAcquire(other, cfg, "other run") // it gets there first

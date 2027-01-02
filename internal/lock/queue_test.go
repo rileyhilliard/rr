@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	rrerrors "github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 // freeLocalLock returns the config of a local host's free lock and a
@@ -42,8 +42,8 @@ func freeLocalLock(t *testing.T, timeout time.Duration) (config.LockConfig, *hos
 // any ticket a test takes, and returns its path.
 func otherTicket(t *testing.T, cfg config.LockConfig, age time.Duration) string {
 	t.Helper()
-	require.NoError(t, os.MkdirAll(queueDir(cfg), 0o755))
-	path := filepath.Join(queueDir(cfg), "1000000000-1-other")
+	require.NoError(t, os.MkdirAll(on(cfg).QueueDir(), 0o755))
+	path := filepath.Join(on(cfg).QueueDir(), "1000000000-1-other")
 	require.NoError(t, os.WriteFile(path, nil, 0o644))
 	refreshed := time.Now().Add(-age)
 	require.NoError(t, os.Chtimes(path, refreshed, refreshed))
@@ -52,7 +52,7 @@ func otherTicket(t *testing.T, cfg config.LockConfig, age time.Duration) string 
 
 func queued(t *testing.T, cfg config.LockConfig) []string {
 	t.Helper()
-	entries, err := os.ReadDir(queueDir(cfg))
+	entries, err := os.ReadDir(on(cfg).QueueDir())
 	require.NoError(t, err)
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -167,7 +167,7 @@ func TestAcquire_WorksWithoutAQueue(t *testing.T) {
 	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
 	other, err := TryAcquire(conn, cfg, "other run")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(queueDir(cfg), nil, 0o644), "a file where the dir goes")
+	require.NoError(t, os.WriteFile(on(cfg).QueueDir(), nil, 0o644), "a file where the dir goes")
 
 	held, err := Acquire(conn, cfg, "make test", WithWaitFunc(func(Wait) {
 		require.NoError(t, other.Release())
@@ -177,7 +177,7 @@ func TestAcquire_WorksWithoutAQueue(t *testing.T) {
 }
 
 // joinsLine reports whether cmd is the one that writes a new ticket.
-func joinsLine(cmd string) bool { return strings.Contains(cmd, `write_ticket "$n"`) }
+func joinsLine(cmd string) bool { return sshtesting.LockCommand(cmd) == "join_queue" }
 
 // A host can have a queue that this run can't write in, another user's for
 // example. Its run could never get to the front there, so it doesn't wait for
@@ -228,7 +228,7 @@ func TestTicket_LostOneIsRestored(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, conn := freeLocalLock(t, time.Second)
 			ticket := JoinQueue(t.Context(), conn, cfg, `go test -run 'A|B' "$PKG" \n`)
-			path := filepath.Join(queueDir(cfg), ticket.name)
+			path := filepath.Join(on(cfg).QueueDir(), ticket.name)
 			before, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.NotEmpty(t, before)
@@ -248,7 +248,7 @@ func TestTicket_LostOneIsRestored(t *testing.T) {
 func TestTicket_PollingRefreshesIt(t *testing.T) {
 	cfg, conn := freeLocalLock(t, time.Second)
 	ticket := JoinQueue(t.Context(), conn, cfg, "make test")
-	path := filepath.Join(queueDir(cfg), ticket.name)
+	path := filepath.Join(on(cfg).QueueDir(), ticket.name)
 	old := time.Now().Add(-ticketTTL + 5*time.Second)
 	require.NoError(t, os.Chtimes(path, old, old))
 
@@ -274,8 +274,8 @@ func connIn(dir string) *host.Connection {
 // writeTicket puts a live ticket with this name in the queue.
 func writeTicket(t *testing.T, cfg config.LockConfig, name, content string) {
 	t.Helper()
-	require.NoError(t, os.MkdirAll(queueDir(cfg), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(queueDir(cfg), name), []byte(content), 0o644))
+	require.NoError(t, os.MkdirAll(on(cfg).QueueDir(), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(on(cfg).QueueDir(), name), []byte(content), 0o644))
 }
 
 // The name and content are what other rr versions and rr ps read, so they're
@@ -287,7 +287,7 @@ func TestJoinQueue_TicketSaysWhoWaitsAndWhere(t *testing.T) {
 
 	// 644870f4 is printf /srv/rr/repo | shasum -a 256, cut to 8 digits.
 	assert.Regexp(t, `^\d{10}-`+strconv.Itoa(os.Getpid())+`-[0-9a-f]{8}`+machineHash()+`-w644870f4$`, ticket.name)
-	data, err := os.ReadFile(filepath.Join(queueDir(cfg), ticket.name))
+	data, err := os.ReadFile(filepath.Join(on(cfg).QueueDir(), ticket.name))
 	require.NoError(t, err)
 	var content map[string]any
 	require.NoError(t, json.Unmarshal(data, &content))
@@ -387,18 +387,18 @@ func TestTryAcquire_Turns(t *testing.T) {
 			cfg, _ := freeLocalLock(t, time.Second)
 			conn, client := scriptedConn(repoDir)
 			tried := false
-			client.before = func(cmd string) { tried = tried || strings.HasPrefix(cmd, `mkdir "`) }
+			client.before = func(cmd string) { tried = tried || sshtesting.LockCommand(cmd) == "claim" }
 			for _, name := range tt.queue {
 				writeTicket(t, cfg, name, "not json")
 			}
 			var ticket *Ticket
 			switch tt.ticket {
 			case waiting:
-				ticket = &Ticket{conn: conn, dir: queueDir(cfg), name: "1000000005-5-dddddddd-w644870f4", content: "{}"}
+				ticket = &Ticket{conn: conn, host: on(cfg), name: "1000000005-5-dddddddd-w644870f4", content: "{}"}
 			case resuming:
-				ticket = &Ticket{conn: conn, dir: queueDir(cfg), name: "1000000005-5-dddddddd-r644870f4", content: "{}"}
+				ticket = &Ticket{conn: conn, host: on(cfg), name: "1000000005-5-dddddddd-r644870f4", content: "{}"}
 			case ticketNotWritten:
-				ticket = &Ticket{conn: conn, dir: queueDir(cfg)}
+				ticket = &Ticket{conn: conn, host: on(cfg)}
 			}
 
 			held, err := TryAcquire(conn, cfg, "rr test", WithTicket(ticket))
@@ -430,7 +430,7 @@ func TestTryAcquire_GivesTheLockBackWhenItsDirectoryResumes(t *testing.T) {
 			cfg, _ := freeLocalLock(t, time.Second)
 			conn, client := scriptedConn(repoDir)
 			client.before = func(cmd string) {
-				if strings.HasPrefix(cmd, `mkdir "`) {
+				if sshtesting.LockCommand(cmd) == "claim" {
 					writeTicket(t, cfg, tt.resumes, "{}")
 				}
 			}
@@ -453,7 +453,7 @@ func TestTryAcquire_FailsWhenItCannotGiveTheLockBack(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\nfor dir; do :; done\n/bin/rm -f \"$dir/info.json\"\necho 'rm: disk is on fire' >&2\nexit 1\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	client.before = func(cmd string) {
-		if strings.HasPrefix(cmd, `mkdir "`) {
+		if sshtesting.LockCommand(cmd) == "claim" {
 			writeTicket(t, cfg, "1000000009-7-aaaaaaaa-r644870f4", "{}")
 		}
 	}
@@ -561,7 +561,7 @@ func TestQueue_WorksInEveryShell(t *testing.T) {
 			}
 			writeTicket(t, cfg, "1000000000-1-aaaaaaaa", "")
 			expired := time.Now().Add(-time.Minute)
-			require.NoError(t, os.Chtimes(filepath.Join(queueDir(cfg), "1000000000-1-aaaaaaaa"), expired, expired))
+			require.NoError(t, os.Chtimes(filepath.Join(on(cfg).QueueDir(), "1000000000-1-aaaaaaaa"), expired, expired))
 
 			gate, err := Acquire(repo, cfg, `echo 'a\tb' "$HOME"`)
 			require.NoError(t, err)

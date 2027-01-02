@@ -24,6 +24,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // steppedClient runs commands in bash, and runs action in one of them before one
@@ -344,8 +345,8 @@ func TestEveryStep_HostKillsTheCommand(t *testing.T) {
 	bash := needsBash(t)
 	next := map[string]func() (int, bool){
 		"and the next one":     func() (int, bool) { return 137, true },
-		"then it's busy":       func() (int, bool) { return exitMutexBusy, true },
-		"then it can't change": func() (int, bool) { return exitLockFailed, true },
+		"then it's busy":       func() (int, bool) { return script.ExitBusy, true },
+		"then it can't change": func() (int, bool) { return script.ExitFailed, true },
 	}
 	for _, op := range operations() {
 		t.Run(op.name, func(t *testing.T) {

@@ -17,7 +17,7 @@ import (
 var answerLimit = host.AnswerLimit
 
 // removalExtra is what removing a lock may take on top of that: the host can
-// wait for another removal (removalWaitSeconds), and then stop what the lock's
+// wait for another removal (script.RemovalWait), and then stop what the lock's
 // run left behind.
 var removalExtra = 20 * time.Second
 

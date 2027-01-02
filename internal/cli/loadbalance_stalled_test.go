@@ -201,14 +201,14 @@ func TestStalledHost_JoinsCountTowardsTheWait(t *testing.T) {
 }
 
 // isLeave tells the command that gives up a place in the queue from the rest.
-func isLeave(cmd string) bool { return strings.HasPrefix(cmd, "rm -f ") }
+func isLeave(cmd string) bool { return sshtesting.LockCommand(cmd) == "delete_tickets" }
 
 // queuedOnHost is a held host that gives the run a place in its queue.
 func queuedOnHost(t *testing.T, name string, onExec func(cmd string)) hostAttempt {
 	t.Helper()
 	a := waitedOnHost(t, name, "held")
 	client := a.conn.Client.(*sshtesting.MockClient)
-	client.SetCommandResponse("^content=", sshtesting.CommandResponse{Stdout: []byte("1-1-ab-w-cd\n")})
+	client.SetCommandResponse(sshtesting.LockCommandPattern("join_queue"), sshtesting.CommandResponse{Stdout: []byte("1-1-ab-w-cd\n")})
 	a.conn.Client = hookedClient{MockClient: client, onExec: onExec}
 	return a
 }
@@ -253,7 +253,7 @@ func TestStalledHost_StopWhileLeavingAQueue(t *testing.T) {
 		if isLeave(cmd) {
 			left.Store(true)
 			block(cmd)
-		} else if strings.HasPrefix(cmd, makeMockLock) {
+		} else if makesLock(cmd) {
 			ctx.cancel()
 		}
 	})}
@@ -273,7 +273,7 @@ func TestStalledHost_SlowHostReportedOnce(t *testing.T) {
 	slow := waitedOnHost(t, "slow", "held")
 	asked := 0
 	slow.conn.Client = hookedClient{MockClient: slow.conn.Client.(*sshtesting.MockClient), onExec: func(cmd string) {
-		if strings.HasPrefix(cmd, makeMockLock) {
+		if makesLock(cmd) {
 			asked++
 			<-time.After(400 * time.Millisecond)
 		}
@@ -338,7 +338,7 @@ func testStalledHostDuringWait(t *testing.T) {
 	joined := false
 	hung.conn.Client = hookedClient{MockClient: sshtesting.NewMockClient("hung"), onExec: func(cmd string) {
 		if !joined {
-			joined = strings.HasPrefix(cmd, "content=") // writes the ticket, after a look at the host
+			joined = sshtesting.LockCommand(cmd) == "join_queue" // writes the ticket, after a look at the host
 			return
 		}
 		tickets, err := os.ReadDir(filepath.Join(cfg.Dir, "rr.queue"))
@@ -459,7 +459,7 @@ func TestStalledHost_CloseAfterFailedRelease(t *testing.T) {
 	ctx.Conn = waitedOnHost(t, "mini", "free").conn
 	require.NoError(t, lockPhase(ctx, WorkflowOptions{}))
 	client := ctx.Conn.Client.(*sshtesting.MockClient)
-	const readHolder = "cat \"/mock-locks/rr.lock/info.json\""
+	readHolder := sshtesting.LockCommandPattern("read_holder")
 	client.SetCommandResponse(readHolder, sshtesting.CommandResponse{Error: context.DeadlineExceeded})
 	ctx.pullThenRelease(nil, "", 0)
 	client.SetCommandResponse(readHolder, sshtesting.CommandResponse{ExitCode: 1})

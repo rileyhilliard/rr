@@ -7,7 +7,6 @@ package lock
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 func TestSlots_AddAndDrop(t *testing.T) {
@@ -311,8 +311,8 @@ func TestSlots_ManyAtOnce(t *testing.T) {
 // The host can kill the command that gives back a slot right after it did. Another
 // run can have the slot then, so this one mustn't go on using it.
 func TestSlots_HostKillsTheCommand(t *testing.T) {
-	gives := func(cmd string) bool { return strings.Contains(cmd, "'^slot[.]'") }
-	takes := func(cmd string) bool { return strings.Contains(cmd, `free_slot "$(head`) }
+	gives := func(cmd string) bool { return sshtesting.LockCommand(cmd) == "drop_slot" }
+	takes := func(cmd string) bool { return sshtesting.LockCommand(cmd) == "add_slot" }
 	setup := func(t *testing.T) (config.LockConfig, *Lock, *queueScriptClient) {
 		cfg, _ := freeLocalLock(t, time.Second)
 		conn, client := scriptedConn(repoDir)

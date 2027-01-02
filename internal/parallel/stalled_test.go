@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -79,7 +81,7 @@ func TestStalledHostHandsOnTasks(t *testing.T) {
 			f.stall("a", func(cmd string) bool {
 				switch step {
 				case "claim":
-					return strings.HasPrefix(cmd, "cat ") && f.isLocked("a")
+					return sshtesting.LockCommand(cmd) == "read_holder" && f.isLocked("a")
 				case "check tools":
 					return cmd == "command -v go"
 				case "after command":

@@ -47,10 +47,6 @@ func (r *QueuedRun) SameMachine() bool {
 	return owner.SameMachine()
 }
 
-// maxTicketBytes bounds how much of a ticket is read, in case something else
-// wrote the file.
-const maxTicketBytes = 64 * 1024
-
 // describeTicket combines a ticket's name and content. The name decides
 // whether the run is resuming, as it does for the queue's order.
 func describeTicket(place ticketPlace, content string) QueuedRun {

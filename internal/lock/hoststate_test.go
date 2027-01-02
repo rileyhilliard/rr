@@ -141,7 +141,7 @@ func TestReadHostState_Queue(t *testing.T) {
 		writeTicket(t, s.cfg, killed, "{}")
 		writeTicket(t, s.cfg, expired, "{}")
 		writeTicket(t, s.cfg, "notes\n1000000000-9-aaaaaaaa", "not a ticket")
-		age(t, filepath.Join(queueDir(s.cfg), expired), time.Minute)
+		age(t, filepath.Join(on(s.cfg).QueueDir(), expired), time.Minute)
 		all := queued(t, s.cfg)
 
 		want := []ticketState{
@@ -180,7 +180,7 @@ func TestReadHostState_RefreshesItsOwnTicket(t *testing.T) {
 				s := newSharing(t, shell)
 				a := s.asker(repoDir)
 				own := JoinQueue(t.Context(), a.conn, s.cfg, `printf '%s\n' "it's"`)
-				file := filepath.Join(queueDir(s.cfg), own.name)
+				file := filepath.Join(on(s.cfg).QueueDir(), own.name)
 				want := own.content + "\n"
 				since(t, file)
 				if name != "no ticket" {

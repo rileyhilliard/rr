@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/lock/script"
 )
 
 // ticketTTL is how long a ticket keeps its place without being refreshed. A
@@ -38,8 +38,8 @@ const ticketTTL = 20 * time.Second
 // can't be written) can get in early but can't share the host.
 type Ticket struct {
 	conn    *host.Connection
-	dir     string
-	name    string // "" without a place in line: see unasked and refused
+	host    script.Host // where its queue is
+	name    string      // "" without a place in line: see unasked and refused
 	run     QueuedRun
 	content string // run as JSON. Every refresh makes the host's file say this again
 	after   int64  // the epoch of a ticket it has to sort behind, or 0
@@ -66,7 +66,7 @@ func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig
 	if _, err := a.look(cfg, b); err != nil {
 		debugf("couldn't look at %s before joining its queue: %v", conn.Name, err)
 		if b.shares() { // the ticket has to name the directory, and TryAcquire will say what's wrong
-			return &Ticket{conn: conn, dir: queueDir(cfg), run: b.queuedRun(false), unasked: true}
+			return &Ticket{conn: conn, host: on(cfg), run: b.queuedRun(false), unasked: true}
 		}
 	}
 	return a.joinQueue(cfg, b.queuedRun(false), 0)
@@ -75,7 +75,7 @@ func JoinQueue(ctx context.Context, conn *host.Connection, cfg config.LockConfig
 // joinQueue writes a ticket for run. after is the epoch of a ticket this one
 // must sort behind even if both are from the same second, or 0.
 func (a *asker) joinQueue(cfg config.LockConfig, run QueuedRun, after int64) *Ticket {
-	t := &Ticket{conn: a.conn, dir: queueDir(cfg), run: run, after: after, unasked: true}
+	t := &Ticket{conn: a.conn, host: on(cfg), run: run, after: after, unasked: true}
 	a.askForPlace(cfg, t)
 	return t
 }
@@ -94,16 +94,7 @@ func (a *asker) askForPlace(cfg config.LockConfig, t *Ticket) {
 	}
 	t.content = string(content)
 
-	// The host's clock names the ticket, so waiters on different machines
-	// sort by one clock. Two that arrive in the same second go in any order.
-	// An after that's further ahead than ticketTTL is from before the clock
-	// was set back; following it would put every new run ahead of this one.
-	cmd := ticketWriting(cfg, t.content) + fmt.Sprintf(`q=%q; e=$(date +%%s); a=%d
-if [ "$a" -ge "$e" ] && [ "$a" -le $((e + %d)) ]; then e=$((a + 1)); fi
-n="$e-%s"
-write_ticket "$n" && printf '%%s\n' "$n"`,
-		t.dir, t.after, int(ticketTTL.Seconds()), ticketNameTail(t.run))
-	answer, err := a.ask(cmd)
+	answer, err := a.ask(on(cfg).JoinQueue(t.content, t.after, ticketNameTail(t.run)))
 	if err != nil {
 		debugf("couldn't ask %s for a place in its queue: %v", a.conn.Name, err)
 		return
@@ -184,7 +175,7 @@ func (t *Ticket) leave(a *asker) {
 		return
 	}
 	// A failure only delays the next run until ticketTTL.
-	answer, err := a.ask(fmt.Sprintf("rm -f %q", filepath.Join(t.dir, t.name)))
+	answer, err := a.ask(t.host.DeleteTickets(t.name))
 	if err != nil || answer.ExitCode != 0 {
 		debugf("couldn't leave the queue on %s: exitCode=%d, stderr=%q, err=%v",
 			t.conn.Name, answer.ExitCode, string(answer.Stderr), err)
@@ -198,6 +189,14 @@ func (t *Ticket) place() string {
 		return ""
 	}
 	return t.name
+}
+
+// file is the ticket as the host has it, nil without a place in line.
+func (t *Ticket) file() *script.Ticket {
+	if t.place() == "" {
+		return nil
+	}
+	return &script.Ticket{Name: t.name, Content: t.content}
 }
 
 // refused reports whether the run waits without a place because the host didn't
@@ -248,49 +247,6 @@ func parseTicketName(name string) (place ticketPlace, ok bool) {
 	return place, true
 }
 
-// eachTicket is a shell loop over the queue dir $q that runs onLive or
-// onExpired for each file, with its name in $n. It has to work in dash, bash
-// and zsh, with GNU and BSD tools.
-//
-// A ticket from the future is one written before the host's clock was set
-// back, so it's as dead as an old one: a live one is touched every poll.
-//
-// It always succeeds. A file that can't be removed, or that's in the place of
-// the queue, says nothing about the rest of the command.
-func eachTicket(onLive, onExpired string) string {
-	return fmt.Sprintf(`now=$(date +%%s)
-LC_ALL=C ls "$q" 2>/dev/null | while IFS= read -r n; do
-  m=$(stat -c %%Y "$q/$n" 2>/dev/null || stat -f %%m "$q/$n" 2>/dev/null || echo 0)
-  case "$m" in (''|*[!0-9]*) m=0;; esac
-  age=$((now - m))
-  if [ "$age" -gt %[1]d ] || [ "$age" -lt -%[1]d ]; then %[3]s; else %[2]s; fi
-done || true`, int(ticketTTL.Seconds()), onLive, onExpired)
-}
-
-// Exit codes of a claim that resumeGuard stepped in on.
-const (
-	gaveLockBack     = 3
-	cantGiveLockBack = 4
-)
-
-// resumeGuard is shell that a run in dir runs right after it took the lock:
-// if another run of dir is waiting to resume, it removes the lock again and
-// exits with gaveLockBack, or with cantGiveLockBack if the removal fails.
-//
-// The run already checked the queue (see hostState.admit), but a round trip
-// earlier, and the holder may have yielded in between. A resuming run writes its
-// ticket before it lets go of the lock, so once we hold the lock the ticket is
-// there to see. It has to come after the claim, not after the mkdir: until
-// info.json is written the dir may be another run's (see claimLock).
-func resumeGuard(cfg config.LockConfig, lockDir, dir string) string {
-	printIfOurs := fmt.Sprintf(`case "$n" in (*-r%s) printf '%%s\n' "$n";; esac`, dirHash(dir))
-	return fmt.Sprintf(`q=%q
-coming_back=$(%s)
-if [ -z "$coming_back" ]; then exit 0; fi
-rm -rf %q || exit %d
-exit %d`, queueDir(cfg), eachTicket(printIfOurs, ":"), lockDir, cantGiveLockBack, gaveLockBack)
-}
-
 // runDir is the directory runs on conn work in, as the host's config names
 // it: the remote dir, or the project dir for a host that runs in place. It's
 // empty for a remote host without a dir, whose runs share the login dir.
@@ -330,9 +286,4 @@ func newQueuedRun(command, dir string, resuming bool) QueuedRun {
 		Since:    time.Now(),
 		Resuming: resuming,
 	}
-}
-
-// queueDir is where waiting runs' tickets live: next to the lock dir.
-func queueDir(cfg config.LockConfig) string {
-	return filepath.Join(filepath.Dir(LockDir(cfg)), "rr.queue")
 }

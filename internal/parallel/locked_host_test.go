@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -412,7 +414,7 @@ func TestLockedHost_ReportsATimeoutOnADeadConnection(t *testing.T) {
 	f.dead["a"] = func() bool { _, err := os.Stat(started); return err == nil }
 	reported := make(chan struct{})
 	f.refuse["a"] = func(cmd string) bool {
-		if !f.dead["a"]() || !strings.HasPrefix(cmd, "cat ") {
+		if !f.dead["a"]() || sshtesting.LockCommand(cmd) != "read_holder" {
 			return false
 		}
 		select {
@@ -440,7 +442,7 @@ func TestLockedHost_HandsOnATaskWhoseSyncDiedWithTheConnection(t *testing.T) {
 			died.Store(true)
 			return false
 		}
-		if !died.Load() || !strings.HasPrefix(cmd, "cat ") {
+		if !died.Load() || sshtesting.LockCommand(cmd) != "read_holder" {
 			return false
 		}
 		assert.True(t, f.requeued("a")(), "the subtask waits for the dead host")

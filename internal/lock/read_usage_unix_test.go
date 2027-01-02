@@ -214,10 +214,10 @@ func TestReadUsage_CannotRead(t *testing.T) {
 		inEachShell(t, func(t *testing.T, shell string) {
 			s := newSharing(t, shell)
 			s.join(otherDir, 4)
-			s.write(queueDir(s.cfg), "")
+			s.write(on(s.cfg).QueueDir(), "")
 			read, err := ReadUsage(s.connWith(repoDir, 4), s.cfg)
 			assert.True(t, errors.IsCode(err, errors.ErrLockFailed), "got %v", err)
-			assert.ErrorContains(t, err, queueDir(s.cfg))
+			assert.ErrorContains(t, err, on(s.cfg).QueueDir())
 			require.NotNil(t, read)
 			assert.Len(t, read.Holders, 1)
 			assert.Empty(t, read.Waiting)
