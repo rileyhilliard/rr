@@ -162,8 +162,12 @@ func (c *LocalClient) ExecStream(cmd string, stdout, stderr io.Writer) (int, err
 // command's process group gets SIGINT, then is killed if it hasn't exited
 // after a grace period; the result is then ctx.Err(). Whatever is left in
 // the group once the command exits is killed too: a background job ignores
-// SIGINT (`sleep 30 & wait`), and would otherwise outlive the cancel.
+// SIGINT (`sleep 30 & wait`), and would otherwise outlive the cancel. With a ctx
+// that's cancelled already, cmd doesn't start.
 func (c *LocalClient) ExecStreamContext(ctx context.Context, cmd string, stdout, stderr io.Writer) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 130, err
+	}
 	command := localShellCommand(cmd)
 	command.Stdout = stdout
 	command.Stderr = stderr

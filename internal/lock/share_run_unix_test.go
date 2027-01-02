@@ -6,6 +6,7 @@ package lock
 // becomes of the others when one is gone.
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 )
 
 // slotsIn is a connection for a run in dir, by a config that gives the host this
@@ -583,4 +585,31 @@ func TestShare_ManyRunsAtOnce(t *testing.T) {
 	assert.Greater(t, most.Load(), int32(1), "some ran side by side")
 	assert.Empty(t, queued(t, cfg))
 	assert.Empty(t, lockEntries(t, cfg))
+}
+
+// Ctrl+C can come while the host gives the run its place. The run has to give that
+// up then, and must not go on.
+func TestAcquire_StoppedWhileItGetsTheHost(t *testing.T) {
+	tries := map[string]func(*host.Connection, config.LockConfig, string, ...AcquireOption) (*Lock, error){"Acquire": Acquire, "TryAcquire": TryAcquire}
+	for name, try := range tries {
+		for command, slots := range map[string]int{"claim": 1, "join": 3} {
+			t.Run(name+"/"+command, func(t *testing.T) {
+				cfg, _ := freeLocalLock(t, time.Second)
+				conn, client := scriptedConn(repoDir)
+				conn.Host.Slots = &slots
+				ctx, stop := context.WithCancel(t.Context())
+				client.after = func(cmd string) {
+					if sshtesting.LockCommand(cmd) == command {
+						stop()
+					}
+				}
+
+				_, err := try(conn, cfg, "make test", WithContext(ctx))
+
+				require.Error(t, ctx.Err(), "the host was asked for its lock")
+				assert.True(t, errors.IsCode(err, errors.ErrInterrupted), "got %v", err)
+				assert.Empty(t, lockEntries(t, cfg), "the host is free again")
+			})
+		}
+	}
 }

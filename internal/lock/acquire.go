@@ -67,7 +67,20 @@ func Acquire(conn *host.Connection, cfg config.LockConfig, command string, opts 
 	if err != nil {
 		return nil, err
 	}
-	return newLock(conn, cfg, b, got), nil
+	return a.keep(newLock(conn, cfg, b, got))
+}
+
+// keep returns l, unless the run was stopped while the host answered. It then gives
+// the host up again, and returns an ErrInterrupted error.
+func (a *asker) keep(l *Lock) (*Lock, error) {
+	cause := a.ctx.Err()
+	if cause == nil {
+		return l, nil
+	}
+	if err := l.Release(); err != nil {
+		debugf("couldn't give %s up after the run was stopped: %v", a.conn.Name, err)
+	}
+	return nil, InterruptedError(a.conn.Name, cause)
 }
 
 // TryAcquire is Acquire without the wait. It's for balancing load over several
@@ -91,7 +104,7 @@ func TryAcquire(conn *host.Connection, cfg config.LockConfig, command string, op
 	if got == nil {
 		return nil, &HeldError{Wait: wait}
 	}
-	return newLock(conn, cfg, b, got), nil
+	return a.keep(newLock(conn, cfg, b, got))
 }
 
 // newAcquireOptions applies opts.
