@@ -34,6 +34,8 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/lock"
+	"github.com/rileyhilliard/rr/internal/lock/script"
+	"github.com/rileyhilliard/rr/internal/lock/script/shelltest"
 )
 
 // psGlobalConfig has this machine (dev) and two hosts nothing listens on.
@@ -337,26 +339,32 @@ type slotHolder struct {
 	slots []int
 }
 
-// shareHost makes a lock that these runs share, as rr keeps it on a host.
+// shareHost has these runs join a host. They use the command that a real run uses,
+// so what they leave on the host is what rr expects to find there. Only their slots
+// are set afterwards, since a run can't choose one.
 func shareHost(t *testing.T, lockBase string, capacity int, runs ...slotHolder) {
 	t.Helper()
 	const user = `"user":"sam","hostname":"desk","machine_token":"00000000000000000000000000000000"`
-	infoFile := writeHolder(t, lockBase, fmt.Sprintf(
-		`{%s,"pid":0,"command":"shared by several rr runs","started":%q,"shared":%d}`, user, ago(24*time.Hour), capacity))
-	lockDir := filepath.Dir(infoFile)
-	files := map[string]string{"shared": fmt.Sprintln(capacity)}
+	shared := script.Host{Dir: lockBase, MutexWait: 10 * time.Second, MutexGrace: 3 * time.Second, RemovalGuard: time.Minute}
+	require.NoError(t, os.MkdirAll(lockBase, 0o755))
 	for _, run := range runs {
-		name := fmt.Sprintf("runs/%032x/", run.pid)
-		files[name+"dir"] = run.dir + "\n"
-		files[name+"info.json"] = fmt.Sprintf(`{%s,"pid":%d,"command":"run %d","dir":%q,"started":%q}`, user, run.pid, run.pid, run.dir, ago(run.since))
-		for _, slot := range run.slots {
-			files[fmt.Sprintf("%sslot.%d", name, slot)] = ""
-		}
+		code, output := shelltest.Run(t, "/bin/sh", shared.Join(script.Joining{
+			Key:       fmt.Sprintf("%032x", run.pid),
+			Dir:       run.dir,
+			FoldedDir: strings.ToLower(run.dir),
+			Info:      fmt.Appendf(nil, `{%s,"pid":%d,"command":"run %d","dir":%q,"started":%q}`, user, run.pid, run.pid, run.dir, ago(run.since)),
+			Group:     fmt.Appendf(nil, `{%s,"pid":0,"command":"shared by several rr runs","started":%q,"shared":%d}`, user, ago(24*time.Hour), capacity),
+			Slots:     capacity,
+		}))
+		require.Zero(t, code, output)
+		// The next one to join must not find these slots taken.
+		require.NoError(t, os.Remove(filepath.Join(shared.RunDir(fmt.Sprintf("%032x", run.pid)), "slot."+strings.TrimSpace(output))))
 	}
-	for name, content := range files {
-		file := filepath.Join(lockDir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+	for _, run := range runs {
+		for _, slot := range run.slots {
+			file := filepath.Join(shared.RunDir(fmt.Sprintf("%032x", run.pid)), fmt.Sprintf("slot.%d", slot))
+			require.NoError(t, os.WriteFile(file, nil, 0o644))
+		}
 	}
 }
 
