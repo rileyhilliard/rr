@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A host with `slots` can be logged in to 20 times a minute for each slot, up to 100, before rr spreads logins out. Commands that wait for their login now go in the order they came, and the message says how many are ahead. (#388)
+- `--repeat` honors a task's `max_parallel`. (#388)
+- A parallel run that lets a host go and comes back to it syncs and runs `setup` again only if another run synced to the directory in between. (#388)
 - `logs.keep_runs` keeps every run that ended less than an hour ago, so the `log_file` in a result is still there when several runs finish together. (#388)
 
 ### Fixed

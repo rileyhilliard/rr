@@ -330,6 +330,7 @@ Depends on: phase 3
 - Two sharing runs can install the same missing tool at once (`internal/exec/provision.go`): check what happens.
 - `.claude-plugin/plugin.json` version bump goes with the release.
 
+- qa2 lane merged (3da072b): case-insensitive directory and pull claims, `--repeat` with `max_parallel`/`pull:`, one sync recheck after yield and release, `rr sync` waiting event.
 - Interface check against Jenkins, GitLab, nextest, Jest, GNU parallel (owner's question, 2027-01-01): `slots`/`exclusive` in config and `RR_SLOT`/`RR_SLOTS` in the environment stay. To do after the words and qa2 lanes are merged, before the PR:
   - JSON: `slots` is always a count. The lists of slot numbers (`holders[].slots`, `released[].slots`, monitor `runs[].slots`, unlock `slots_in_use`) become `held_slots`. Monitor's `slots_used` becomes `used_slots`, next to `free_slots`. Includes lock event holders, tests/integration/slots_tools_test.go, scripts/e2e-test.sh, the plugin's reference docs, ARCHITECTURE.md.
   - docs/configuration.md: create the per-slot database in the task's `run` with `$RR_SLOT`, not with a loop over every slot in `setup`. Say that `setup` is for what all slots share.
