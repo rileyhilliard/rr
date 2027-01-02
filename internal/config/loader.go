@@ -624,6 +624,7 @@ func parseConfig(raw map[string]interface{}, path string) (*Config, error) {
 		replacedCommandDecodeHook(),
 		localFallbackModeDecodeHook(),
 		taskExclusiveDecodeHook(),
+		taskExclusiveWithArgsDecodeHook(),
 	)); err != nil {
 		return nil, errors.WrapWithCode(err, errors.ErrConfig,
 			"Config file has some issues",

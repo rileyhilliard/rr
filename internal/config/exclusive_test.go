@@ -49,6 +49,41 @@ func TestTaskExclusive_IsTrueOrFalse(t *testing.T) {
 	}
 }
 
+// exclusive_with_args only takes something back from exclusive, so it needs that.
+func TestTaskExclusiveWithArgs(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		want    bool // it shares a host when it's given args
+		wantErr string
+	}{
+		{name: "left out", yaml: "exclusive: true"},
+		{name: "true", yaml: "exclusive: true, exclusive_with_args: true"},
+		{name: "false", yaml: "exclusive: true, exclusive_with_args: false", want: true},
+		{name: "not exclusive at all", yaml: "exclusive_with_args: false", wantErr: "task 'bench' has exclusive_with_args but isn't exclusive"},
+		{name: "exclusive is false", yaml: "exclusive: false, exclusive_with_args: true", wantErr: "Add exclusive: true, or remove exclusive_with_args."},
+		{name: "a word", yaml: "exclusive: true, exclusive_with_args: never", wantErr: `exclusive_with_args is "never", but it needs to be true or false`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".rr.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("version: 1\ntasks:\n  bench: {run: \"true\", "+tt.yaml+"}\n"), 0o644))
+			cfg, err := Load(path)
+			if err == nil {
+				err = Validate(cfg)
+			}
+			if tt.wantErr != "" {
+				require.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			bench := cfg.Tasks["bench"]
+			assert.Equal(t, tt.want, bench.SharesWithArgs())
+		})
+	}
+}
+
 func TestRunIsExclusive(t *testing.T) {
 	tasks := map[string]TaskConfig{
 		"plain":  {Run: "true"},
@@ -126,13 +161,13 @@ func TestFlattenSubtasks_Exclusive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []Subtask{
 		{Name: "unit"},
-		{Name: "unit", Exclusive: true}, // through heavy and deeper
+		{Name: "unit", Exclusive: true, ExclusiveWithArgs: true}, // through heavy and deeper
 		{Name: "unit"},
-		{Name: "bench", Exclusive: true},
+		{Name: "bench", Exclusive: true, ExclusiveWithArgs: true},
 		{Name: "after", Exclusive: true},
 	}, got)
 
 	got, err = FlattenSubtasks("heavy", tasks)
 	require.NoError(t, err)
-	assert.Equal(t, []Subtask{{Name: "unit", Exclusive: true}}, got)
+	assert.Equal(t, []Subtask{{Name: "unit", Exclusive: true, ExclusiveWithArgs: true}}, got)
 }

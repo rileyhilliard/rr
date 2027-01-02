@@ -436,7 +436,7 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 | A run waits although the host has unused slots | The waiting message gives the reason. The next four rows cover them |
 | ... another run is using its directory | The two runs share a directory on the host, and a sync would change files under the other's tests. Run from separate git worktrees, leave `sync.worktree_isolation` on, and use `${PROJECT}` in the host's `dir` |
 | ... the host is shared at another `slots` number | Set the same `slots` in `~/.rr/config.yaml` on every machine that uses the host |
-| ... it needs the whole host | The task has `exclusive: true`, or you passed `--exclusive`. `--exclusive=false` lets this run share |
+| ... it needs the whole host | The task has `exclusive: true`, or you passed `--exclusive`. `--exclusive=false` lets this run share, and [`exclusive_with_args: false`](configuration.md#take-the-whole-host) every run of the task that has arguments |
 | ... another run is ahead in line | The message names that run and says if it needs the host to itself: it's exclusive, has another `slots` number, or comes from an rr that doesn't know slots. Wait for it, and update rr on every machine that uses the host |
 | `RR_SLOT` is always 0, and `rr doctor` warns about `host_slots` | `lock.enabled: false` turns slots off, and any number of runs start at once. Set it to `true` |
 | "Address already in use", or tests find another run's data | Runs on one host share its ports and databases. Put `RR_SLOT` in the port, the database name or the temp directory |

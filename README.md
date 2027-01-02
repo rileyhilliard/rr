@@ -373,6 +373,8 @@ tasks:
         exclusive: true    # waits until the host is empty, and has it alone
 ```
 
+For a suite that's too heavy to share, add `exclusive_with_args: false`. Then only the whole suite has the host alone, and `rr test src/cart.test.ts` shares it.
+
 Two runs from the same checkout still take turns. Update rr on every machine that uses the host before you set `slots`. [Running several things on one host](docs/configuration.md#running-several-things-on-one-host) explains how to pick the number and what to change in your tasks.
 
 ## How it works

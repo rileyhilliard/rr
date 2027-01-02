@@ -136,7 +136,7 @@ func (p shardPolicy) shardsFor(task *config.TaskConfig, args []string) int {
 	if p.override > 0 {
 		return p.override
 	}
-	if !config.IsShardedTask(task) || (len(args) > 0 && !task.ShardWithArgs) {
+	if !config.IsShardedTask(task) || task.ArgsPickTests(args, p.override) {
 		return 0
 	}
 	return task.Shards

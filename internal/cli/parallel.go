@@ -265,7 +265,7 @@ func planSubtasks(resolved *config.ResolvedConfig, target execTarget, opts *Para
 	var subtasks []config.Subtask
 	switch {
 	case opts.Shards > 0:
-		subtasks = []config.Subtask{{Name: opts.TaskName, Exclusive: task.Exclusive}}
+		subtasks = []config.Subtask{config.SplitSubtask(opts.TaskName, task)}
 		task = shardGroup(opts.TaskName, task)
 	case !config.IsParallelTask(task):
 		return nil, nil, nil, errors.New(errors.ErrConfig,
@@ -742,13 +742,17 @@ func buildSubtaskPlan(proj *config.Config, forwardTask *config.TaskConfig, subta
 		if !forwardTask.ForwardArgs {
 			forwarded = nil // still expands {args:-default} placeholders
 		}
+		exclusive := entry.Exclusive
+		if subtask.ArgsPickTests(forwarded, policy.override) {
+			exclusive = entry.ExclusiveWithArgs
+		}
 		if split := policy.shardsFor(subtask, forwarded); split > 0 {
 			infos, err := shardInfos(subtaskName, subtask, split, forwarded, len(plan.tasks))
 			if err != nil {
 				return nil, err
 			}
 			for i := range infos {
-				infos[i].Exclusive = entry.Exclusive
+				infos[i].Exclusive = exclusive
 				plan.tasks = append(plan.tasks, infos[i])
 				plan.reports = append(plan.reports, taskReport{name: subtaskName, task: subtask, sharded: true})
 			}
@@ -786,7 +790,7 @@ func buildSubtaskPlan(proj *config.Config, forwardTask *config.TaskConfig, subta
 			Pull:         subtask.SinglePull(),
 			Require:      subtask.Require,
 			Timeout:      taskTimeout(subtask),
-			Exclusive:    entry.Exclusive,
+			Exclusive:    exclusive,
 		})
 	}
 	return plan, nil

@@ -277,6 +277,7 @@ tasks:
 | `timeout` | none | Time limit for each subtask. Works on `run` and `steps` tasks too. A task it stops exits 124 |
 | `max_parallel` | unlimited | Max concurrent tasks, over all hosts together |
 | `exclusive` | `false` | Each subtask needs its host to itself. Works on every kind of task, and only matters on hosts with `slots`. One exclusive task in a `depends` chain makes the whole run exclusive |
+| `exclusive_with_args` | `true` | `false` lets an exclusive task share its host when it gets args, which usually pick a few tests. Needs `exclusive: true`. With `depends` the args are ignored, so the run stays exclusive |
 | `forward_args` | `false` | Forward CLI args to every subtask |
 | `output` | `progress` | Output mode: `progress`, `stream`, `verbose`, or `quiet`. Any other value is a config error; on a non-parallel task it's ignored with a config warning |
 

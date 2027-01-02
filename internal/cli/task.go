@@ -47,6 +47,9 @@ type TaskInfo struct {
 	// Exclusive says that a run of the task needs its host to itself, because of
 	// its own exclusive or a dependency's.
 	Exclusive bool `json:"exclusive,omitempty"`
+	// ExclusiveWithArgs is false when a run with args shares the host instead, and
+	// else left out.
+	ExclusiveWithArgs *bool `json:"exclusive_with_args,omitempty"`
 }
 
 // TaskOptions holds options for task execution.
@@ -742,6 +745,10 @@ func outputTasksJSON(cfg *config.Config) error {
 			Exclusive:     config.RunIsExclusive(cfg.Tasks, name),
 		}
 
+		if sharesWithArgs(cfg.Tasks, name) {
+			info.ExclusiveWithArgs = new(bool)
+		}
+
 		if config.IsParallelTask(&task) {
 			info.Type = "parallel"
 			info.Subtasks = task.Parallel
@@ -826,7 +833,11 @@ func outputTasksText(cfg *config.Config) error {
 		}
 
 		if config.RunIsExclusive(cfg.Tasks, name) {
-			fmt.Printf("    %s\n", mutedStyle.Render("exclusive: takes the whole host"))
+			exclusive := "exclusive: takes the whole host"
+			if sharesWithArgs(cfg.Tasks, name) {
+				exclusive += ", or shares it with args"
+			}
+			fmt.Printf("    %s\n", mutedStyle.Render(exclusive))
 		}
 
 		// Host restrictions if any
@@ -933,10 +944,11 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 					return err
 				}
 			}
+			exclusive := exclusiveFor(exclusiveFlag, &task, args, fanOut.shards, skipDepsFlag)
 			if config.IsShardedTask(&task) {
 				run := shardedRun{
 					name: name, task: &task, args: args, host: hostFlag, tag: tagFlag, exclude: excluded,
-					probeTimeout: probeTimeoutFlag, local: localFlag, repeat: repeatFlag, exclusive: exclusiveFlag, flags: fanOut,
+					probeTimeout: probeTimeoutFlag, local: localFlag, repeat: repeatFlag, exclusive: exclusive, flags: fanOut,
 				}
 				shards, err := run.fanOutShards(cmd.Flags().Changed)
 				if err != nil {
@@ -949,7 +961,7 @@ func createTaskCommand(name string, task config.TaskConfig) *cobra.Command {
 					return run.printWholeRun()
 				}
 			}
-			return runTaskCommand(name, args, hostFlag, tagFlag, excluded, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag, exclusiveFlag)
+			return runTaskCommand(name, args, hostFlag, tagFlag, excluded, probeTimeoutFlag, localFlag, skipDepsFlag, fromFlag, repeatFlag, tailFlag, ttyFlag, exclusive)
 		},
 	}
 

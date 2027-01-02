@@ -32,12 +32,34 @@ func addExclusiveFlag(cmd *cobra.Command, exclusive **bool) {
 // or is empty when it doesn't.
 func exclusiveHelp(tasks map[string]config.TaskConfig, name string) string {
 	switch {
+	case sharesWithArgs(tasks, name):
+		return "\nExclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host. --exclusive and --exclusive=false override that.\n"
 	case tasks[name].Exclusive:
 		return "\nExclusive: waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
 	case config.RunIsExclusive(tasks, name):
 		return "\nExclusive, because a dependency is: waits for a host nobody uses and keeps other runs off it. --exclusive=false overrides that.\n"
 	}
 	return ""
+}
+
+// sharesWithArgs reports whether the named task needs the host to itself only
+// without args, for what rr says about it. A task whose args never get to its
+// command, or don't pick tests, always needs it.
+func sharesWithArgs(tasks map[string]config.TaskConfig, name string) bool {
+	task := tasks[name]
+	return task.SharesWithArgs() && !task.ShardWithArgs && config.TakesArgs(name, tasks)
+}
+
+// exclusiveFor is --exclusive for a run of task with args, which flag wasn't
+// passed for when it's nil. A run that shares because of its args is like one with
+// --exclusive=false. shards is what --shards said.
+func exclusiveFor(flag *bool, task *config.TaskConfig, args []string, shards int, skipDeps bool) *bool {
+	ignoresArgs := config.HasDependencies(task) && !skipDeps
+	if flag != nil || ignoresArgs || !task.SharesWithArgs() || !task.ArgsPickTests(args, shards) {
+		return flag
+	}
+	shares := false
+	return &shares
 }
 
 // exclusiveOr is what --exclusive said, or configured when it wasn't passed.

@@ -733,7 +733,7 @@ rr takes an idle host first, so runs share one only when every host they can use
 
 They help when one run leaves most of the machine idle: a suite that waits for a browser, a database or the network, one that uses a few cores, or the short filtered runs that agents start while they work. In our tests, two browser suites at once each took 7% longer than alone, and a short run beside a long one didn't have to wait minutes for it to end.
 
-They help little when one run already uses every core, as Vitest, `go test` and `pytest -n auto` do. Two of those at once each took 45 to 90% longer. Both are done a bit sooner than one after the other, but the first one is done much later, and tests with tight timeouts can start to fail. Mark such a suite [`exclusive`](#take-the-whole-host) and let the short runs share, or [divide the cores](#divide-the-cores).
+They help little when one run already uses every core, as Vitest, `go test` and `pytest -n auto` do. Two of those at once each took 45 to 90% longer. Both are done a bit sooner than one after the other, but the first one is done much later, and tests with tight timeouts can start to fail. [Divide the cores](#divide-the-cores) between them, or mark such a suite [`exclusive`](#take-the-whole-host) with `exclusive_with_args: false`, so that only the short runs share.
 
 ### Choose the number of slots
 
@@ -819,7 +819,31 @@ rr run --exclusive "go test -bench=. ./..."
 rr bench --exclusive=false
 ```
 
-- An exclusive run waits until the host is empty, and keeps others off it until it ends.
+**A suite that's too heavy to share, and light enough in parts.** `exclusive_with_args: false` keeps the whole suite alone and lets a run with arguments share, since arguments usually pick a few tests:
+
+```yaml
+tasks:
+  test-api:
+    run: pytest {args:-tests} -n $(( $(nproc) / RR_SLOTS ))
+    exclusive: true
+    exclusive_with_args: false
+```
+
+| Command | On a host with `slots: 2` |
+|---------|------|
+| `rr test-api` | has the host alone, with every core |
+| `rr test-api tests/test_users.py` | takes one slot, with half of them |
+
+- rr can't tell a path from an option, so `rr test-api -- -x` shares too, although it runs everything. So does an empty argument. Add `--exclusive` for those.
+- Arguments that don't pick tests don't count on a task with [`shard_with_args: true`](#sharded-task), unless you add `--shards 1`.
+- A run with `depends` ignores its arguments, so it stays exclusive.
+- In a parallel task with `forward_args`, it goes by what reaches each subtask. The stricter of a subtask's own setting and its group's counts.
+
+Mark the suites that need most of the memory this way. A short run waits for an exclusive suite like any other, so leave a long suite that doesn't need the whole host without `exclusive`.
+
+About every exclusive run:
+
+- It waits until the host is empty, and keeps others off it until it ends.
 - New runs don't pass it while it waits, so some slots stay idle until the host is empty. With several hosts, that goes for only one of them. Runs can still join the others.
 - On a parallel or sharded task, `exclusive` goes for each subtask. They then run one at a time on each host.
 - One exclusive task in a `depends` chain makes the whole run exclusive, unless `--skip-deps` or `--from` leaves that task out.
@@ -956,6 +980,7 @@ tasks:
 | `fail_fast` | bool | no | Stop all tasks on first failure (parallel/depends tasks). |
 | `max_parallel` | int | no | Limit concurrent tasks, over all hosts together (parallel and sharded tasks, and a `run` or `steps` task with `--repeat`). |
 | `exclusive` | bool | no | The task needs its host to itself. Only matters on hosts with `slots` above 1. See [Take the whole host](#take-the-whole-host). |
+| `exclusive_with_args` | bool | no | `false` lets an exclusive task share its host when it's run with arguments. Default: `true`. Needs `exclusive: true`. |
 | `shards` | int | no | Split a run of the whole task into this many commands over the hosts. See [Sharded task](#sharded-task). |
 | `shard_with_args` | bool | no | Split runs with arguments too. Without it, arguments keep the run whole. Needs `shards`. |
 | `timeout` | duration | no | How long the task may run, counted from when its command starts (waiting for a lock and syncing don't count). A `run`, `steps` or `depends` task that hits it is stopped along with everything running under it, background processes included, frees the host and exits 124, with the reason in `details.error`. Per subtask on parallel tasks and `--repeat`, total on `depends` tasks; a subtask's or dependency's own `timeout` applies too, so the shorter one wins. On a local host or under `--tty`, a process that moved to a session of its own can outlive it. With `--local` on a machine that has no local host configured, only the command's shell is killed. |
@@ -1729,6 +1754,7 @@ Fields that accept durations use Go's duration format:
 | "host 'X' is local, so it runs in the project directory and can't set 'dir'" | Remove `dir:` from the local host |
 | "'hosts[X]' slots is 2.5, but it needs to be a whole number from 1 to 1000" | Write `slots` as a whole number, such as `2` |
 | "host 'X' has slots: 0, but it needs to be a whole number from 1 to 1000" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
+| "task 'X' has exclusive_with_args but isn't exclusive" | Add `exclusive: true`. Without it the task shares its host anyway |
 | "'tasks[X]' exclusive is 2, but it needs to be true or false" | `exclusive` takes the whole host or none of it. To let fewer runs share a host, lower its `slots` |
 | "only one host can be local" | Keep `local: true` on one host |
 | "a host can't be named 'local'" | `local` is reserved for rr's local fallback. Rename the host (for example `dev`) and update any `hosts:` lists that use it |

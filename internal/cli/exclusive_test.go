@@ -2,7 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +41,169 @@ tasks:
   all: {parallel: [plain, bench, sharded, heavy]}
   heavy: {parallel: [plain, sharded], exclusive: true}
 `
+
+// argsTasks share a host when their args pick some of the tests, or say why not.
+const argsTasks = `version: 1
+hosts: [dev]
+lock: {enabled: false}
+tasks:
+  plain: {run: "true"}
+  suite: {run: "true", exclusive: true, exclusive_with_args: false}
+  always: {run: "true", exclusive: true}
+  browsers: {run: echo, shards: 2, shard_with_args: true, exclusive: true, exclusive_with_args: false}
+  split: {run: echo, shards: 2, exclusive: true, exclusive_with_args: false}
+  after: {run: "true", depends: [plain], exclusive: true, exclusive_with_args: false}
+  after-suite: {run: "true", depends: [suite]}
+  stepped: {steps: [{run: "true"}], exclusive: true, exclusive_with_args: false}
+  all: {parallel: [suite, always, browsers, split, after-suite], forward_args: true}
+  group: {parallel: [plain, always], forward_args: true, exclusive: true, exclusive_with_args: false}
+  outer: {parallel: [closed], forward_args: true}
+  closed: {parallel: [plain], exclusive: true, exclusive_with_args: false}
+`
+
+// inArgsProject moves the test into a project with argsTasks, and returns the
+// command for task.
+func inArgsProject(t *testing.T, task string) *cobra.Command {
+	t.Helper()
+	writeGlobalConfig(t, "version: 1\nhosts:\n  dev:\n    local: true\n    slots: 4\n")
+	inProject(t, argsTasks)
+	cfg, err := config.Load(".rr.yaml")
+	require.NoError(t, err)
+	require.NoError(t, config.Validate(cfg))
+	return createTaskCommand(task, cfg.Tasks[task])
+}
+
+// A run that args narrow to a few tests shares the host, where the same task
+// without them has it alone. RR_SLOTS is 1 for a run that's alone.
+func TestExclusiveWithArgs(t *testing.T) {
+	tests := []struct {
+		name  string
+		task  string
+		args  []string
+		alone bool
+	}{
+		{"the whole suite", "suite", nil, true},
+		{"nothing after --", "suite", []string{"--"}, true},
+		{"a few tests", "suite", []string{"--", "a_test"}, false},
+		{"--exclusive wins", "suite", []string{"--exclusive", "--", "a_test"}, true},
+		{"--exclusive=false wins", "suite", []string{"--exclusive=false"}, false},
+		{"a task that never shares", "always", []string{"--", "a_test"}, true},
+		{"args that a run with dependencies ignores", "after", []string{"--", "a_test"}, true},
+		{"args that it takes without them", "after", []string{"--skip-deps", "--", "a_test"}, false},
+		{"a dependency gets no args", "after-suite", []string{"--", "a_test"}, true},
+		{"repeats of the suite", "suite", []string{"--repeat=2"}, true},
+		{"repeats of a few tests", "suite", []string{"--repeat=2", "--", "a_test"}, false},
+		{"a few tests of a sharded one", "split", []string{"--", "a_test"}, false},
+		{"shards of a few tests", "split", []string{"--shards=2", "--", "a_test"}, false},
+		{"all its shards", "split", nil, true},
+		{"args that don't pick tests", "browsers", []string{"--", "--browser=firefox"}, true},
+		{"repeats with those", "browsers", []string{"--repeat=2", "--", "--browser=firefox"}, true},
+		{"--shards 1 says they do", "browsers", []string{"--shards=1", "--", "a_test"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			inArgsProject(t, tt.task)
+			data, err := os.ReadFile(".rr.yaml")
+			require.NoError(t, err)
+			seen := filepath.Join(t.TempDir(), "slots")
+			record := `sh -c 'echo $RR_SLOTS >> "` + seen + `"'`
+			enabled := strings.NewReplacer("lock: {enabled: false}", "lock: {dir: "+t.TempDir()+"}", `run: "true"`, "run: "+strconv.Quote(record), "run: echo", "run: "+strconv.Quote(record+" {args}")).Replace(string(data))
+			require.NoError(t, os.WriteFile(".rr.yaml", []byte(enabled), 0o644))
+			cfg, err := config.Load(".rr.yaml")
+			require.NoError(t, err)
+			cmd := createTaskCommand(tt.task, cfg.Tasks[tt.task])
+			cmd.SetArgs(tt.args)
+			_, stderr := runCaptured(t, func() { require.NoError(t, cmd.Execute()) })
+
+			got, err := os.ReadFile(seen)
+			require.NoError(t, err, stderr)
+			want := "4"
+			if tt.alone {
+				want = "1"
+			}
+			assert.Equal(t, []string{want}, slices.Compact(strings.Fields(string(got))))
+		})
+	}
+}
+
+// Forwarded args reach each subtask by itself, so each of them is judged.
+func TestExclusiveWithArgs_InParallelTasks(t *testing.T) {
+	tests := []struct {
+		name  string
+		task  string
+		args  []string
+		alone []string
+	}{
+		{"without args", "all", nil, []string{"after-suite", "always", "browsers", "split", "suite"}},
+		{"with args", "all", []string{"a_test"}, []string{"always", "browsers"}},
+		{"a group without args", "group", nil, []string{"always", "plain"}},
+		{"a group with args, and a subtask that never shares", "group", []string{"a_test"}, []string{"always"}},
+		{"a group that gets them from the one around it", "outer", []string{"a_test"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withStructuredOutput(t)
+			inArgsProject(t, tt.task)
+			resolved, target, err := loadRunConfig(false, "", "", nil)
+			require.NoError(t, err)
+			_, _, plan, err := planSubtasks(resolved, target, &ParallelTaskOptions{TaskName: tt.task, Args: tt.args})
+			require.NoError(t, err)
+			var alone []string
+			for _, task := range plan.tasks {
+				if name, _, _ := strings.Cut(task.Name, "-1-of-"); task.Exclusive && !strings.Contains(task.Name, "-2-of-") {
+					alone = append(alone, name)
+				}
+			}
+			slices.Sort(alone)
+			assert.Equal(t, tt.alone, alone)
+		})
+	}
+}
+
+// rr tasks and --help only promise sharing where args reach the command.
+func TestExclusiveWithArgs_InTheTaskList(t *testing.T) {
+	withStructuredOutput(t)
+	inArgsProject(t, "suite")
+	stdout := captureStdout(t, func() { require.NoError(t, ListTasks()) })
+	var listed struct {
+		Data struct{ Tasks []map[string]any }
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &listed))
+	var share []string
+	for _, task := range listed.Data.Tasks {
+		if withArgs, shown := task["exclusive_with_args"]; shown {
+			assert.Equal(t, false, withArgs, "it's only there when it says something")
+			share = append(share, task["name"].(string))
+		}
+	}
+	assert.Equal(t, []string{"group", "split", "suite"}, share)
+
+	withPrettyOutput(t)
+	stdout = captureStdout(t, func() { require.NoError(t, ListTasks()) })
+	assert.Equal(t, len(share), strings.Count(stdout, "exclusive: takes the whole host, or shares it with args\n"), stdout)
+
+	cfg, err := config.Load(".rr.yaml")
+	require.NoError(t, err)
+	assert.Contains(t, exclusiveHelp(cfg.Tasks, "suite"), "Exclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host.")
+	for _, name := range []string{"always", "after", "stepped", "browsers", "closed"} {
+		assert.NotContains(t, exclusiveHelp(cfg.Tasks, name), "shares", name)
+	}
+}
+
+func TestExclusiveWithArgs_DryRun(t *testing.T) {
+	withPrettyOutput(t)
+	for args, want := range map[string]bool{"": true, "a_test": false} {
+		cmd := inArgsProject(t, "split")
+		line := []string{"--dry-run", "--local"}
+		if args != "" {
+			line = append(line, "--", args)
+		}
+		cmd.SetArgs(line)
+		out := captureStdout(t, func() { require.NoError(t, cmd.Execute()) })
+		assert.Equal(t, want, strings.Contains(out, "Exclusive: takes the whole host"), out)
+	}
+}
 
 // inExclusiveProject moves the test into a project with exclusiveTasks.
 func inExclusiveProject(t *testing.T) {

@@ -104,7 +104,7 @@ rr ships default sync excludes (`.git`, `.venv`, `node_modules`, caches, agent d
 - `--host <name>` - Target specific host
 - `--tag <tag>` - Select host by tag
 - `--exclude-host <name>` - Leave a host out of this run (can be repeated)
-- `--exclusive` - Wait for an empty host and keep other runs off it, for benchmarks and the like. Only matters on a host with `slots`. `--exclusive=false` overrides the task's `exclusive: true`
+- `--exclusive` - Wait for an empty host and keep other runs off it, for benchmarks and the like. Only matters on a host with `slots`. `--exclusive=false` overrides the task's `exclusive: true`. A task with `exclusive_with_args: false` shares by itself when you give it a path, so scope your runs. With args that don't pick tests, such as `-x`, add `--exclusive`
 - `--local` - Run on this machine: through the `local: true` host (its lock, setup and `require`) if there is one, otherwise directly in your terminal
 - `--cwd <dir>` - (`run`/`exec`) Directory to run in, relative to the project root
 - `--tail N` - (`run`/`exec`/single-command tasks) Reprint the last N log lines after the result

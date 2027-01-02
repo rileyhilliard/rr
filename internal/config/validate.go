@@ -473,6 +473,9 @@ func validateTask(name string, task TaskConfig) error {
 		return err
 	}
 
+	if err := validateExclusive(name, &task); err != nil {
+		return err
+	}
 	if err := validateShards(name, task); err != nil {
 		return err
 	}
@@ -838,8 +841,9 @@ func FlattenSubtasks(taskName string, tasks map[string]TaskConfig) ([]Subtask, e
 	inPath := make(map[string]bool)
 	var result []Subtask
 
-	var expand func(name string, inExclusive bool) error
-	expand = func(name string, inExclusive bool) error {
+	// around is what the groups around a task say about it.
+	var expand func(name string, around Subtask) error
+	expand = func(name string, around Subtask) error {
 		if inPath[name] {
 			return fmt.Errorf("circular reference detected at task '%s'", name)
 		}
@@ -854,19 +858,22 @@ func FlattenSubtasks(taskName string, tasks map[string]TaskConfig) ([]Subtask, e
 		if len(t.Parallel) > 0 {
 			// This is a parallel task - recursively expand its references
 			for _, ref := range t.Parallel {
-				if err := expand(ref, inExclusive || t.Exclusive); err != nil {
+				if err := expand(ref, around.within(&t)); err != nil {
 					return err
 				}
 			}
 		} else {
 			// This is an executable task - add to result
-			result = append(result, Subtask{Name: name, Exclusive: inExclusive || RunIsExclusive(tasks, name)})
+			subtask := around.within(&t)
+			subtask.Name = name
+			subtask.Exclusive = subtask.Exclusive || RunIsExclusive(tasks, name)
+			result = append(result, subtask)
 		}
 		return nil
 	}
 
 	for _, ref := range task.Parallel {
-		if err := expand(ref, task.Exclusive); err != nil {
+		if err := expand(ref, Subtask{}.within(&task)); err != nil {
 			return nil, err
 		}
 	}

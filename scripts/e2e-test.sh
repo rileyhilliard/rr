@@ -1167,6 +1167,10 @@ tasks:
   bench:
     run: echo "bench \$RR_SLOT/\$RR_SLOTS"
     exclusive: true
+  suite:
+    run: echo "suite \$RR_SLOT/\$RR_SLOTS" {args}
+    exclusive: true
+    exclusive_with_args: false
 EOF
     done
     test_slots_body
@@ -1214,6 +1218,10 @@ test_slots_body() {
     lh_assert_line "slots: an exclusive run has slot 0 of 1" "$marker" '^start alone 0/1$'
     lh "$LH_ROOT/a" bench > "$out" 2> "$err"
     lh_assert_line "slots: exclusive works in the config" "$out" '^bench 0/1$'
+    lh "$LH_ROOT/a" suite > "$out" 2> "$err"
+    lh_assert_line "slots: a whole suite has the host alone" "$out" '^suite 0/1$'
+    lh "$LH_ROOT/a" suite some_test > "$out" 2> "$err"
+    lh_assert_line "slots: a few tests of it share the host" "$out" '^suite 0/2 some_test$'
 
     # 4. Shards fill the slots
     : > "$marker"

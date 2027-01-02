@@ -59,6 +59,12 @@ func taskExclusiveDecodeHook() mapstructure.DecodeHookFunc {
 		"true or false", "set exclusive to true or false, or remove it.")
 }
 
+// taskExclusiveWithArgsDecodeHook is taskExclusiveDecodeHook for exclusive_with_args.
+func taskExclusiveWithArgsDecodeHook() mapstructure.DecodeHookFunc {
+	return strictValueHook(reflect.TypeFor[TaskConfig](), "exclusive_with_args", isBoolean,
+		"true or false", "set exclusive_with_args to false to let runs with arguments share a host, or remove it.")
+}
+
 // strictValueHook returns a decode hook that refuses an owner whose setting key
 // has a value that accepts doesn't take. wants and advice are for the error,
 // which is a *valueError.

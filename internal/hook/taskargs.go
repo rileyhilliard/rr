@@ -4,43 +4,13 @@ import (
 	"slices"
 
 	"github.com/rileyhilliard/rr/internal/config"
-	"github.com/rileyhilliard/rr/internal/util"
 )
 
-// This file fits a command's arguments to the task that replaces it: whether
-// the task takes any, and which ones its own command already has.
+// This file fits a command's arguments to the task that replaces it: which ones
+// its own command already has.
 
 // argsMarker stands in for the arguments when a task's run command is read.
 const argsMarker = "rr-hook-args"
-
-// takesArgs reports whether 'rr <task> <args>' passes the args on.
-func takesArgs(name string, tasks map[string]config.TaskConfig) bool {
-	task := tasks[name]
-	if !config.IsParallelTask(&task) {
-		// A run with dependencies ignores its args.
-		return acceptsArgs(&task) && !config.HasDependencies(&task)
-	}
-	if !task.ForwardArgs {
-		return false
-	}
-	subtasks, err := config.FlattenParallelTasks(name, tasks)
-	if err != nil {
-		return false
-	}
-	return !slices.ContainsFunc(subtasks, func(subtask string) bool {
-		task := tasks[subtask]
-		return !acceptsArgs(&task)
-	})
-}
-
-// acceptsArgs reports whether a task's own command has a place for args.
-func acceptsArgs(task *config.TaskConfig) bool {
-	if task.Run == "" {
-		return false
-	}
-	_, hasPlace := config.ExpandArgs(task.Run, nil)
-	return hasPlace || !util.IsCompoundCommand(task.Run)
-}
 
 // taskCommand is the command in a task's run that its args go to.
 type taskCommand struct {

@@ -339,6 +339,10 @@ type TaskConfig struct {
 	// whole run exclusive.
 	Exclusive bool `yaml:"exclusive,omitempty" mapstructure:"exclusive"`
 
+	// ExclusiveWithArgs is whether an exclusive task stays so when args pick some
+	// of its tests (see ArgsPickTests). Nil means yes.
+	ExclusiveWithArgs *bool `yaml:"exclusive_with_args,omitempty" mapstructure:"exclusive_with_args"`
+
 	// Require lists additional tools needed for this specific task.
 	// Combined with project and host requirements.
 	Require []string `yaml:"require,omitempty" mapstructure:"require"`
