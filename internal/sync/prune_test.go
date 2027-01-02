@@ -281,6 +281,51 @@ func TestPrune_KeepsADirectorySyncedMeanwhile(t *testing.T) {
 	}
 }
 
+// A marker that can't be read by the time the directory's turn comes may be a new
+// one.
+func TestPrune_KeepsADirectoryWhoseMarkerCannotBeRead(t *testing.T) {
+	old := SourceMarker{SourcePath: filepath.Join(t.TempDir(), "deleted"), MachineID: util.MachineID(), SyncedAt: time.Now().Add(-time.Hour)}
+	old.Hostname, _ = os.Hostname()
+	for _, had := range []bool{true, false} {
+		t.Run(fmt.Sprintf("it had one before: %v", had), func(t *testing.T) {
+			f := newPruneHost(t)
+			dir := filepath.Join(f.parent, f.goneWorktree(t, "a"))
+			if had {
+				writeMarkerFile(t, dir, old)
+			}
+			closeIt := func(_, script string, _ int) string {
+				writeMarkerFile(t, dir, old)
+				require.NoError(t, os.Chmod(filepath.Join(dir, sourceMarkerFile), 0))
+				return script
+			}
+			pruned, _, err := f.prune(t, PruneOptions{Requested: true, GuardRemoval: closeIt})
+			require.NoError(t, err)
+			assert.Empty(t, pruned)
+			assert.DirExists(t, dir)
+		})
+	}
+}
+
+// rr writes small markers. A huge one is somebody else's file, and the directory
+// stays.
+func TestPrune_HugeMarker(t *testing.T) {
+	f := newPruneHost(t)
+	dir := filepath.Join(f.parent, f.goneWorktree(t, "a"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, sourceMarkerFile), []byte(`{"source_path": "`+strings.Repeat("x", 2<<20)+`"}`), 0o644))
+	padded := filepath.Join(f.parent, f.goneWorktree(t, "b"))
+	old := SourceMarker{SourcePath: filepath.Join(t.TempDir(), "deleted"), MachineID: util.MachineID(), SyncedAt: time.Now().Add(-time.Hour)}
+	old.Hostname, _ = os.Hostname()
+	data, err := json.Marshal(old)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(padded, sourceMarkerFile), append(data, strings.Repeat(" ", 2<<20)...), 0o644))
+
+	pruned, _, err := f.prune(t, PruneOptions{Requested: true})
+	require.NoError(t, err)
+	require.Len(t, pruned, 1)
+	assert.Equal(t, padded, pruned[0].Dir)
+	assert.DirExists(t, dir)
+}
+
 // On a host that several runs share, a sync passes over the directories of the
 // others: that's neither a removal nor a problem.
 func TestSync_LeavesDirectoriesOfOtherRuns(t *testing.T) {

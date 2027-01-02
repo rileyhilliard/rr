@@ -436,7 +436,7 @@ func TestLockedHost_HandsOnATaskWhoseSyncDiedWithTheConnection(t *testing.T) {
 	var died atomic.Bool
 	f.dead["a"] = died.Load
 	f.refuse["a"] = func(cmd string) bool {
-		if strings.Contains(cmd, "RRSOURCE") { // the last command before rsync
+		if strings.Contains(cmd, `mv -f "$new" "$marker"`) { // the last command before rsync
 			died.Store(true)
 			return false
 		}

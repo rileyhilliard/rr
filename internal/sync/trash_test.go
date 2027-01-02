@@ -38,6 +38,13 @@ func (c *loginShellClient) Exec(cmd string) (stdout, stderr []byte, exitCode int
 	return stdout, nil, 0, err
 }
 
+// fullDiskClient is a host that can create files but not write to them.
+type fullDiskClient struct{ *loginShellClient }
+
+func (c fullDiskClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	return c.loginShellClient.Exec(strings.Replace(cmd, "sh -c '", "sh -c 'printf() { return 1; }; ", 1))
+}
+
 // shellHostConn connects to a loginShellClient host whose project directory is
 // <temp dir>/rr/<project>, already created.
 func shellHostConn(t *testing.T, shell, project string) *host.Connection {

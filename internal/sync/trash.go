@@ -42,10 +42,16 @@ const exitNotNeeded = 90
 //
 // On a host that several runs share, another one can have removed the directory
 // since it was listed, or synced to it. $3 is what the marker said then, without
-// line breaks at the end, and every sync writes another one.
+// line breaks at the end, or empty when there was none. Every sync writes another
+// one. A marker that can't be read now may be one of those.
 var moveToTrashScript = `CDPATH= cd "$1" || exit 1
 [ -e "./$2" ] || [ -L "./$2" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
-[ "$(LC_ALL=C tr -d '\000' 2>/dev/null <"./$2/` + sourceMarkerFile + `")" = "$3" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
+marker="./$2/` + sourceMarkerFile + `"
+if [ "$3" ]; then
+  [ "$(head -c ` + maxMarkerBytes + ` "$marker" 2>/dev/null | LC_ALL=C tr -d '\000')" = "$3" ] || exit ` + strconv.Itoa(exitNotNeeded) + `
+elif [ ! -x "./$2" ] || [ -e "$marker" ] || [ -L "$marker" ]; then
+  exit ` + strconv.Itoa(exitNotNeeded) + `
+fi
 home=$(cd 2>/dev/null && pwd -P)
 while [ -n "$home" ]; do
   if [ "./$2" -ef "$home" ]; then

@@ -15,19 +15,9 @@ import (
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
-	sshtesting "github.com/rileyhilliard/rr/pkg/sshutil/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func markerTestConn(mock *sshtesting.MockClient) *host.Connection {
-	return &host.Connection{
-		Name:   "test-host",
-		Alias:  "test-host",
-		Client: mock,
-		Host:   config.Host{Dir: "/root/rr/myapp"},
-	}
-}
 
 func TestMarkerRemotePath(t *testing.T) {
 	conn := &host.Connection{Host: config.Host{Dir: "~/rr/myapp/"}}
@@ -54,13 +44,12 @@ func TestBuildArgs_NeverSendsTheCloneID(t *testing.T) {
 }
 
 func TestWriteSourceMarker(t *testing.T) {
-	mock := sshtesting.NewMockClient("test-host")
-	conn := markerTestConn(mock)
+	conn := shellHostConn(t, "sh", "myapp")
 	localDir := t.TempDir()
 
 	writeSourceMarker(conn, localDir, true, destination{})
 
-	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	data, err := os.ReadFile(filepath.Join(conn.Host.Dir, sourceMarkerFile))
 	require.NoError(t, err)
 
 	var marker SourceMarker
@@ -72,14 +61,53 @@ func TestWriteSourceMarker(t *testing.T) {
 	assert.False(t, marker.SyncedAt.IsZero())
 }
 
+// Cleanup takes a marker that hasn't changed for a directory that nobody synced to.
+func TestWriteSourceMarker_LeavesNoOldOne(t *testing.T) {
+	const old = `{"source_path":"/old"}`
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, conn *host.Connection)
+		want  string // what the marker has then
+	}{
+		{"the file is read-only", func(t *testing.T, conn *host.Connection) {
+			require.NoError(t, os.Chmod(filepath.Join(conn.Host.Dir, sourceMarkerFile), 0o444))
+		}, `"/new"`},
+		{"the directory is read-only", func(t *testing.T, conn *host.Connection) {
+			require.NoError(t, os.Chmod(conn.Host.Dir, 0o555))
+			t.Cleanup(func() { _ = os.Chmod(conn.Host.Dir, 0o755) })
+		}, `"/new"`},
+		{"the disk is full", func(_ *testing.T, conn *host.Connection) {
+			conn.Client = fullDiskClient{conn.Client.(*loginShellClient)}
+		}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := shellHostConn(t, "sh", "myapp")
+			file := filepath.Join(conn.Host.Dir, sourceMarkerFile)
+			require.NoError(t, os.WriteFile(file, []byte(old), 0o644))
+			tt.setup(t, conn)
+
+			require.NoError(t, writeSourceMarker(conn, "/new", true, destination{}))
+
+			data, err := os.ReadFile(file)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), tt.want)
+			assert.NotContains(t, string(data), "/old")
+			entries, err := os.ReadDir(conn.Host.Dir)
+			require.NoError(t, err)
+			assert.Len(t, entries, 1, "nothing else is left behind")
+		})
+	}
+}
+
 // Another project's prune pass goes by these. "Off" has to be written out: left
 // unset, it would read as an older rr's marker.
 func TestWriteSourceMarker_RecordsWhatPruningNeeds(t *testing.T) {
 	for _, allowed := range []bool{true, false} {
-		mock := sshtesting.NewMockClient("test-host")
-		writeSourceMarker(markerTestConn(mock), t.TempDir(), allowed, destination{})
+		conn := shellHostConn(t, "sh", "myapp")
+		writeSourceMarker(conn, t.TempDir(), allowed, destination{})
 
-		data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+		data, err := os.ReadFile(filepath.Join(conn.Host.Dir, sourceMarkerFile))
 		require.NoError(t, err)
 		var fields map[string]any
 		require.NoError(t, json.Unmarshal(data, &fields))
@@ -315,25 +343,25 @@ func TestCheckSourceMarker(t *testing.T) {
 // before rsync starts, not only once it's done.
 func TestSync_MarkerIsFreshBeforeRsyncStarts(t *testing.T) {
 	requireRsync(t)
-	mock := sshtesting.NewMockClient("test-host")
-	conn := markerTestConn(mock)
+	conn := shellHostConn(t, "sh", "myapp")
+	markerFile := filepath.Join(conn.Host.Dir, sourceMarkerFile)
 	projectDir := t.TempDir()
 	t.Chdir(projectDir)
 	projectDir, err := os.Getwd()
 	require.NoError(t, err)
 	old, err := json.Marshal(SourceMarker{SourcePath: projectDir, SyncedAt: time.Now().Add(-20 * 24 * time.Hour)})
 	require.NoError(t, err)
-	require.NoError(t, mock.GetFS().WriteFile("/root/rr/myapp/.rr-source", old))
+	require.NoError(t, os.WriteFile(markerFile, old, 0o644))
 
 	require.Error(t, SyncWithOptions(t.Context(), conn, ".", badRsyncFlagCfg(), nil, &SyncOptions{DryRun: true}))
-	data, err := mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	data, err := os.ReadFile(markerFile)
 	require.NoError(t, err)
 	assert.Equal(t, old, data, "a dry run isn't a sync")
 
 	// rsync stops at once, so what's there now was written before it.
 	require.Error(t, SyncWithOptions(t.Context(), conn, ".", badRsyncFlagCfg(), nil, nil))
 
-	data, err = mock.GetFS().ReadFile("/root/rr/myapp/.rr-source")
+	data, err = os.ReadFile(markerFile)
 	require.NoError(t, err)
 	var marker SourceMarker
 	require.NoError(t, json.Unmarshal(data, &marker))

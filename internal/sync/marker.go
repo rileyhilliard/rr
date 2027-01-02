@@ -303,6 +303,17 @@ func MarkUsed(conn *host.Connection) {
 	_ = storeMarker(conn, marker) // the command that comes next says so if the host is lost
 }
 
+// writeMarkerScript writes the marker. Cleanup takes a marker that hasn't changed
+// for a directory that nobody has synced to. So when neither a new file nor the old
+// one can be written, for example on a full disk, an empty one takes its place.
+// Cleanup leaves a directory with a marker like that alone.
+const writeMarkerScript = `marker=%s; text=%s; new="$marker.new.$$"
+printf '%%s\n' "$text" > "$new" && mv -f "$new" "$marker" && exit
+rm -f "$new"
+printf '%%s\n' "$text" > "$marker" && exit
+rm -f "$marker"
+: > "$marker"`
+
 // storeMarker writes marker to the host's project directory. The only errors it
 // returns are ErrLock, when this run lost the host, and host.Within's, when the
 // host doesn't answer.
@@ -312,8 +323,7 @@ func storeMarker(conn *host.Connection, marker SourceMarker) error {
 		return nil //nolint:nilerr // best-effort, see writeSourceMarker
 	}
 
-	writeCmd := fmt.Sprintf("cat > %s << 'RRSOURCE'\n%s\nRRSOURCE",
-		util.ShellQuotePreserveTilde(markerRemotePath(conn)), string(data))
+	writeCmd := fmt.Sprintf(writeMarkerScript, util.ShellQuotePreserveTilde(markerRemotePath(conn)), util.ShellQuote(string(data)))
 	_, _, _, err = execRecorded(conn, untilLimit(conn), "sh -c "+util.ShellQuote(writeCmd))
 	if lostHost(err) {
 		return err
