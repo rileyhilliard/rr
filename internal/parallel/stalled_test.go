@@ -5,7 +5,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,7 +178,7 @@ type markerTimeoutClient struct {
 }
 
 func (c *markerTimeoutClient) Exec(cmd string) ([]byte, []byte, int, error) {
-	if strings.Contains(cmd, ".rr-source") && strings.Contains(cmd, "then cat ") {
+	if readsMarker(cmd) {
 		if _, err := os.Stat(c.synced); err == nil {
 			return nil, nil, -1, sshutil.ErrNoAnswer
 		}

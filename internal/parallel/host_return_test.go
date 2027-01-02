@@ -29,8 +29,11 @@ func (f *lockFleet) syncTo(names ...string) {
 	}
 }
 
-// readsMarker reports whether a command is about the sync marker.
-func readsMarker(cmd string) bool { return strings.Contains(cmd, ".rr-source") }
+// readsMarker reports whether a command reads the sync marker. Writing it is
+// another command, and a sync that can't do that fails.
+func readsMarker(cmd string) bool {
+	return strings.Contains(cmd, ".rr-source") && strings.Contains(cmd, "then cat ")
+}
 
 func TestHostReturn_SyncsAndSetsUpAgainOnlyAfterAnotherSync(t *testing.T) {
 	var unreadable atomic.Bool
