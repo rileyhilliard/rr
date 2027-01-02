@@ -851,7 +851,7 @@ About every exclusive run:
 - One exclusive task in a `depends` chain makes the whole run exclusive, unless `--skip-deps` or `--from` leaves that task out.
 - On a host with one slot it changes nothing.
 
-`rr tasks`, a task's `--help` and its `--dry-run` say when it's exclusive.
+`rr tasks` and a task's `--help` say when it's exclusive. So does `--dry-run`, which parallel and sharded tasks have.
 
 ### Who waits for whom
 
@@ -1375,7 +1375,7 @@ tasks:
         dest: ./reports/        # to a specific local directory
 ```
 
-Sources are paths or globs relative to the host's `dir`. `dest` defaults to the current directory and is created if missing. A failed pull is reported but doesn't change the task's exit code. Ctrl+C or SIGTERM during the pull stops it, releases the lock and exits 130. Files are compared by checksum, so one that changed without a new size or modification time is still copied. After a run that ran on this machine (a [local host](#local-host), `--local`, or a fallback), the files are copied from the project directory instead, and the pull is reported skipped when `dest` is the project directory. For ad-hoc commands, use `rr run --pull <pattern> [--pull-dest <dir>]`, or `rr pull <pattern>` on its own.
+Sources are paths or globs relative to the host's `dir`. When a glob matches files with the same name in different directories, such as `results/*/junit.xml`, only one of them is kept: pull the directory (`results/`) to get them all. `dest` defaults to the current directory and is created if missing. A failed pull is reported but doesn't change the task's exit code. Ctrl+C or SIGTERM during the pull stops it, releases the lock and exits 130. Files are compared by checksum, so one that changed without a new size or modification time is still copied. After a run that ran on this machine (a [local host](#local-host), `--local`, or a fallback), the files are copied from the project directory instead, and the pull is reported skipped when `dest` is the project directory. For ad-hoc commands, use `rr run --pull <pattern> [--pull-dest <dir>]`, or `rr pull <pattern>` on its own.
 
 **Subtasks of a parallel task** pull too, with three differences:
 

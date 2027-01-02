@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `rr ps` lists every run on a host in `holders`, with `slots` and `free_slots`. `rr monitor` shows the slots in use and each run. Results and `lock` events have `slot` and `slots` on a host with more than one. (#388)
 - `rr unlock <host> --slot N` releases one run. Without `--slot` it still releases the whole host. (#388)
 - `rr doctor` warns when `lock.enabled: false` turns a host's `slots` off. (#388)
-- `rr host add --slots N` sets the number, and `rr host list` shows it. `rr tasks`, a task's `--help` and `--dry-run` show what runs exclusively. (#388)
+- `rr host add --slots N` sets the number, and `rr host list` shows it. `rr tasks`, a task's `--help` and the `--dry-run` of a parallel or sharded task show what runs exclusively. (#388)
 
 ### Changed
 
@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `sync.worktree_isolation: false`, or a host `dir` without `${PROJECT}`, a run could test another checkout's version of a file when both had the same size and modification time. A sync that follows one from another checkout now compares checksums. (#388)
 - When rr couldn't write the file on the host that says which checkout was synced, it went on. The next run could then test another checkout's files, and cleanup could delete the directory. The sync fails with `RSYNC_FAILED` now, before it changes anything. (#388)
 - `rr ps` called a host free when its settings in `~/.rr/config.yaml` were ones that no run accepts. It fails with `CONFIG_INVALID` now, like the run. (#388)
+- After a run on this machine, `pull:` could copy the wrong file when its path had a symlink followed by `..`, and found nothing in a project directory with `[` in its name. (#388)
+- A task's `--help` shows where its arguments really go: into `{args}`, or with `depends` only when `--skip-deps` is passed. (#388)
 - Ctrl+C while rr was getting the lock of a `local: true` host could still start the command. (#388)
 
 ## [0.32.2] - 2026-12-30

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -537,11 +538,28 @@ func TestTaskCommand_RootShortFlagsDontEatTaskArgs(t *testing.T) {
 	}
 }
 
-// TestBuildTaskLongDescription_ArgsExampleUsesSeparator checks the help
-// example shows flag-looking args passed after '--'.
-func TestBuildTaskLongDescription_ArgsExampleUsesSeparator(t *testing.T) {
-	desc := buildTaskLongDescription("test", config.TaskConfig{Run: "go test ./..."})
-	assert.Contains(t, desc, "rr test -- -v  =>  go test ./... -v")
+// The help has to say what a run does with args: where they go in the command, and
+// that flag-looking ones come after --.
+func TestBuildTaskLongDescription_Args(t *testing.T) {
+	deps := []config.DependencyItem{{Task: "prep"}}
+	tests := []struct {
+		name string
+		task config.TaskConfig
+		want string
+	}{
+		{"at the end", config.TaskConfig{Run: "go test ./..."}, "Extra arguments go to the command.\nExample: rr test -- -v  =>  go test ./... -v\n"},
+		{"in their place", config.TaskConfig{Run: "pytest {args:-.} | tee log"}, "Extra arguments go to the command.\nExample: rr test -- -v  =>  pytest -v | tee log\n"},
+		{"nowhere in a compound command", config.TaskConfig{Run: "make && make test"}, "it only takes extra arguments with an {args} placeholder.\n"},
+		{"only without the dependencies", config.TaskConfig{Run: "go test ./...", Depends: deps},
+			"A run with the dependencies ignores them.\nExample: rr test --skip-deps -- -v  =>  go test ./... -v\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			desc := buildTaskLongDescription("test", tt.task)
+			assert.Contains(t, desc, tt.want)
+			assert.LessOrEqual(t, strings.Count(desc, "Example: "), 1)
+		})
+	}
 }
 
 // TestParallelTaskCommand_UnknownFlagHint is C5: a flag-looking arg on a

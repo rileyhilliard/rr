@@ -1153,8 +1153,7 @@ func buildTaskLongDescription(name string, task config.TaskConfig) string {
 			desc += fmt.Sprintf("Setup: %s\n", task.Setup)
 		}
 		desc += fmt.Sprintf("Command: %s\n", task.Run)
-		desc += "\nExtra arguments are appended to the command.\n"
-		desc += fmt.Sprintf("Example: rr %s -- -v  =>  %s -v\n", name, task.Run)
+		desc += taskArgsHelp(name, &task)
 	} else if len(task.Steps) > 0 {
 		desc += "Steps:\n"
 		for i, step := range task.Steps {
@@ -1181,6 +1180,19 @@ func buildTaskLongDescription(name string, task config.TaskConfig) string {
 	}
 
 	return desc
+}
+
+// taskArgsHelp says what a task with a command does with extra arguments.
+func taskArgsHelp(name string, task *config.TaskConfig) string {
+	withArgs, err := exec.ApplyTaskArgs(task.Run, []string{"-v"})
+	if err != nil {
+		return "\nNote: The command has pipes, && or redirections, so it only takes extra arguments with an {args} placeholder.\n"
+	}
+	withArgs = strings.Replace(withArgs, "'-v'", "-v", 1) // the same to the shell
+	if config.HasDependencies(task) {
+		return fmt.Sprintf("\nExtra arguments go to the command with --skip-deps. A run with the dependencies ignores them.\nExample: rr %s --skip-deps -- -v  =>  %s\n", name, withArgs)
+	}
+	return fmt.Sprintf("\nExtra arguments go to the command.\nExample: rr %s -- -v  =>  %s\n", name, withArgs)
 }
 
 // buildParallelTaskLongDescription creates a detailed description for a parallel task command.
