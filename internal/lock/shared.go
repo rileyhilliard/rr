@@ -182,7 +182,8 @@ func (a *asker) changeShared(action, cmd string) (said string, ok bool, err erro
 }
 
 // sharedError is the error for a change to the shared lock that the host
-// couldn't make. It's a *blockedError when another command was in the way.
+// couldn't make. It's a *blockedError when trying again can help: another command
+// was in the way, or the host killed this one.
 func sharedError(hostName, action string, answer host.Answer) error {
 	reason := strings.TrimSpace(string(answer.Stderr))
 	if answer.ExitCode == exitMutexBusy {
@@ -195,6 +196,10 @@ func sharedError(hostName, action string, answer host.Answer) error {
 		}
 		return blocked(hostName, action, &busyError{reason},
 			"Try again in a minute. What a killed run left behind doesn't count any more by then.")
+	}
+	if answer.ExitCode > exitKilled {
+		return blocked(hostName, action, &busyError{fmt.Sprintf("the host killed the command (exit %d)", answer.ExitCode)},
+			"Try again. If it keeps happening, the host may be out of memory.")
 	}
 	if reason == "" {
 		reason = fmt.Sprintf("the command exited %d", answer.ExitCode)

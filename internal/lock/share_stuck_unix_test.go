@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,6 +116,29 @@ func TestShareStuck_HostThatCannotClearAKilledRun(t *testing.T) {
 		readOnly(t, cfg.Dir)
 		assert.Equal(t, WaitHeld, refused(t, cfg, slotsIn(repoDir, 1)).Reason)
 	})
+}
+
+// A host that's short of memory can kill any command. That says nothing about the
+// lock, so a run that waits for a killed one's place tries again.
+func TestShareStuck_HostKillsTheCommandThatClears(t *testing.T) {
+	defer SetRetryIntervalForTesting(20 * time.Millisecond)()
+	cfg, _ := freeLocalLock(t, 10*time.Second)
+	gone := killed(t, cfg, otherDir, 2)
+	conn, client := scriptedConn(repoDir)
+	conn.Host.Slots = slotsIn(repoDir, 2).Host.Slots
+	kills := 0
+	client.kill = func(cmd string) bool {
+		if kills == 2 || readsState(cmd) || !strings.Contains(cmd, gone.Dir) {
+			return false
+		}
+		kills++
+		return true
+	}
+	l, err := Acquire(conn, cfg, "make bench", WithExclusive(true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Release() })
+	assert.Equal(t, 2, kills)
+	assert.NoDirExists(t, gone.Dir)
 }
 
 // Two runs wait for the place of a killed one. While the second looks, the first

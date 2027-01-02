@@ -496,6 +496,7 @@ type queueScriptClient struct {
 	shell  string
 	before func(cmd string)
 	after  func(cmd string)
+	kill   func(cmd string) bool // the host kills these before they do anything
 	refuse func(cmd string) bool // the command fails without running
 	lost   bool                  // the connection is gone, so nothing runs
 }
@@ -509,6 +510,9 @@ func (c *queueScriptClient) Exec(cmd string) (stdout, stderr []byte, exitCode in
 	}
 	if c.refuse != nil && c.refuse(cmd) {
 		return nil, []byte("refused by the test"), 1, nil
+	}
+	if c.kill != nil && c.kill(cmd) {
+		return nil, nil, 137, nil
 	}
 	if c.lost {
 		return nil, nil, -1, errors.New("connection lost")
