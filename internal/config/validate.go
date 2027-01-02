@@ -366,6 +366,11 @@ func validateHost(name string, host Host) error {
 	if err := validateSlots(name, host.Slots); err != nil {
 		return err
 	}
+	if host.SlotCount() > 1 && slices.Contains(strings.Split(ExpandRemote(host.Dir), "/"), "..") {
+		return errors.New(errors.ErrConfig,
+			fmt.Sprintf("host '%s' has slots: %d and a '..' in its dir (%s)", name, *host.Slots, host.Dir),
+			"Runs that share a host need directories of their own, and where '..' leads after a symlink depends on the command. Write the path without it.")
+	}
 
 	// Validate require list
 	if err := validateRequireList(fmt.Sprintf("host '%s'", name), host.Require); err != nil {

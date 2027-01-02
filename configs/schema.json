@@ -265,6 +265,10 @@
         {
           "if": { "required": ["shard_with_args"], "properties": { "shard_with_args": { "const": true } } },
           "then": { "required": ["shards"], "properties": { "shards": { "minimum": 2 } } }
+        },
+        {
+          "if": { "required": ["exclusive_with_args"] },
+          "then": { "required": ["exclusive"], "properties": { "exclusive": { "const": true } } }
         }
       ],
       "if": { "required": ["depends"], "properties": { "depends": { "minItems": 1 } } },

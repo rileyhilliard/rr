@@ -1754,6 +1754,7 @@ Fields that accept durations use Go's duration format:
 | "host 'X' is local, so it runs in the project directory and can't set 'dir'" | Remove `dir:` from the local host |
 | "'hosts[X]' slots is 2.5, but it needs to be a whole number from 1 to 1000" | Write `slots` as a whole number, such as `2` |
 | "host 'X' has slots: 0, but it needs to be a whole number from 1 to 1000" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
+| "host 'X' has slots: 2 and a '..' in its dir (...)" | Write `dir` without `..`. After a symlink it can mean two different directories, and then two runs could use the same one at once |
 | "task 'X' has exclusive_with_args but isn't exclusive" | Add `exclusive: true`. Without it the task shares its host anyway |
 | "'tasks[X]' exclusive is 2, but it needs to be true or false" | `exclusive` takes the whole host or none of it. To let fewer runs share a host, lower its `slots` |
 | "only one host can be local" | Keep `local: true` on one host |

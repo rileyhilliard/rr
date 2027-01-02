@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -108,5 +109,32 @@ tasks:
 	assert.Empty(t, cfg.Warnings)
 	for name, task := range cfg.Tasks {
 		assert.Equal(t, name != "plain", task.Exclusive, name)
+	}
+}
+
+// The lock and the commands can take a '..' after a symlink for different
+// directories, and then two runs share one without knowing.
+func TestHostSlots_DirWithDots(t *testing.T) {
+	tests := []struct {
+		dir     string
+		slots   int
+		refused bool
+	}{
+		{"~/link/../app", 2, true},
+		{"../app", 2, true},
+		{"~/..", 2, true},
+		{"~/link/../app", 1, false}, // one run at a time, whatever it is
+		{"~/a..b/..app", 2, false},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s with %d slots", tt.dir, tt.slots), func(t *testing.T) {
+			_, err := loadHostWith(t, "ssh: [runner]\n    dir: "+tt.dir, fmt.Sprintf("slots: %d", tt.slots))
+			if !tt.refused {
+				require.NoError(t, err)
+				return
+			}
+			assert.True(t, errors.IsCode(err, errors.ErrConfig), "got %v", err)
+			assert.ErrorContains(t, err, "host 'runner' has slots: 2 and a '..' in its dir ("+tt.dir+")")
+		})
 	}
 }
