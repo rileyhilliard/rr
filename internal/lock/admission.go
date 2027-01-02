@@ -94,13 +94,7 @@ func (s *hostState) admitInTurn(r request) (ok bool, why WaitReason) {
 
 // waitFor is what a run that wants r, and was refused for why, waits for.
 func (s *hostState) waitFor(r request, why WaitReason) Wait {
-	wait := Wait{Reason: why, Holders: s.holdings(), Wants: max(r.slots, 1)}
-	switch s.kind {
-	case lockWhole:
-		wait.Slots = 1
-	case lockShared:
-		wait.Slots = s.capacity
-	}
+	wait := Wait{Reason: why, Holders: s.holdings(), Slots: s.slots(), Wants: max(r.slots, 1)}
 	if why == WaitInLine {
 		wait.Ahead = s.goFirst(r)
 	}

@@ -17,7 +17,7 @@ func (s *hostState) occupants() []sharedRun {
 	switch {
 	case s.kind == lockShared:
 		return s.runs
-	case s.kind == lockFree, isGroupInfo(s.holder):
+	case s.kind == lockFree, IsGroupInfo(s.holder):
 		return nil
 	}
 	return []sharedRun{s.wholeRun()}
@@ -31,6 +31,20 @@ func (s *hostState) wholeRun() sharedRun {
 	}
 	return run
 }
+
+// StillHas reports whether a run that's on record as having a host still has it,
+// for who read the lock in another way than ReadUsage. info is nil when it
+// couldn't be read, and silence is how long ago the run was last alive, negative
+// when the host can't tell. idle says that no command of the run is left there,
+// and staleAfter is lock.stale.
+func StillHas(info *LockInfo, silence time.Duration, idle bool, staleAfter time.Duration) bool {
+	run := sharedRun{info: info, heartbeat: silence}
+	return !run.silentSince(staleAfter) && (!idle || !run.ended())
+}
+
+// ended reports whether the run is known to be over, apart from a command that it
+// may have left on the host.
+func (run sharedRun) ended() bool { return run.info != nil && run.info.Ended() }
 
 // silentSince reports whether the run's last sign of life is longer ago than
 // limit, if that's set. Where the host can't tell, the run's start counts. A run
@@ -58,10 +72,10 @@ func occupantDir(cfg config.LockConfig, key string) string {
 	return filepath.Join(LockDir(cfg), "runs", key)
 }
 
-// isGroupInfo reports whether an info.json stands for all the runs that share a
+// IsGroupInfo reports whether an info.json stands for all the runs that share a
 // host (see groupInfo). It says so even where the rest of the shared lock is
 // gone, as when an older rr is just deleting it.
-func isGroupInfo(raw []byte) bool {
+func IsGroupInfo(raw []byte) bool {
 	var group groupInfo
 	return json.Unmarshal(raw, &group) == nil && group.Shared > 0
 }

@@ -307,19 +307,14 @@ func (a *hostAttempt) noteHolders(err error) bool {
 	return true
 }
 
-// heldMeanwhile is wait, except on a host with one slot that nobody has right
-// now, where another run is next. That one counts as held, by the run that had it
-// last if this one saw that. Waiting there always meant that one run has the host,
-// and nothing about it has to do with slots.
+// heldMeanwhile is wait as lock.Wait.AsHeld has it, by the run that had the host
+// last if this one saw that.
 func (a *hostAttempt) heldMeanwhile(wait lock.Wait) lock.Wait {
-	isFree := wait.Slots == 0 && len(wait.Holders) == 0
-	switch {
-	case !isFree || a.conn.Host.SlotCount() > 1:
-		return wait
-	case heldByOneRun(a.wait):
+	held, ok := wait.AsHeld()
+	if ok && heldByOneRun(a.wait) {
 		return a.wait
 	}
-	return lock.Wait{Reason: lock.WaitHeld, Slots: 1, Wants: wait.Wants}
+	return held
 }
 
 // record puts what became of the host in the run's history.

@@ -92,7 +92,7 @@ func longest(holders []Holding) *LockInfo {
 // that several shared it.
 func (s *hostState) holdings() []Holding {
 	if s.kind == lockWhole {
-		if isGroupInfo(s.holder) {
+		if IsGroupInfo(s.holder) {
 			return nil
 		}
 		info, err := ParseLockInfo(s.holder)
@@ -162,6 +162,28 @@ type Wait struct {
 	// For WaitLockBusy, one of these is why.
 	mutex *mutexHeldError // who is in the way
 	busy  *busyError      // what happened to the command instead
+}
+
+// NeedsEmptyHost reports whether the run can only have the host when nobody else
+// does: it wants all of it, or shares it at another slots value than the runs
+// that are there.
+func (w Wait) NeedsEmptyHost() bool {
+	slots := w.Slots
+	if slots < 2 {
+		slots = w.Wants // nobody shares it now, so the run may open it
+	}
+	return w.Reason == WaitSlotsValue || needsEmptyHost(w.Wants, slots)
+}
+
+// AsHeld is the wait on a host with one slot that's free, but not for this run
+// yet. That counts as held: waiting there always meant that one run has the host,
+// and nothing about it has to do with slots. ok is false for any other wait, which
+// says what it is itself.
+func (w Wait) AsHeld() (held Wait, ok bool) {
+	if w.HostSlots != 1 || w.Slots > 0 || len(w.Holders) > 0 || w.mutex != nil {
+		return w, false
+	}
+	return Wait{Reason: WaitHeld, Slots: 1, Wants: w.Wants, HostSlots: 1}, true
 }
 
 // Holder is the run that has had the host longest, nil when that isn't known.

@@ -34,6 +34,7 @@ func TestHostToEmpty(t *testing.T) {
 		{"its choice dropped out", []hostAttempt{shared(3), gone, shared(2)}, 1, 2},
 		{"its choice can be shared now", []hostAttempt{full, otherValue}, 0, 1},
 		{"only one host is shared at other slots", []hostAttempt{full, otherValue, full}, noHost, 1},
+		{"it's shared at slots that can't be read", []hostAttempt{full, busy(lock.Wait{Reason: lock.WaitSlotsValue, Holders: runs(1), Slots: 1, Wants: 2})}, noHost, 1},
 		{"it can share every host", []hostAttempt{full, busy(lock.Wait{Reason: lock.WaitHeld, Holders: runs(1), Slots: 1, Wants: 2})}, noHost, noHost},
 		{"no host left", []hostAttempt{gone}, 0, noHost},
 	}

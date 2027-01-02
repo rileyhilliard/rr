@@ -4,7 +4,6 @@ package monitor
 // have the host, and the parser of what it prints.
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -45,7 +44,7 @@ const runFields = 5
 // unknownHolder is the holder of a run whose info.json can't be read.
 const unknownHolder = "unknown"
 
-// staleByDefault is when a lock counts as stale if the config doesn't say.
+// staleByDefault is when a lock counts as stale without a lock config.
 const staleByDefault = 30 * time.Minute
 
 // lockScript prints the runs that have the host, given info.json's path, the lock
@@ -101,7 +100,7 @@ func buildLockSection(lockDir string) string {
 // heldBy is a run's place in the lock, as the host tells it.
 type heldBy struct {
 	info  *lock.LockInfo // nil when unreadable
-	beat  *time.Duration // how long ago it was last alive, nil when unknown
+	beat  time.Duration  // how long ago it was last alive, negative when unknown
 	idle  bool           // nothing it started is on record as running
 	slots []int
 }
@@ -117,7 +116,7 @@ func (c *Collector) parseLockSection(section string) *HostLockInfo {
 
 	beat, content := cutHeartbeat(section)
 	info, err := lock.ParseLockInfo([]byte(content))
-	if err != nil || isPlaceholder(content) {
+	if err != nil || lock.IsGroupInfo([]byte(content)) {
 		return nil
 	}
 	run := heldBy{info: info, beat: beat, idle: idle, slots: []int{0}}
@@ -168,37 +167,13 @@ func parseRunLine(line string) (run heldBy, ok bool) {
 	return run, true
 }
 
-// isPlaceholder reports whether an info.json stands for all the runs that share
-// a host, and not for one run. The lock directory has its "shared" file then too,
-// unless the host was being opened or closed just as it was read.
-func isPlaceholder(content string) bool {
-	var group struct {
-		Shared int `json:"shared"`
-	}
-	return json.Unmarshal([]byte(content), &group) == nil && group.Shared > 0
-}
-
-// hasHost reports whether the run still counts as having the host, by the rules
-// of lock.IsHeld and lock.Acquire.
+// hasHost reports whether the run still counts as having the host.
 func (c *Collector) hasHost(run heldBy) bool {
 	stale := staleByDefault
-	if c.lockConfig != nil && c.lockConfig.Stale > 0 {
+	if c.lockConfig != nil {
 		stale = c.lockConfig.Stale
 	}
-	if run.info == nil {
-		return run.beat != nil && *run.beat <= stale
-	}
-	if run.idle && run.info.Ended() {
-		return false // the next run takes its place at once
-	}
-	// A long run is still live, so its heartbeat counts. When it started is the
-	// fallback for a host that couldn't stat the file.
-	age := run.info.Age()
-	if run.beat != nil {
-		age = *run.beat
-	}
-	// A job still running on this machine keeps the host.
-	return age <= stale || run.info.HasLiveLocalJob()
+	return lock.StillHas(run.info, run.beat, run.idle, stale)
 }
 
 // describe returns what's shown of the run.
@@ -241,25 +216,26 @@ func newHostLockInfo(slots int, runs []LockRun) *HostLockInfo {
 
 // cutHeartbeat splits the heartbeat line off the section of a run that has the
 // whole host, and returns the age it gives (see heartbeatAge) and the rest.
-func cutHeartbeat(section string) (beat *time.Duration, rest string) {
+func cutHeartbeat(section string) (beat time.Duration, rest string) {
 	line, found := strings.CutPrefix(section, heartbeatPrefix)
 	if !found {
-		return nil, section
+		return unknownBeat, section
 	}
 	line, rest, _ = strings.Cut(line, "\n")
 	touched, now, _ := strings.Cut(strings.TrimSpace(line), " ")
 	return heartbeatAge(touched, now), rest
 }
 
-// heartbeatAge returns how long ago a run touched its info.json, nil when the
-// host couldn't tell. Both times are from the host's clock, so it doesn't matter
+// unknownBeat is the heartbeatAge of a run on a host that couldn't tell.
+const unknownBeat time.Duration = -1
+
+// heartbeatAge returns how long ago a run touched its info.json. Both times are from the host's clock, so it doesn't matter
 // if that differs from this machine's.
-func heartbeatAge(touched, now string) *time.Duration {
+func heartbeatAge(touched, now string) time.Duration {
 	touchedAt, touchedErr := strconv.ParseInt(touched, 10, 64)
 	nowAt, nowErr := strconv.ParseInt(now, 10, 64)
 	if touchedErr != nil || nowErr != nil {
-		return nil
+		return unknownBeat
 	}
-	age := time.Duration(nowAt-touchedAt) * time.Second
-	return &age
+	return max(0, time.Duration(nowAt-touchedAt)*time.Second) // it can be touched after the clock was read
 }

@@ -165,9 +165,9 @@ func TestAcquire_ReportsATurnOnAHostWithOneSlotAsHeld(t *testing.T) {
 		dir  string // and its directory
 		want Wait
 	}{
-		{"one slot", config.Host{Dir: repoDir}, nil, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
-		{"one slot, with exclusive", config.Host{Dir: repoDir}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
-		{"one slot, its directory's run is coming back", config.Host{Dir: repoDir}, nil, "r", repoDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1}},
+		{"one slot", config.Host{Dir: repoDir}, nil, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1, HostSlots: 1}},
+		{"one slot, with exclusive", config.Host{Dir: repoDir}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1, HostSlots: 1}},
+		{"one slot, its directory's run is coming back", config.Host{Dir: repoDir}, nil, "r", repoDir, Wait{Reason: WaitHeld, Slots: 1, Wants: 1, HostSlots: 1}},
 		{"two slots", config.Host{Dir: repoDir, Slots: new(2)}, nil, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 2, HostSlots: 2}},
 		{"two slots, with exclusive", config.Host{Dir: repoDir, Slots: new(2)}, []AcquireOption{WithExclusive(true)}, "w", otherDir, Wait{Reason: WaitInLine, Slots: 0, Wants: 1, HostSlots: 2}},
 	}
@@ -187,6 +187,34 @@ func TestAcquire_ReportsATurnOnAHostWithOneSlotAsHeld(t *testing.T) {
 			}
 			tt.want.Holders = []Holding{}
 			assert.Equal(t, []Wait{tt.want}, waits)
+		})
+	}
+}
+
+// Only a turn on a host with one slot counts as held. Anything that the wait knows
+// better is said as it is.
+func TestWait_AsHeld(t *testing.T) {
+	held := Wait{Reason: WaitHeld, Slots: 1, Wants: 1, HostSlots: 1}
+	tests := []struct {
+		name string
+		wait Wait
+		want bool
+	}{
+		{"in line on one slot", Wait{Reason: WaitInLine, Wants: 1, HostSlots: 1}, true},
+		{"in line on more slots", Wait{Reason: WaitInLine, Wants: 1, HostSlots: 2}, false},
+		{"already held", Wait{Reason: WaitHeld, Slots: 1, Wants: 1, HostSlots: 1, Holders: []Holding{{}}}, false},
+		{"shared by machines with more slots", Wait{Reason: WaitSlotsValue, Slots: 4, Wants: 1, HostSlots: 1}, false},
+		{"a process on the host blocks the lock", Wait{Reason: WaitLockBusy, Wants: 1, HostSlots: 1, mutex: &mutexHeldError{}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := tt.wait.AsHeld()
+			assert.Equal(t, tt.want, ok)
+			want := tt.wait
+			if tt.want {
+				want = held
+			}
+			assert.Equal(t, want, got)
 		})
 	}
 }

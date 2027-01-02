@@ -64,7 +64,7 @@ func TestParseLockSection_Shared(t *testing.T) {
 		{"live run between two commands", "shared 4\nrun idle 1000 1010 1 " + runInfo(t, "go test ./...", newer, nil), 4, []LockRun{test}},
 		{"unreadable info counts", "shared 4\nrun idle 1000 1010 3 not json {\n" + buildLine, 4, []LockRun{build, unknown}},
 		{"unreadable info, stale", "shared 4\nrun idle 1000 1301 3 ?", 0, nil},
-		{"unreadable info, no heartbeat", "shared 4\nrun idle ? 1010 3 ?", 0, nil},
+		{"unreadable info, no heartbeat", "shared 4\nrun idle ? 1010 3 ?", 4, []LockRun{unknown}},
 		{"output cut off inside info", "shared 4\n" + buildLine + `run busy 1000 1010 3 {"user":"ma`, 4, []LockRun{build, unknown}},
 		{"output cut off before info", "shared 4\n" + buildLine + "run busy 1000 10", 4, []LockRun{build}},
 		{"lines that aren't a run's", "shared 4\ngarbage\n\n" + buildLine, 4, []LockRun{build}},
@@ -89,6 +89,27 @@ func TestParseLockSection_Shared(t *testing.T) {
 				IsLocked: true, Holder: tt.want[0].Holder, Started: tt.want[0].Started, Command: tt.want[0].Command,
 				Slots: tt.slots, SlotsUsed: used, Runs: tt.want,
 			}, got)
+		})
+	}
+}
+
+// With lock.stale at 0 a silent run keeps its host, as it does for the runs that
+// want it.
+func TestParseLockSection_NeverStale(t *testing.T) {
+	started := lockStart(3 * time.Hour)
+	silent := runInfo(t, "make bench", started, nil)
+	for name, section := range map[string]string{
+		"whole host": "heartbeat 1000 9999\n" + silent,
+		"shared":     "shared 4\nrun busy 1000 9999 0 " + silent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := NewCollector(map[string]config.Host{})
+			c.SetLockConfig(config.LockConfig{Stale: 0})
+
+			got := c.parseLockSection(section)
+
+			require.NotNil(t, got)
+			assert.Equal(t, "make bench", got.Command)
 		})
 	}
 }

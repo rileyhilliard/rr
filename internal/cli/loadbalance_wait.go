@@ -103,7 +103,7 @@ func (w *hostWait) countOnOneHost() {
 	w.emptying = hostToEmpty(w.hosts, w.emptying)
 	for i := range w.hosts {
 		if a := &w.hosts[i]; a.conn != nil {
-			w.tickets[i].CountOn(i == w.emptying || !needsEmptyHost(a.wait))
+			w.tickets[i].CountOn(i == w.emptying || !a.wait.NeedsEmptyHost())
 		}
 	}
 }
@@ -112,7 +112,7 @@ func (w *hostWait) countOnOneHost() {
 // for as long as the run still waits for that, or else the one with the fewest
 // runs, the first of those. It's noHost when the run can share every host.
 func hostToEmpty(hosts []hostAttempt, current int) int {
-	candidate := func(a *hostAttempt) bool { return a.conn != nil && needsEmptyHost(a.wait) }
+	candidate := func(a *hostAttempt) bool { return a.conn != nil && a.wait.NeedsEmptyHost() }
 	if current != noHost && candidate(&hosts[current]) {
 		return current
 	}
@@ -124,13 +124,6 @@ func hostToEmpty(hosts []hostAttempt, current int) int {
 		}
 	}
 	return best
-}
-
-// needsEmptyHost reports whether the run can only have the host when nobody else
-// does: it wants all of it, or shares it at another slots value than the runs
-// that are there.
-func needsEmptyHost(wait lock.Wait) bool {
-	return wait.Wants < 2 || wait.Slots > 1 && wait.Slots != wait.Wants
 }
 
 // askEachHost tries the hosts in order and returns the lock of the first one the

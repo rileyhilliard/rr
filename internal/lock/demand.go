@@ -132,8 +132,12 @@ func (t ticketState) older() bool { return t.run.RealDir == "" }
 
 // needsEmptyHost reports whether t's run can't join a host shared at slots.
 func (t ticketState) needsEmptyHost(slots int) bool {
-	return t.older() || t.run.Slots < 2 || t.run.Slots != slots
+	return t.older() || needsEmptyHost(t.run.Slots, slots)
 }
+
+// needsEmptyHost reports whether a run that wants to share a host at wants slots,
+// under 2 for all of it, can't join one that's shared at slots.
+func needsEmptyHost(wants, slots int) bool { return wants < 2 || wants != slots }
 
 // sameDir reports whether the two runs can't be on a host together because of
 // their directories. An older rr's ticket only has the hash to go by.

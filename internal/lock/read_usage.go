@@ -47,14 +47,7 @@ func ReadUsage(conn *host.Connection, cfg config.LockConfig) (*Usage, error) {
 
 // newUsage sums up what was read from a host.
 func newUsage(state *hostState) *Usage {
-	usage := &Usage{Holders: state.holdings(), Held: state.kind != lockFree, state: *state}
-	switch state.kind {
-	case lockWhole:
-		usage.Slots = 1
-	case lockShared:
-		// The capacity is 0 when its file is broken.
-		usage.Slots = max(state.capacity, len(state.slotsInUse()))
-	}
+	usage := &Usage{Holders: state.holdings(), Held: state.kind != lockFree, Slots: state.slots(), state: *state}
 	for i := range state.tickets {
 		usage.Waiting = append(usage.Waiting, state.tickets[i].run)
 	}
@@ -116,7 +109,7 @@ func (s *hostState) leaveOutStale(staleAfter time.Duration) {
 func (a *asker) leaveOutEnded(cfg config.LockConfig, state *hostState) {
 	var ended []string
 	for _, run := range state.occupants() {
-		if run.info != nil && run.info.Ended() {
+		if run.ended() {
 			ended = append(ended, run.key)
 		}
 	}
@@ -152,6 +145,18 @@ func (a *asker) withoutJobs(cfg config.LockConfig, keys []string) (idle []string
 		next++
 	}
 	return idle
+}
+
+// slots is how many slots the host has now: 1 when one run has all of it, 0 when
+// nobody has it.
+func (s *hostState) slots() int {
+	switch s.kind {
+	case lockWhole:
+		return 1
+	case lockShared:
+		return max(s.capacity, len(s.slotsInUse())) // the capacity is 0 when its file is broken
+	}
+	return 0
 }
 
 // slotsInUse returns the slots that the runs in the lock have, lowest first.
