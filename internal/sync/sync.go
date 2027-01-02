@@ -140,8 +140,8 @@ func Sync(ctx context.Context, conn *host.Connection, localDir string, cfg confi
 // SyncWithOptions is Sync with optional behavior (e.g. a warning callback
 // for provenance mismatches).
 //
-// Steps, in order: the remote directory check (see ensureRemoteDir), lockfile
-// invalidation (cfg.Invalidations), the provenance marker, rsync, then a prune
+// Steps, in order: the remote directory check (see ensureRemoteDir), the
+// provenance marker, lockfile invalidation (cfg.Invalidations), rsync, then a prune
 // pass (see Prune). Notices from each step go through the callbacks on opts;
 // see SyncOptions for the nil defaults and for what DryRun skips.
 //
@@ -181,12 +181,6 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 		return err
 	}
 
-	// Delete remote install dirs made stale by a changed lockfile, so rsync's
-	// preserve rules don't keep them around.
-	if err := invalidateStaleDirectories(conn, localDir, cfg.Invalidations, opts.Invalidated, opts.DryRun); err != nil {
-		return err
-	}
-
 	if opts.DryRun {
 		// Clone so the append never writes into the caller's backing array.
 		cfg.Flags = append(slices.Clone(cfg.Flags), "--dry-run")
@@ -218,6 +212,13 @@ func SyncWithOptions(ctx context.Context, conn *host.Connection, localDir string
 		if err := writeSourceMarker(conn, localDir, cfg.PruneWorktreesEnabled(), dest); err != nil {
 			return err
 		}
+	}
+
+	// Delete remote install dirs made stale by a changed lockfile, so rsync's
+	// preserve rules don't keep them around. A sync that couldn't be recorded has
+	// failed by now, without deleting anything.
+	if err := invalidateStaleDirectories(conn, localDir, cfg.Invalidations, opts.Invalidated, opts.DryRun); err != nil {
+		return err
 	}
 
 	stderr, err := runRsync(ctx, rsyncPath, args, progress)

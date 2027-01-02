@@ -149,6 +149,10 @@ func TestSync_StopsWhenTheMarkersPlaceIsTaken(t *testing.T) {
 				conn := shellHostConn(t, "sh", "myapp")
 				source, other := t.TempDir(), t.TempDir()
 				require.NoError(t, os.WriteFile(filepath.Join(source, "file"), nil, 0o644))
+				require.NoError(t, os.WriteFile(filepath.Join(source, "package-lock.json"), nil, 0o644))
+				installed := filepath.Join(conn.Host.Dir, "node_modules")
+				require.NoError(t, os.Mkdir(installed, 0o755))
+				require.NoError(t, os.Chtimes(installed, time.Time{}, time.Now().Add(-time.Hour))) // a sync removes it
 				require.NoError(t, os.WriteFile(filepath.Join(other, "file"), []byte("not rr's"), 0o444))
 				marker := filepath.Join(conn.Host.Dir, sourceMarkerFile)
 				tt.take(t, marker, other)
@@ -157,13 +161,15 @@ func TestSync_StopsWhenTheMarkersPlaceIsTaken(t *testing.T) {
 				require.NoError(t, os.Chmod(conn.Host.Dir, dirMode))
 				t.Cleanup(func() { _ = os.Chmod(conn.Host.Dir, 0o755) })
 
-				err = SyncWithOptions(t.Context(), conn, source, config.SyncConfig{}, nil, nil)
+				stale := config.LockfileInvalidation{Lockfile: "package-lock.json", Dirs: []string{"node_modules"}}
+				err = SyncWithOptions(t.Context(), conn, source, config.SyncConfig{Invalidations: []config.LockfileInvalidation{stale}}, nil, nil)
 
 				require.Error(t, err)
 				assert.True(t, errors.IsCode(err, errors.ErrSync))
 				assert.Contains(t, err.Error(), marker)
 				assert.Contains(t, err.Error(), "it isn't a regular file")
 				assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
+				assert.DirExists(t, installed, "nothing was deleted")
 				after, err := os.Lstat(marker)
 				require.NoError(t, err)
 				assert.Equal(t, before.Mode(), after.Mode(), "left as it was")
