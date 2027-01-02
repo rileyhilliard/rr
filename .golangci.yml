@@ -3,6 +3,8 @@ version: "2"
 run:
   timeout: 5m
   tests: true
+  # Wait for another lint on this machine instead of failing. rr runs several at once.
+  allow-serial-runners: true
 
 linters:
   enable:
