@@ -130,7 +130,7 @@ func (h Host) ReadState(dir string, own *Ticket, readOnly bool) string {
 // even if both are from the same second.
 func (h Host) JoinQueue(content string, after int64, nameTail string) string {
 	return h.command("join_queue", []string{ticketLib}, text("content", content), path("new", h.scratch()),
-		number("after", int(after)), text("name_tail", nameTail))
+		number("after", after), text("name_tail", nameTail))
 }
 
 // Short commands, which need no file of their own.

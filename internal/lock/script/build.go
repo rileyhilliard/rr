@@ -136,12 +136,12 @@ func path(name, value string) definition {
 	return definition(fmt.Sprintf("%s=%q", name, value))
 }
 
-func number(name string, value int) definition {
+func number[T int | int64](name string, value T) definition {
 	return definition(fmt.Sprintf("%s=%d", name, value))
 }
 
 func seconds(name string, value time.Duration) definition {
-	return number(name, int(value.Seconds()))
+	return number(name, int64(value.Seconds()))
 }
 
 // flag is empty for false.
