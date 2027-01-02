@@ -719,6 +719,13 @@ Before you set `slots`, update rr on every machine that uses the host. An older 
 
 `slots` only gives out places on a host. Runs that share one still share its CPU, memory, ports and databases.
 
+To turn it on for a project that has always had its hosts to itself:
+
+1. Check that two runs of it can overlap. Give each its own [ports, databases and files](#give-each-run-its-own-ports-databases-and-files), and [each shard its own output paths](#parallel-and-sharded-tasks).
+2. Mark what can't share a host [`exclusive`](#take-the-whole-host).
+3. [Choose a number](#choose-the-number-of-slots) and set `slots` to it on every machine that uses the host.
+4. Start two runs at once from two git worktrees, and compare their times and failures with a run alone.
+
 ### When slots help
 
 They help when one run leaves most of the machine idle: a suite that waits for a browser, a database or the network, one that uses a few cores, or the short filtered runs that agents start while they work.
@@ -759,8 +766,7 @@ tasks:
 
   # A database: app_test_0, app_test_1
   test-api:
-    setup: for i in $(seq 0 $((RR_SLOTS - 1))); do createdb "app_test_$i" 2>/dev/null || true; done
-    run: uv run pytest {args}
+    run: createdb "app_test_$RR_SLOT" 2>/dev/null; uv run pytest {args}
     env:
       DATABASE_URL: "postgres://localhost/app_test_$RR_SLOT"
 
@@ -769,7 +775,7 @@ tasks:
     run: mkdir -p "/tmp/app-$RR_SLOT" && TMPDIR="/tmp/app-$RR_SLOT" go test ./cmd/... {args}
 ```
 
-- **`setup` and `setup_commands` have to cover every slot.** `setup` runs once per host and run, not once per slot, so the one above creates all the databases. In a parallel run its `RR_SLOTS` is always the host's `slots`, even when the first subtask there is exclusive. It can run while other runs are testing, so let it only create what's missing. Migrate or reset a database in the task's `run`, where it's the slot's own.
+- **Create what belongs to one slot in `run`, not in `setup`.** `setup` runs once per host and run, not once per slot, so keep it to what all slots share, such as installing dependencies. It can run while other runs are testing. If it has to prepare every slot, `RR_SLOTS` says how many there are. In a parallel run that's always the host's `slots`, even when the first subtask there is exclusive.
 - **A slot keeps what its last run left.** The next run in slot 1 finds the same database and temp directory, so clean up at the start of a run.
 - **Tasks in a `parallel` group under `depends` share one slot**, because the whole chain is one run. Give each one an offset, such as `$((5400 + RR_SLOT * 10))` and `$((5401 + RR_SLOT * 10))`.
 - **Without a lock the numbers mean nothing.** With `lock.enabled: false`, or for a local run without a [local host](#local-host), they're always 0 and 1.
@@ -1051,7 +1057,7 @@ tasks:
     shards: 6
 ```
 
-It runs once per host before the shards, and once before a run with arguments, so make it quick when there's nothing to do. On a host with `slots` it has to prepare [every slot](#give-each-run-its-own-ports-databases-and-files). `npm ci` always starts over, hence the check for the file it writes last. `pnpm install --frozen-lockfile`, `bun install --frozen-lockfile` and `uv sync` return at once by themselves. When a lockfile changes, rr [deletes the old install](#lockfile-invalidations), so the setup runs again in full.
+It runs once per host before the shards, and once before a run with arguments, so make it quick when there's nothing to do. It doesn't run once per slot, so create [what belongs to one slot](#give-each-run-its-own-ports-databases-and-files) in `run`. `npm ci` always starts over, hence the check for the file it writes last. `pnpm install --frozen-lockfile`, `bun install --frozen-lockfile` and `uv sync` return at once by themselves. When a lockfile changes, rr [deletes the old install](#lockfile-invalidations), so the setup runs again in full.
 
 A parallel task's `setup` runs before its subtasks:
 

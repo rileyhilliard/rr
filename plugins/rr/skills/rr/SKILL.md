@@ -1,6 +1,6 @@
 ---
 name: rr
-description: Sync code and run commands on remote machines. Use when running tests, builds or linters in a project that has a .rr.yaml, running commands remotely, syncing files to hosts, setting up remote development, or troubleshooting rr configuration.
+description: Sync code and run commands on remote machines. Use when running tests, builds or linters in a project that has a .rr.yaml, running commands remotely, syncing files to hosts, setting up remote development, letting several runs or agents share a host, or troubleshooting rr configuration.
 user-invocable: true
 allowed-tools:
   - Bash
@@ -349,6 +349,8 @@ Dependency flags (tasks with `depends`): `--skip-deps` runs only the target task
 When asked to set up rr (or a project has no `.rr.yaml`, or hosts are missing), run `rr setup` from the project root and follow what it returns. It writes a `.rr.yaml` with `require:` and `tasks:` for the detected stack when there isn't one (an existing file is left alone), and returns `data.next_steps` in order plus `data.guide`, the how-to and failure fixes for each step. Hosts need details only the user has, so it never adds them: ask the user, then `rr host add`. Run `rr setup` again to see what's left.
 
 Two settings make a project work well for agents, so suggest them if they're missing: `replaces:` with the `rr hook` hook ([tasks.md](reference/tasks.md#commands-a-task-replaces)), and `shards:` on a test task that takes more than a minute or so when there are several hosts ([tasks.md](reference/tasks.md#sharded-tasks)).
+
+When several agents wait in line for a host that has cores and memory to spare, suggest `slots` on it. Tests that never ran side by side can fight over ports, databases and files, so go through the steps in [config.md](reference/config.md#host-slots) first.
 
 ## Reference Files
 

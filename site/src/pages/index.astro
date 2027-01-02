@@ -111,7 +111,7 @@ const [brew] = site.install;
     track
     id="queue"
     title="Host locks"
-    lede="Each run locks the host it lands on, and the next run takes the next free host in your `hosts:` order. When every host is busy, the run waits in line and prints which run holds the lock."
+    lede="Each run locks the host it lands on, and the next run takes the next free host in your `hosts:` order. When every host is busy, the run waits in line and prints which run holds the lock. A host with cores and memory to spare can take several runs at once if you set `slots` on it."
   >
     <div data-motion="scale-in-media">
       <QueueBoard client:visible hosts={["m4-mini", "m1-linux", "m1-mini"]} />

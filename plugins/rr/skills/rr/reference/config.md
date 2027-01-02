@@ -93,11 +93,19 @@ tasks:
 ```
 
 - `RR_SLOT` (from 0) is a number that nothing else on the host has at the same time. `RR_SLOTS` is how many there are, and 1 in an exclusive run. Every command has both, on every host and before any setup, and they win over `env:`. Without a lock they're 0 and 1 and mean nothing.
-- `setup:` runs once per host and run, so it has to prepare slots 0 to `RR_SLOTS - 1`. In a parallel run its `RR_SLOTS` is always the host's `slots`. Other runs may be testing meanwhile: only create what's missing.
+- Create what belongs to one slot in the task's `run`: `createdb "app_test_$RR_SLOT" 2>/dev/null; pytest {args}`. `setup:` runs once per host and run, not once per slot, and other runs may be testing meanwhile. Keep it to what all slots share, like installing dependencies.
 - Tasks of a `parallel` group under `depends` share one slot. Add an offset per task.
 - These take turns even with slots free: runs that use the same directory on the host (the same checkout, `rr exec` included, worktrees with `worktree_isolation: false`, or a `dir` without `${PROJECT}`), runs whose machines have another `slots` number for the host, and runs of an rr that doesn't know slots. So set the same number everywhere, after updating rr on every machine.
-- To pick N, run the suite alone and read `load` in the result (`cpu_peak_pct`, `mem_peak_pct`). Start with 2.
 - Subtasks and shards fill free slots too, at most 5 on a host, in one directory. See [tasks.md](tasks.md#hosts-with-slots).
+
+To turn it on for a project:
+
+1. Update rr on every machine that uses the host.
+2. Look for what two runs would share: fixed ports, database names, container names, paths under `/tmp`. Let servers listen on port 0, and put `$RR_SLOT` in the rest. Give each shard its own output paths with `{shard}`.
+3. Mark what can't run beside anything else `exclusive: true`.
+4. Run the suite alone and read `load` in the result (`cpu_peak_pct`, `mem_peak_pct`). N runs need about N times the memory, and a host that runs out of it kills processes.
+5. Set `slots: 2` on every machine that uses the host. It's in the user's `~/.rr/config.yaml`, so ask first.
+6. Start two runs at once from two git worktrees. Compare their times and failures with the run alone before you go higher.
 
 ### SSH Entries
 
