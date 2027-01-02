@@ -3,6 +3,7 @@ package cli
 import (
 	stderrors "errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -72,20 +73,25 @@ func pruneCommand(opts PruneOptions) error {
 	}
 
 	busy, failed := hostsWithStatus(outcomes, "busy"), hostsWithStatus(outcomes, "failed")
+	failure := unprunedHostsError(busy, failed)
 	if PrettyMode() {
 		for _, o := range outcomes {
 			printPruneOutcome(o, opts.DryRun)
 		}
-	} else {
-		_ = WriteJSONSuccess(os.Stdout, map[string]interface{}{
-			"hosts":   outcomes,
-			"dry_run": opts.DryRun,
-			"busy":    len(busy),
-			"failed":  len(failed),
-		})
+		return failure
 	}
+	return writePruneJSON(os.Stdout, outcomes, opts.DryRun, len(busy), len(failed), failure)
+}
 
-	return unprunedHostsError(busy, failed)
+// writePruneJSON writes the prune report, including the per-host outcomes when
+// some hosts could not be pruned.
+func writePruneJSON(w io.Writer, outcomes []hostPruneOutcome, dryRun bool, busy, failed int, failure error) error {
+	return writeJSONReport(w, map[string]interface{}{
+		"hosts":   outcomes,
+		"dry_run": dryRun,
+		"busy":    busy,
+		"failed":  failed,
+	}, failure)
 }
 
 // hostsWithStatus returns the names of the hosts whose outcome is status.

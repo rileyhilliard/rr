@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -202,6 +203,83 @@ func TestPruneCommand_ErrorForUnprunedHosts(t *testing.T) {
 	err = unprunedHostsError([]string{"a"}, []string{"c"})
 	assert.True(t, errors.IsCode(err, errors.ErrSync), "got %v", err)
 	assert.ErrorContains(t, err, "Could not be pruned: c. Not pruned because another run is using it: a")
+}
+
+func TestPruneJSON_ReportsUnprunedHosts(t *testing.T) {
+	outcomes := []hostPruneOutcome{
+		{Host: "mini", Status: "pruned", Removed: []rrsync.PrunedDir{prunedGone}},
+		{Host: "busy", Status: "busy", Reason: "'test' held by me@laptop (pid 1)"},
+		{Host: "broken", Status: "failed", Error: "stuck"},
+	}
+	tests := []struct {
+		name        string
+		busy        int
+		failed      int
+		failure     error
+		wantSuccess bool
+		wantCode    string
+	}{
+		{name: "all pruned", wantSuccess: true},
+		{
+			name:        "busy host",
+			busy:        1,
+			failure:     unprunedHostsError([]string{"busy"}, nil),
+			wantSuccess: false,
+			wantCode:    ErrCodeLockHeld,
+		},
+		{
+			name:        "failed host",
+			failed:      1,
+			failure:     unprunedHostsError(nil, []string{"broken"}),
+			wantSuccess: false,
+			wantCode:    ErrCodeRsyncFailed,
+		},
+		{
+			name:        "busy and failed hosts",
+			busy:        1,
+			failed:      1,
+			failure:     unprunedHostsError([]string{"busy"}, []string{"broken"}),
+			wantSuccess: false,
+			wantCode:    ErrCodeRsyncFailed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := writePruneJSON(&buf, outcomes, false, tt.busy, tt.failed, tt.failure)
+			if tt.failure != nil {
+				require.Error(t, err)
+				code, ok := errors.GetExitCode(err)
+				require.True(t, ok, "expected ExitError, got %v", err)
+				assert.Equal(t, 1, code)
+			} else {
+				require.NoError(t, err)
+			}
+
+			var env struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Hosts  []hostPruneOutcome `json:"hosts"`
+					DryRun bool               `json:"dry_run"`
+					Busy   int                `json:"busy"`
+					Failed int                `json:"failed"`
+				} `json:"data"`
+				Error *JSONError `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &env), buf.String())
+			assert.Equal(t, tt.wantSuccess, env.Success)
+			assert.Len(t, env.Data.Hosts, len(outcomes))
+			assert.Equal(t, tt.busy, env.Data.Busy)
+			assert.Equal(t, tt.failed, env.Data.Failed)
+			assert.False(t, env.Data.DryRun)
+			if tt.wantCode == "" {
+				assert.Nil(t, env.Error)
+			} else {
+				require.NotNil(t, env.Error)
+				assert.Equal(t, tt.wantCode, env.Error.Code)
+			}
+		})
+	}
 }
 
 func TestPruneOutcomeJSON(t *testing.T) {

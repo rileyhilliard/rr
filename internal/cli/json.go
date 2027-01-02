@@ -112,6 +112,18 @@ func WriteJSONSuccess(w io.Writer, data interface{}) error {
 	return writeJSONEnvelope(w, env)
 }
 
+// writeJSONReport writes the data even on failure. ExitError tells run that
+// this document has already reported the error.
+func writeJSONReport(w io.Writer, data interface{}, failure error) error {
+	if failure == nil {
+		return WriteJSONSuccess(w, data)
+	}
+	if err := writeJSONEnvelope(w, JSONEnvelope{Data: data, Error: ErrorToJSON(failure)}); err != nil {
+		return err
+	}
+	return errors.NewExitError(1)
+}
+
 // hostReportError keeps the reasons with the report when no host answered.
 func hostReportError(causes []error) error {
 	return errors.WrapWithCode(stderrors.Join(causes...), errors.ErrSSH,
