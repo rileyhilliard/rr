@@ -53,14 +53,22 @@ lock:
 tasks:
   test:
     description: Run all unit tests
+    # Go uses every core, and the tests of slow hosts fail on a machine that is
+    # too busy. A run with a package shares a host that has `slots`.
+    exclusive: true
+    exclusive_with_args: false
     run: go test {args:-./...}
 
   test-v:
     description: Run tests with verbose output
+    exclusive: true
+    exclusive_with_args: false
     run: go test -v {args:-./...}
 
   test-race:
     description: Run tests with race detector
+    exclusive: true
+    exclusive_with_args: false
     run: go test -race {args:-./...}
 
   test-integration:
@@ -69,10 +77,12 @@ tasks:
 
   coverage:
     description: Generate test coverage report (unit tests only)
+    exclusive: true
     run: go test -race -coverprofile=coverage.out -covermode=atomic ./... && go tool cover -func=coverage.out
 
   coverage-merged:
     description: Generate merged coverage report (unit + integration, mirrors CI)
+    exclusive: true
     run: make coverage-merged
 
   lint:
@@ -94,10 +104,12 @@ tasks:
   verify:
     description: Full verification (lint + test)
     # Not `make verify`: it starts rr again on a machine that has it.
+    exclusive: true
     run: make verify-local
 
   ci:
     description: Run full CI suite locally
+    exclusive: true
     run: make ci
 
   clean:
@@ -106,6 +118,7 @@ tasks:
 
   bench:
     description: Run benchmarks
+    exclusive: true
     run: go test -bench=. -benchmem ./...
 
   deps:
