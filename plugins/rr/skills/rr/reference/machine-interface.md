@@ -252,7 +252,9 @@ When no host answers, `rr ps` and `rr monitor --once --json` write one envelope 
 
 `RATE_LIMITED` is written twice, as an envelope on stdout and as one line on stderr, so that you see it behind a pipe such as `| jq '.data.hosts[]'` too.
 
-`rr prune` and `rr unlock` can print two: per-host data on stdout with `success: true`, then an error envelope on stderr, with exit 1. `rr prune` does it when a host was busy (`LOCK_HELD`) or failed (`RSYNC_FAILED`), and `rr unlock` when a lock couldn't be released.
+When `rr prune` leaves a host out, its one envelope on stdout has `success: false`, the per-host `data` and the `error`: `RSYNC_FAILED` when any host failed, `LOCK_HELD` when hosts were only busy. It exits 1, and the other hosts may have been pruned.
+
+`rr unlock` can print two: per-host data on stdout with `success: true`, then an error envelope on stderr, with exit 1, when a lock couldn't be released.
 
 ## Non-Interactive Commands
 

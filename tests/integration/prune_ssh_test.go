@@ -252,6 +252,18 @@ type prunedHost struct {
 	Removed []sync.PrunedDir `json:"removed"`
 }
 
+// pruneReport is rr prune's JSON, which has the error too.
+type pruneReport struct {
+	Success bool `json:"success"`
+	Data    struct {
+		Hosts []prunedHost `json:"hosts"`
+	} `json:"data"`
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
 // newPruneCommand sets up a project whose .rr.yaml has hosts and its own lock
 // dir. The server is the host "h"; "down" doesn't exist.
 func newPruneCommand(t *testing.T, hosts string) *pruneCommand {
@@ -277,20 +289,17 @@ func (c *pruneCommand) writeGlobalConfig(idleDays int) {
 	require.NoError(c, os.WriteFile(filepath.Join(c.home, ".rr", "config.yaml"), []byte(globalCfg), 0o644))
 }
 
-func (c *pruneCommand) run(idleDays int, args ...string) (hosts []prunedHost, stderr string, exitCode int) {
+func (c *pruneCommand) run(idleDays int, args ...string) (report pruneReport, exitCode int) {
 	c.Helper()
 	c.writeGlobalConfig(idleDays)
 	// Reading the server's host key first would take a connection that never
 	// logs in, and sshd shuts out an address that makes a few of those.
 	args = append([]string{"prune", "--no-strict-host-key-checking"}, args...)
 	stdout, stderr, exitCode := runRRBinary(c.T, c.bin, c.projectDir, c.home, args...)
-	var envelope struct {
-		Data struct {
-			Hosts []prunedHost `json:"hosts"`
-		} `json:"data"`
-	}
-	require.NoError(c, json.Unmarshal([]byte(stdout), &envelope), stdout+stderr)
-	return envelope.Data.Hosts, stderr, exitCode
+	require.NoError(c, json.Unmarshal([]byte(stdout), &report), stdout+stderr)
+	assert.Empty(c, stderr)
+	assert.Equal(c, exitCode == 0, report.Success)
+	return report, exitCode
 }
 
 // A sync cleans up only while its run holds the host's lock, however it was
@@ -330,10 +339,10 @@ func TestPruneCommandSSH(t *testing.T) {
 
 	pruned := func(idleDays int, args ...string) map[string]sync.PruneReason {
 		t.Helper()
-		hosts, stderr, exitCode := c.run(idleDays, args...)
-		require.Zero(t, exitCode, stderr)
-		require.Len(t, hosts, 1)
-		return reasons(hosts[0].Removed)
+		report, exitCode := c.run(idleDays, args...)
+		require.Zero(t, exitCode, report.Error)
+		require.Len(t, report.Data.Hosts, 1)
+		return reasons(report.Data.Hosts[0].Removed)
 	}
 
 	both := map[string]sync.PruneReason{"orphan": sync.PruneSourceGone, "idle": sync.PruneIdle}
@@ -375,17 +384,10 @@ func TestPruneCommandSSH_BusyHost(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, held.Release()) })
 
-		outcomes, stderr, exitCode := c.run(3)
+		report, exitCode := c.run(3)
 		assert.Equal(t, 1, exitCode)
 		assert.Contains(t, c.names(), "orphan")
-		var envelope struct {
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(stderr), &envelope), stderr)
-		return outcomes, envelope.Error.Code, envelope.Error.Message
+		return report.Data.Hosts, report.Error.Code, report.Error.Message
 	}
 
 	t.Run("is reported with its holder", func(t *testing.T) {
