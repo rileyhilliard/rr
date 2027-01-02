@@ -25,8 +25,8 @@ free_slot() {
 fold_case() { LC_ALL=C tr 'A-Z' 'a-z'; }
 
 # overlaps A B says whether the directories are the same, or one is inside the other.
-# Both have to be folded the same way. A run's file folded has its directory as
-# FoldName folds it.
+# Both have to be folded the same way. A run's file folded has its directory in
+# the form that package lock compares.
 overlaps() {
 	case "${1%/}/" in ("${2%/}/"*) return 0;; esac
 	case "${2%/}/" in ("${1%/}/"*) return 0;; esac

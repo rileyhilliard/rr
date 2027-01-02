@@ -4,8 +4,8 @@
 # Even if the host runs this after rr gave up, the lock has a holder and can go
 # stale. A directory without info.json would block every later run.
 #
-# Uses $lock, $info, $info_file, $coming_back (empty for a run that is the one coming back), and
-# the function make_job_key.
+# Uses $lock, $info, $info_file, $coming_back (empty for a run that is itself coming
+# back), and the function make_job_key.
 
 mkdir "$lock" || { [ -d "$lock" ] && exit "$held"; exit "$failed"; }
 claim_info

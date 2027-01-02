@@ -41,12 +41,16 @@
 // A host can stop a command between any two steps, and run one long after rr gave up
 // on it. So:
 //
-//   - A lock or a run is complete or not there. It's written in scratch and comes into
-//     place, or goes away, in one rename.
+//   - A shared lock, and a run in it, is complete or not there. It's written in scratch
+//     and comes into place, or goes away, in one rename.
+//   - The lock of a whole host is made in two steps, because every version of rr decides
+//     by mkdir who has it: then comes info.json, which only the shell that creates it
+//     writes. In between, nobody knows whose it is, and everyone waits.
 //   - Whoever changes a shared lock holds the mutex, and looks again, once it has it,
 //     at whose run it's about.
-//   - Whoever removes a directory has made its removing.<n> first. Every version of rr
-//     goes by that, and by mkdir for a whole host. They don't know the mutex.
+//   - Whoever removes the lock or a run on its own account has made removing.<n> in it
+//     first. Older versions of rr go by that, and don't know the mutex. Only rr unlock
+//     for everything at once does without, and so does a run that undoes its own claim.
 //   - Nothing that a killed command leaves behind stays in the way: guards expire, and
 //     scratch files are deleted by a later join.
 //   - What a command can't tell counts as taken.

@@ -88,8 +88,8 @@ func (h Host) RemoveWhole(was []byte, stale time.Duration, jobs Jobs) string {
 // exits with ExitHeld when there is none.
 func (h Host) ReleaseLock() string { return h.releaseLock(false, nil) }
 
-// ReleaseWhole is ReleaseLock for a lock whose info.json says was, where one run has the whole host. It also exits
-// with ExitHeld when that isn't so.
+// ReleaseWhole is ReleaseLock for a host that one run has all of, if info.json says
+// was. Otherwise it exits with ExitHeld.
 func (h Host) ReleaseWhole(was []byte) string { return h.releaseLock(true, was) }
 
 func (h Host) releaseLock(onlyHolder bool, was []byte) string {
