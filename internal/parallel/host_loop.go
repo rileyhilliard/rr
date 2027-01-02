@@ -164,7 +164,7 @@ func (w *hostWorker) heldUp(ctx context.Context) {
 func (w *hostWorker) waitWhileNeeded(ctx context.Context, wait func(context.Context) error) error {
 	waitCtx, endWait := context.WithCancelCause(ctx)
 	defer endWait(nil)
-	go w.endWaitWhenNothingLeft(waitCtx, endWait)
+	go w.endWaitWhenNothingLeft(waitCtx, w.hold, endWait) // it can outlast the wait, and w.hold changes then
 
 	err := wait(waitCtx)
 	w.orchestrator.schedule.setHeldUp(w.hostName, false)
@@ -175,11 +175,11 @@ func (w *hostWorker) waitWhileNeeded(ctx context.Context, wait func(context.Cont
 }
 
 // endWaitWhenNothingLeft calls endWait once no pending task may run on the
-// host with its lock held as w.hold. It returns when waitCtx ends.
-func (w *hostWorker) endWaitWhenNothingLeft(waitCtx context.Context, endWait context.CancelCauseFunc) {
+// host with its lock held as next. It returns when waitCtx ends.
+func (w *hostWorker) endWaitWhenNothingLeft(waitCtx context.Context, next hold, endWait context.CancelCauseFunc) {
 	for {
 		changed := w.orchestrator.schedule.changes()
-		if !w.orchestrator.schedule.hasPending(w.hostName, w.hold) {
+		if !w.orchestrator.schedule.hasPending(w.hostName, next) {
 			endWait(errNothingLeft)
 			return
 		}
