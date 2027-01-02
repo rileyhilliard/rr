@@ -264,8 +264,7 @@ func MarkerStamp(conn *host.Connection) (string, error) {
 
 // writeSourceMarker records this sync's provenance on the remote. autoPrune is
 // the project's sync.prune_worktrees setting, and dest is the directory as it is
-// when this is called.
-// Best-effort: the only errors are storeMarker's.
+// when this is called. Errors are storeMarker's.
 func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool, dest destination) error {
 	if conn == nil || conn.Client == nil {
 		return nil
@@ -300,33 +299,45 @@ func MarkUsed(conn *host.Connection) {
 		return
 	}
 	marker.UsedAt = time.Now()
-	_ = storeMarker(conn, marker) // the command that comes next says so if the host is lost
+	_ = storeMarker(conn, marker) // it only dates the last use, and the next command says so if the host is lost
 }
 
 // writeMarkerScript writes the marker. Cleanup takes a marker that hasn't changed
 // for a directory that nobody has synced to. So when neither a new file nor the old
 // one can be written, for example on a full disk, an empty one takes its place.
-// Cleanup leaves a directory with a marker like that alone.
+// Cleanup leaves a directory with a marker like that alone. The script fails if not
+// even that worked.
 const writeMarkerScript = `marker=%s; text=%s; new="$marker.new.$$"
 printf '%%s\n' "$text" > "$new" && mv -f "$new" "$marker" && exit
 rm -f "$new"
+chmod u+w "$marker" 2>/dev/null
 printf '%%s\n' "$text" > "$marker" && exit
 rm -f "$marker"
 : > "$marker"`
 
-// storeMarker writes marker to the host's project directory. The only errors it
-// returns are ErrLock, when this run lost the host, and host.Within's, when the
-// host doesn't answer.
+// storeMarker writes marker to the host's project directory. It returns an ErrSync
+// error when the host can't write it, because what's there then describes an earlier
+// sync: cleanup could delete the directory, and the next sync could take another
+// checkout's files for its own. It returns ErrLock when this run lost the host, and
+// host.Within's error when the host doesn't answer.
 func storeMarker(conn *host.Connection, marker SourceMarker) error {
 	data, err := json.Marshal(marker)
 	if err != nil {
-		return nil //nolint:nilerr // best-effort, see writeSourceMarker
+		return errors.WrapWithCode(err, errors.ErrSync, "Couldn't describe this sync", "")
 	}
 
-	writeCmd := fmt.Sprintf(writeMarkerScript, util.ShellQuotePreserveTilde(markerRemotePath(conn)), util.ShellQuote(string(data)))
-	_, _, _, err = execRecorded(conn, untilLimit(conn), "sh -c "+util.ShellQuote(writeCmd))
-	if lostHost(err) {
+	path := markerRemotePath(conn)
+	writeCmd := fmt.Sprintf(writeMarkerScript, util.ShellQuotePreserveTilde(path), util.ShellQuote(string(data)))
+	_, stderr, exitCode, err := execRecorded(conn, untilLimit(conn), "sh -c "+util.ShellQuote(writeCmd))
+	msg := fmt.Sprintf("Couldn't record on %s which checkout this sync comes from", conn.Name)
+	switch {
+	case lostHost(err):
 		return err
+	case err != nil:
+		return errors.WrapWithCode(err, errors.ErrSync, msg, "Check the SSH connection to the host.")
+	case exitCode != 0:
+		return errors.New(errors.ErrSync, msg,
+			fmt.Sprintf("Make sure the login user can write %s. Remote error: %s", path, strings.TrimSpace(string(stderr))))
 	}
 	return nil
 }

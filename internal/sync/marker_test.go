@@ -76,6 +76,11 @@ func TestWriteSourceMarker_LeavesNoOldOne(t *testing.T) {
 			require.NoError(t, os.Chmod(conn.Host.Dir, 0o555))
 			t.Cleanup(func() { _ = os.Chmod(conn.Host.Dir, 0o755) })
 		}, `"/new"`},
+		{"the file and the directory are read-only", func(t *testing.T, conn *host.Connection) {
+			require.NoError(t, os.Chmod(filepath.Join(conn.Host.Dir, sourceMarkerFile), 0o444))
+			require.NoError(t, os.Chmod(conn.Host.Dir, 0o555))
+			t.Cleanup(func() { _ = os.Chmod(conn.Host.Dir, 0o755) })
+		}, `"/new"`},
 		{"the disk is full", func(_ *testing.T, conn *host.Connection) {
 			conn.Client = fullDiskClient{conn.Client.(*loginShellClient)}
 		}, ""},
@@ -98,6 +103,37 @@ func TestWriteSourceMarker_LeavesNoOldOne(t *testing.T) {
 			assert.Len(t, entries, 1, "nothing else is left behind")
 		})
 	}
+}
+
+// A marker of another user can be one that nobody here may write. What it says is
+// about an earlier sync then, so files that go with it can't be told from others.
+func TestSync_StopsWhenItCannotBeRecorded(t *testing.T) {
+	requireRsync(t)
+	conn := shellHostConn(t, "sh", "myapp")
+	source := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "file"), nil, 0o644))
+	marker := filepath.Join(conn.Host.Dir, sourceMarkerFile)
+	const old = `{"source_path":"/old"}`
+	require.NoError(t, os.WriteFile(marker, []byte(old), 0o644))
+	conn.Client = readOnlyMarkerClient{conn.Client.(*loginShellClient)}
+
+	err := SyncWithOptions(t.Context(), conn, source, config.SyncConfig{}, nil, nil)
+
+	require.Error(t, err)
+	assert.True(t, errors.IsCode(err, errors.ErrSync))
+	assert.Contains(t, err.Error(), marker)
+	assert.Contains(t, err.Error(), "Operation not permitted")
+	assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
+}
+
+// readOnlyMarkerClient is a host where the marker belongs to someone else.
+type readOnlyMarkerClient struct{ *loginShellClient }
+
+func (c readOnlyMarkerClient) Exec(cmd string) (stdout, stderr []byte, exitCode int, err error) {
+	if strings.Contains(cmd, `"$marker.new.$$"`) {
+		return nil, []byte("sh: .rr-source: Operation not permitted\n"), 1, nil
+	}
+	return c.loginShellClient.Exec(cmd)
 }
 
 // Another project's prune pass goes by these. "Off" has to be written out: left
