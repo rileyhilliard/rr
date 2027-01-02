@@ -741,6 +741,8 @@ Run the suite once with nothing else on the host, and read `details.load` in the
 
 Two things don't show in `mem_peak_pct`. A container or a systemd slice can have a memory limit of its own below what the machine has. At systemd's `MemoryHigh` nothing is killed, and everything in the slice slows down until it seems to hang. On Linux, `systemctl show user-$(id -u).slice -p MemoryHigh -p MemoryMax` shows the limits of your login. And where `/tmp` is a tmpfs, the files in it take memory too.
 
+Suites that each fit can still be too much together. Two copies of a suite that peaks at 60% of the memory bring a host to a standstill, and every other run on it too. So measure each heavy suite before you let it share, and make the ones that take more than half of the memory [exclusive](#take-the-whole-host).
+
 Start with `slots: 2`, watch `rr monitor` while two runs overlap, and raise it if there's room.
 
 Use the same number on every machine that shares the host. Runs with different numbers [wait for each other](#who-waits-for-whom).
