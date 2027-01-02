@@ -51,8 +51,10 @@ type SourceMarker struct {
 	// what became of that one doesn't settle whether the directory is needed.
 	Shared bool `json:"shared,omitempty"`
 	// Mixed means that files of another tree may still be here: a sync that was
-	// to replace them has started and not finished. See destination.
-	Mixed bool `json:"mixed,omitempty"`
+	// to replace them has started and not finished. See destination. Nil means that an
+	// rr from before the field wrote the marker. It names its own tree even when it
+	// took a file of another one for equal, so then they may be here too.
+	Mixed *bool `json:"mixed,omitempty"`
 	// UsedAt is when a run that didn't sync last used the directory. See MarkUsed.
 	UsedAt time.Time `json:"used_at,omitzero"`
 }
@@ -200,7 +202,7 @@ func checkSourceMarker(conn *host.Connection, localDir string, opts *SyncOptions
 
 	current := filepath.Clean(localDir)
 	if filepath.Clean(prev.SourcePath) == current && prev.syncedBy(localMachine(localDir)) {
-		return destination{shared: prev.Shared, mixed: prev.Mixed}
+		return destination{shared: prev.Shared, mixed: prev.Mixed == nil || *prev.Mixed}
 	}
 	if opts == nil || opts.Warn == nil {
 		return othersFiles
@@ -274,7 +276,7 @@ func writeSourceMarker(conn *host.Connection, localDir string, autoPrune bool, d
 	_, marker.RemoteDir = splitRemoteDir(config.ExpandRemote(conn.Host.Dir))
 	marker.AutoPrune = &autoPrune
 	marker.Shared = dest.shared
-	marker.Mixed = dest.mixed
+	marker.Mixed = &dest.mixed
 	return storeMarker(conn, marker)
 }
 

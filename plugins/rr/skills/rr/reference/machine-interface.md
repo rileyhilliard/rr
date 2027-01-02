@@ -192,7 +192,7 @@ A parallel run's `timing` has the five numbers per host, and when each subtask s
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
-A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the ones that hold it now, and last the one that goes next, without `held_slots` until it has the host. Nothing is wrong and there's nothing to do.
+A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the ones that hold it now, and last the one that goes next, without `held_slots` until it has the host. A run that gives back one slot and keeps another emits nothing. Nothing is wrong and there's nothing to do.
 
 ## Informational Commands (JSON Envelope)
 

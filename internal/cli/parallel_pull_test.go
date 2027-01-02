@@ -102,6 +102,17 @@ func TestSubtaskPullItems(t *testing.T) {
 	}
 }
 
+func TestSubtaskPullItems_DestGoesUpFromWhereALinkLeads(t *testing.T) {
+	here := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(here, "elsewhere", "web"), 0o755))
+	require.NoError(t, os.Symlink("elsewhere/web", filepath.Join(here, "current")))
+	t.Chdir(here)
+
+	got := subtaskPullItems([]config.PullItem{{Src: "junit.xml", Dest: "current/../reports"}}, "shard-1_0")
+
+	assert.Equal(t, []config.PullItem{{Src: "junit.xml", Dest: filepath.Join("elsewhere", "reports", "shard-1_0")}}, got)
+}
+
 // TestPullSubtaskFiles_Dirs checks each subtask pulls into the stem of its
 // log file (<name>_<index>, sanitized like the log name). The index keeps a
 // subtask listed twice, or a task named like another's stem (shard_2), from

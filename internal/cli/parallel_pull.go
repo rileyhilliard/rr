@@ -86,7 +86,7 @@ func subtaskPullItems(items []config.PullItem, dir string) []config.PullItem {
 		if dest == "" {
 			dest = "."
 		}
-		out = append(out, config.PullItem{Src: item.Src, Dest: filepath.Join(dest, dir)})
+		out = append(out, config.PullItem{Src: item.Src, Dest: filepath.Join(rrsync.ResolveDest(dest), dir)})
 	}
 	return out
 }

@@ -572,6 +572,27 @@ func TestSync_SeesEveryChangeBetweenTrees(t *testing.T) {
 			})
 		}
 
+		// An rr before 0.33 didn't compare checksums, so its marker proves nothing.
+		t.Run("once after an older rr synced", func(t *testing.T) {
+			conn, mine := connect(t), treeWith(t, "mine")
+			file := filepath.Join(conn.Host.Dir, "f")
+			writeAtFixedTime(t, file, "them")
+			var older map[string]any
+			data, err := json.Marshal(buildSourceMarker(mine, localMachine(mine)))
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(data, &older))
+			require.NotContains(t, older, "mixed")
+			require.NoError(t, os.WriteFile(filepath.Join(conn.Host.Dir, sourceMarkerFile), data, 0o600))
+
+			MarkUsed(conn) // rr exec doesn't replace any files
+			sync(t, conn, mine, nil)
+			assert.Equal(t, "mine", onHost(t, conn))
+
+			writeAtFixedTime(t, file, "odd!")
+			sync(t, conn, mine, nil)
+			assert.Equal(t, "odd!", onHost(t, conn), "the second sync goes by size and time again")
+		})
+
 		t.Run("in a dry run, which leaves that to the next sync too", func(t *testing.T) {
 			conn, mine, theirs := connect(t), treeWith(t, "mine"), treeWith(t, "them")
 			sync(t, conn, mine, nil)

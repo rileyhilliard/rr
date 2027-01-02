@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -721,4 +722,59 @@ func TestPull_SkipsForLocalHost(t *testing.T) {
 	}
 	err := Pull(context.Background(), conn, PullOptions{Patterns: []config.PullItem{{Src: "file.txt"}}}, nil)
 	assert.NoError(t, err)
+}
+
+// A shell goes up from where a link leads, and so does a pull's dest, whether the
+// files come from a host or from this machine.
+func TestPull_DestGoesUpFromWhereALinkLeads(t *testing.T) {
+	requireRsync31(t)
+	stubSSH(t)
+	for name, pull := range map[string]func(t *testing.T, dir string, opts PullOptions) error{
+		"from a host": func(t *testing.T, dir string, opts PullOptions) error {
+			conn := &host.Connection{Name: "test-host", Alias: "test-host", Host: config.Host{Dir: dir}}
+			return Pull(t.Context(), conn, opts, nil)
+		},
+		"from this machine": func(t *testing.T, dir string, opts PullOptions) error {
+			_, err := PullInPlace(t.Context(), dir, opts, nil)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, tt := range []struct{ dest, want string }{
+				{"current/../collected", "elsewhere/collected"},
+				{"current/../../collected/", "collected"},
+				{"current/deep/../collected", "elsewhere/web/collected"}, // deep isn't there yet
+				{"plain/../collected", "collected"},
+				{"new/../collected", "collected"},
+				{"current/collected", "elsewhere/web/collected"},
+			} {
+				for _, absolute := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s absolute=%v", tt.dest, absolute), func(t *testing.T) {
+						from, here := t.TempDir(), t.TempDir()
+						require.NoError(t, os.WriteFile(filepath.Join(from, "a.xml"), []byte("a"), 0o644))
+						require.NoError(t, os.MkdirAll(filepath.Join(here, "elsewhere", "web"), 0o755))
+						require.NoError(t, os.Mkdir(filepath.Join(here, "plain"), 0o755))
+						require.NoError(t, os.Symlink("elsewhere/web", filepath.Join(here, "current")))
+						t.Chdir(here)
+						dest := tt.dest
+						if absolute {
+							dest = here + "/" + dest
+						}
+
+						require.NoError(t, pull(t, from, PullOptions{Patterns: []config.PullItem{{Src: "a.xml", Dest: dest}}}))
+
+						var got []string
+						require.NoError(t, filepath.WalkDir(here, func(path string, entry os.DirEntry, err error) error {
+							if err == nil && entry.Name() == "a.xml" {
+								rel, _ := filepath.Rel(here, path)
+								got = append(got, filepath.ToSlash(rel))
+							}
+							return err
+						}))
+						assert.Equal(t, []string{tt.want + "/a.xml"}, got)
+					})
+				}
+			}
+		})
+	}
 }
