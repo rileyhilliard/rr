@@ -82,9 +82,7 @@ describe("copy matches the Go source", () => {
   });
 
   it("retries the locks as often as the How it works diagram says", () => {
-    expect(goCli).toContain(
-      `hostRetryInterval = ${POLL_MS / 1000} * time.Second`,
-    );
+    expect(goCli).toContain(`hostRetryInterval = ${POLL_MS / 1000} * time.Second`);
   });
 });
 
