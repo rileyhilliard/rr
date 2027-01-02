@@ -126,6 +126,26 @@ func TestSync_StopsWhenItCannotBeRecorded(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
 }
 
+// A new marker would end up inside it, and the sync would seem to be recorded.
+func TestSync_StopsWhenADirectoryIsInTheMarkersPlace(t *testing.T) {
+	requireRsync(t)
+	conn := shellHostConn(t, "sh", "myapp")
+	source := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(source, "file"), nil, 0o644))
+	marker := filepath.Join(conn.Host.Dir, sourceMarkerFile)
+	require.NoError(t, os.Mkdir(marker, 0o755))
+
+	err := SyncWithOptions(t.Context(), conn, source, config.SyncConfig{}, nil, nil)
+
+	require.Error(t, err)
+	assert.True(t, errors.IsCode(err, errors.ErrSync))
+	assert.Contains(t, err.Error(), marker)
+	assert.NoFileExists(t, filepath.Join(conn.Host.Dir, "file"), "nothing was synced")
+	inside, err := os.ReadDir(marker)
+	require.NoError(t, err)
+	assert.Empty(t, inside)
+}
+
 // readOnlyMarkerClient is a host where the marker belongs to someone else.
 type readOnlyMarkerClient struct{ *loginShellClient }
 
