@@ -217,9 +217,9 @@ func TestBuildMonitorOutput_LockOfASharedHost(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{
 		"holder":"riley@laptop","command":"go test ./...","started":"2026-01-12T15:00:00Z",
-		"slots":4,"slots_used":3,"runs":[
-			{"holder":"riley@laptop","command":"go test ./...","started":"2026-01-12T15:00:00Z","slots":[1]},
-			{"holder":"unknown","slots":[0,2]}
+		"slots":4,"used_slots":3,"runs":[
+			{"holder":"riley@laptop","command":"go test ./...","started":"2026-01-12T15:00:00Z","held_slots":[1]},
+			{"holder":"unknown","held_slots":[0,2]}
 		]}`, string(data))
 
 	row := monitorTextRow(out.Hosts[0], config.ThresholdConfig{})

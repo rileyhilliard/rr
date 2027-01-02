@@ -39,7 +39,7 @@ When the host's lock is held, rr emits one `waiting` event before it waits, nami
 
 That's a single host (the only candidate, or picked with `--host`/`--tag`), which waits up to `lock.timeout`. With several hosts all locked, the same details come on a `connect` `waiting` event with no `host`, and rr cycles through the hosts for up to `lock.wait_timeout`. Either wait ends with the lock, a `LOCK_HELD` error on timeout, or `INTERRUPTED` (exit 130) if rr is stopped with Ctrl+C or SIGTERM. Waiting runs queue, and the one that has waited longest goes next. `rr ps` shows the queue.
 
-On a host with `slots`, `holders` has an entry for every run there, each with its `slots`. `details.reason` says why this run can't join them, and `details.slots` how many slots the host has:
+On a host with `slots`, `holders` has an entry for every run there, each with the numbers of its slots in `held_slots`. `details.reason` says why this run can't join them, and `details.slots` how many slots the host has:
 
 | `reason` | The run waits because |
 |----------|-----------------------|
@@ -49,6 +49,7 @@ On a host with `slots`, `holders` has an entry for every run there, each with it
 | `slots_value` | The host is shared at another `slots` number than this machine has for it |
 | `exclusive` | This run needs the whole host |
 | `line` | A run ahead of it goes first |
+| `lock_busy` | A process on the host has been changing the lock for too long. If the wait times out, the error names the process and its file |
 
 With several hosts, `details.hosts[]` of the `connect` `waiting` event has the `host`, `reason` and `slots` of each one.
 
@@ -191,7 +192,7 @@ A parallel run's `timing` has the five numbers per host, and when each subtask s
 
 During a parallel run, sync notices (`invalidated`, `warn`, `pruned`) carry the top-level `host` that synced. A host syncs before its first subtask, and again only if another run synced over the directory in between. `setup` runs again with it. Subtask `pull:` runs as soon as that subtask ends, pass or fail, and emits `pull` phase events with `host` and `details.task`. A failed pull is a `pull` `failed` event, with `details.error` (the same shape as an error envelope's `error`), and doesn't change the exit code. Ctrl+C during a pull exits 130 with no result event.
 
-A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the ones that hold it now. Nothing is wrong and there's nothing to do.
+A `lock` `yielded` event means other runs were waiting for that `host`, so they go first and this run takes the host back after them. `details.holders` has the ones that hold it now, and last the one that goes next, without `held_slots` until it has the host. Nothing is wrong and there's nothing to do.
 
 ## Informational Commands (JSON Envelope)
 

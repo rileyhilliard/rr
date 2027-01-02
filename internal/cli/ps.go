@@ -78,7 +78,7 @@ type PsRun struct {
 // be read has only its slots, and pid 0.
 type PsHolder struct {
 	PsRun
-	Slots []int `json:"slots"` // 0 alone for a run with the whole host
+	Slots []int `json:"held_slots"` // 0 alone for a run with the whole host
 }
 
 // PsWaitingRun is a run in a host's queue.

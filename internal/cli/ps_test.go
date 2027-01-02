@@ -231,7 +231,7 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 			},
 			want: `{"name":"dev","status":"busy","waiting":[],"slots":1,"free_slots":0,
 				"holder":{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":192,"same_machine":false},
-				"holders":[{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":192,"same_machine":false,"slots":[0]}]}`,
+				"holders":[{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":192,"same_machine":false,"held_slots":[0]}]}`,
 		},
 		{
 			name: "a lock from an older rr has no dir",
@@ -240,7 +240,7 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 			},
 			want: `{"name":"dev","status":"busy","waiting":[],"slots":1,"free_slots":0,
 				"holder":{"user":"sam","hostname":"desk","command":"rr test","pid":41,"age_s":5,"same_machine":false},
-				"holders":[{"user":"sam","hostname":"desk","command":"rr test","pid":41,"age_s":5,"same_machine":false,"slots":[0]}]}`,
+				"holders":[{"user":"sam","hostname":"desk","command":"rr test","pid":41,"age_s":5,"same_machine":false,"held_slots":[0]}]}`,
 		},
 		{
 			name: "a lock without a readable holder is still held",
@@ -284,7 +284,7 @@ func TestPs_ReportsHolderAndQueue(t *testing.T) {
 			},
 			want: `{"name":"dev","status":"busy","slots":1,"free_slots":0,
 				"holder":{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":300,"same_machine":false},
-				"holders":[{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":300,"same_machine":false,"slots":[0]}],
+				"holders":[{"user":"sam","hostname":"desk","command":"rr test","dir":"~/rr/app","pid":41,"age_s":300,"same_machine":false,"held_slots":[0]}],
 				"waiting":[
 					{"user":"ada","hostname":"mini","command":"rr lint","dir":"~/rr/web","pid":11,"age_s":90,"same_machine":false,"resuming":false,"exclusive":true},
 					{"pid":12,"age_s":60,"same_machine":false,"resuming":false,"exclusive":true},
@@ -365,7 +365,7 @@ func TestPs_HostWithSlots(t *testing.T) {
 	newer := slotHolder{pid: 42, dir: "/srv/rr/b", since: 60 * time.Second, slots: []int{0, 2}}
 	const olderJSON = `"user":"sam","hostname":"desk","command":"run 41","dir":"/srv/rr/a","pid":41,"age_s":300,"same_machine":false`
 	const newerJSON = `"user":"sam","hostname":"desk","command":"run 42","dir":"/srv/rr/b","pid":42,"age_s":60,"same_machine":false`
-	const bothJSON = `"status":"busy","holder":{` + olderJSON + `},"holders":[{` + olderJSON + `,"slots":[1]},{` + newerJSON + `,"slots":[0,2]}]`
+	const bothJSON = `"status":"busy","holder":{` + olderJSON + `},"holders":[{` + olderJSON + `,"held_slots":[1]},{` + newerJSON + `,"held_slots":[0,2]}]`
 
 	tests := []struct {
 		name  string
@@ -384,7 +384,7 @@ func TestPs_HostWithSlots(t *testing.T) {
 			},
 			want: `{"name":"dev","status":"busy","slots":1,"free_slots":0,"waiting":[],
 				"holder":{"user":"sam","hostname":"desk","command":"bench","pid":41,"same_machine":false},
-				"holders":[{"user":"sam","hostname":"desk","command":"bench","pid":41,"same_machine":false,"slots":[0]}]}`,
+				"holders":[{"user":"sam","hostname":"desk","command":"bench","pid":41,"same_machine":false,"held_slots":[0]}]}`,
 		},
 		{
 			name:  "two runs share it",
@@ -483,7 +483,7 @@ func TestPs_UnreadableQueueKeepsTheHolder(t *testing.T) {
 		"name": "dev", "status": "busy", "waiting": []any{}, "slots": 1.0, "free_slots": 0.0,
 		"holder": map[string]any{"user": "sam", "hostname": "desk", "command": "rr test", "pid": 41.0, "same_machine": false},
 		"holders": []any{map[string]any{
-			"user": "sam", "hostname": "desk", "command": "rr test", "pid": 41.0, "same_machine": false, "slots": []any{0.0},
+			"user": "sam", "hostname": "desk", "command": "rr test", "pid": 41.0, "same_machine": false, "held_slots": []any{0.0},
 		}},
 	}, hosts[0])
 

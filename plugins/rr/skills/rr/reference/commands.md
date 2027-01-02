@@ -193,11 +193,11 @@ To follow hosts over time, use `--json` and not a loop around `--once`: it logs 
 A watch writes one line to stdout per interval (default `5s`, at least `2s`) and stops after `--for` (default `30m`):
 
 ```json
-{"type":"reading","timestamp":"2026-01-15T10:30:05Z","hosts":[{"name":"mini","online":true,"cpu":{"percent":42.5,"cores":8},"ram":{"percent":25},"lock":{"holder":"me@laptop","command":"go test ./...","slots":1,"slots_used":1,"runs":[{"holder":"me@laptop","command":"go test ./...","slots":[0]}]}},{"name":"dev","late":true}]}
+{"type":"reading","timestamp":"2026-01-15T10:30:05Z","hosts":[{"name":"mini","online":true,"cpu":{"percent":42.5,"cores":8},"ram":{"percent":25},"lock":{"holder":"me@laptop","command":"go test ./...","slots":1,"used_slots":1,"runs":[{"holder":"me@laptop","command":"go test ./...","held_slots":[0]}]}},{"name":"dev","late":true}]}
 {"type":"end","reason":"time_up","readings":120}
 ```
 
-- `lock` describes the longest-running run on the host. It also has `slots` (how many the host has while these runs use it), `slots_used` and `runs[]`, one entry per run with `holder`, `command`, `started` and `slots`. A run with the whole host has `slots: [0]` of 1.
+- `lock` describes the longest-running run on the host. It also has `slots` (how many the host has while these runs use it), `used_slots` (how many are taken) and `runs[]`, one entry per run with `holder`, `command`, `started` and `held_slots`, the numbers of its slots. A run with the whole host has `held_slots: [0]`, and `slots` is 1.
 - `late: true` means the host's sample wasn't back in time. It comes in the next reading.
 - `online: false` comes with an `error`. rr asks the host again for the next reading.
 - `reason` is `time_up` (exit 0), `stopped` for Ctrl+C or SIGTERM (exit 130), or `no_hosts` when no host ever answered (exit 1, with the `error` in this line).
@@ -296,7 +296,7 @@ rr unlock dev-box --slot 1  # Only the run in slot 1, on a host that several sha
 rr unlock --all        # The project's hosts (all global hosts outside a project)
 ```
 
-Without `--slot` it releases every run on the host. `released[]` in the result lists them, each with `user`, `hostname`, `command`, `dir` and `slots`. `--slot` needs one host, so it can't be combined with `--all`. `rr ps` shows each run's slot. A slot that no run has is reported as `not_locked`, with the ones that are taken in `slots_in_use`, and exits 0.
+Without `--slot` it releases every run on the host. `released[]` in the result lists them, each with `user`, `hostname`, `command`, `dir` and `held_slots`. `--slot` needs one host, so it can't be combined with `--all`. `rr ps` shows each run's slot. A slot that no run has is reported as `not_locked`, with the ones that are taken in `held_slots`, and exits 0.
 
 ### `rr ps`
 
@@ -313,7 +313,7 @@ On a host with `slots`, several runs can hold it:
 
 | Field | Meaning |
 |-------|---------|
-| `holders[]` | Every run on the host, longest-running first. Same fields as `holder`, plus `slots`, the slots it has |
+| `holders[]` | Every run on the host, longest-running first. Same fields as `holder`, plus `held_slots`, the numbers of the slots it has |
 | `holder` | The first of them |
 | `slots` | How many slots the host has now, 1 while an exclusive run has it. This machine's setting when the host is free |
 | `free_slots` | How many a new run from this machine and directory could take now. 0 when another run uses the directory, when a waiting run needs the host empty, or when the host is shared at another `slots` number |

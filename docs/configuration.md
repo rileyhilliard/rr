@@ -663,7 +663,7 @@ A parallel or sharded run doesn't keep a host for its whole length:
 - A host with nothing left to run is released right away, even if other hosts are still busy.
 - On a host with [`slots`](#running-several-things-on-one-host), a waiting run often just takes a free one. If there's none, this run gives one back after a subtask, and lets go of the whole host only for a run that needs it empty.
 
-When a run lets others in, it emits a `lock` `yielded` event. Its `holders` are the runs that have the host by then, and the one that goes next if it hasn't started yet. That one comes last and has no `slots`. `--pretty` prints a line instead. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host, even if the host has free slots.
+When a run lets others in, it emits a `lock` `yielded` event. Its `holders` are the runs that have the host by then, and the one that goes next if it hasn't started yet. That one comes last and has no `held_slots`. `--pretty` prints a line instead. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host, even if the host has free slots.
 
 A single command holds its host, or its slot, until it ends. If a suite takes minutes and blocks others, split it with [`shards`](#sharded-task).
 

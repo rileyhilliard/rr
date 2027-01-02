@@ -44,8 +44,8 @@ func TestUnlock_WhatItReleases(t *testing.T) {
 	oneRun := func(t *testing.T, lockBase string) {
 		writeHolder(t, lockBase, `{"user":"sam","hostname":"desk","command":"bench","dir":"/srv/rr/a","pid":40}`)
 	}
-	const run41 = `{"user":"sam","hostname":"desk","command":"run 41","dir":"/srv/rr/a","slots":[1]}`
-	const run42 = `{"user":"sam","hostname":"desk","command":"run 42","dir":"/srv/rr/b","slots":[0,2]}`
+	const run41 = `{"user":"sam","hostname":"desk","command":"run 41","dir":"/srv/rr/a","held_slots":[1]}`
+	const run42 = `{"user":"sam","hostname":"desk","command":"run 42","dir":"/srv/rr/b","held_slots":[0,2]}`
 	const describes41 = "'run 41' held by sam@desk (pid 41, started X ago)"
 	const describes42 = "'run 42' held by sam@desk (pid 42, started X ago)"
 
@@ -72,21 +72,21 @@ func TestUnlock_WhatItReleases(t *testing.T) {
 		},
 		{
 			name: "a slot that no run has", setup: twoRuns, args: []string{"dev", "--slot", "3"},
-			want:   `{"host":"dev","status":"not_locked","slots_in_use":[0,1,2]}`,
+			want:   `{"host":"dev","status":"not_locked","held_slots":[0,1,2]}`,
 			pretty: "◇ dev: no run has slot 3 (in use: 0, 1, 2)\n",
 			left:   []float64{41, 42},
 		},
 		{
 			name: "a run with the whole host", setup: oneRun, args: []string{"dev"},
 			want: `{"host":"dev","status":"released","holder":"'bench' held by sam@desk (pid 40)",
-				"released":[{"user":"sam","hostname":"desk","command":"bench","dir":"/srv/rr/a","slots":[0]}]}`,
+				"released":[{"user":"sam","hostname":"desk","command":"bench","dir":"/srv/rr/a","held_slots":[0]}]}`,
 			pretty: "◉ dev: lock released (was held by 'bench' held by sam@desk (pid 40))\n",
 			left:   []float64{},
 		},
 		{
 			name: "slot 0 of a run with the whole host", setup: oneRun, args: []string{"dev", "--slot", "0"},
 			want: `{"host":"dev","status":"released","holder":"'bench' held by sam@desk (pid 40)",
-				"released":[{"user":"sam","hostname":"desk","command":"bench","dir":"/srv/rr/a","slots":[0]}]}`,
+				"released":[{"user":"sam","hostname":"desk","command":"bench","dir":"/srv/rr/a","held_slots":[0]}]}`,
 			pretty: "◉ dev: slot 0 released (was held by 'bench' held by sam@desk (pid 40))\n",
 			left:   []float64{},
 		},
@@ -95,7 +95,7 @@ func TestUnlock_WhatItReleases(t *testing.T) {
 			setup: func(t *testing.T, lockBase string) {
 				require.NoError(t, os.MkdirAll(filepath.Join(lockBase, "rr.lock"), 0o755))
 			},
-			want:   `{"host":"dev","status":"released","holder":"unknown","released":[{"slots":[0]}]}`,
+			want:   `{"host":"dev","status":"released","holder":"unknown","released":[{"held_slots":[0]}]}`,
 			pretty: "◉ dev: lock released\n",
 			left:   []float64{},
 		},

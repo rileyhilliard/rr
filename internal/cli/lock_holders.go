@@ -19,7 +19,7 @@ type lockHolderDetail struct {
 	Command     string  `json:"command,omitempty"`
 	AgeS        float64 `json:"age_s,omitempty"`
 	SameMachine bool    `json:"same_machine"`
-	Slots       []int   `json:"slots,omitempty"` // empty where hosts have no slots, or when unknown
+	Slots       []int   `json:"held_slots,omitempty"` // empty where hosts have no slots, or when unknown
 }
 
 // MarshalJSON leaves same_machine out for a holder whose lock info couldn't

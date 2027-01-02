@@ -103,7 +103,7 @@ type MonitorLockOutput struct {
 	// Slots is how many runs can have the host while these do, 1 when one run
 	// has all of it, and SlotsUsed how many of them are taken.
 	Slots     int                    `json:"slots,omitempty"`
-	SlotsUsed int                    `json:"slots_used,omitempty"`
+	SlotsUsed int                    `json:"used_slots,omitempty"`
 	Runs      []MonitorLockRunOutput `json:"runs,omitempty"`
 }
 
@@ -113,7 +113,7 @@ type MonitorLockRunOutput struct {
 	Holder  string `json:"holder"`
 	Command string `json:"command,omitempty"`
 	Started string `json:"started,omitempty"`
-	Slots   []int  `json:"slots"`
+	Slots   []int  `json:"held_slots"`
 }
 
 // MonitorSystemInfo reports OS identity and uptime.

@@ -21,7 +21,7 @@ type slotPsHost struct {
 	Holders []struct {
 		Dir         string `json:"dir"`
 		SameMachine bool   `json:"same_machine"`
-		Slots       []int  `json:"slots"`
+		Slots       []int  `json:"held_slots"`
 	} `json:"holders"`
 	Slots     int `json:"slots"`
 	FreeSlots int `json:"free_slots"`

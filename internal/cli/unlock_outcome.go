@@ -21,7 +21,7 @@ type hostUnlockOutcome struct {
 	Released []releasedRun `json:"released,omitempty"` // longest-running first
 	// SlotsInUse is set when the host has a lock, but no run has the slot that
 	// was asked for.
-	SlotsInUse *[]int `json:"slots_in_use,omitempty"`
+	SlotsInUse *[]int `json:"held_slots,omitempty"`
 	Error      string `json:"error,omitempty"`
 
 	failure string // error code of a failed unlock
@@ -35,7 +35,7 @@ type releasedRun struct {
 	Hostname string `json:"hostname,omitempty"`
 	Command  string `json:"command,omitempty"`
 	Dir      string `json:"dir,omitempty"`
-	Slots    []int  `json:"slots"`
+	Slots    []int  `json:"held_slots"`
 
 	description string // as in "'rr test' held by sam@desk (pid 41)"
 }

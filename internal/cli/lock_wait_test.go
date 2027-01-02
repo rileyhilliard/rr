@@ -100,7 +100,7 @@ func TestLockWaitNotice_EventDetails(t *testing.T) {
 	sam := map[string]any{"host": "box", "user": "sam", "pid": 7.0, "command": "pytest", "same_machine": false}
 	with := func(holder map[string]any, slots ...any) map[string]any {
 		holder = maps.Clone(holder)
-		holder["slots"] = slots
+		holder["held_slots"] = slots
 		return holder
 	}
 	kim := map[string]any{"host": "box", "user": "kim", "pid": 7.0, "command": "make", "same_machine": false}
@@ -139,7 +139,7 @@ func TestLockWaitNotice_EventDetails(t *testing.T) {
 		}},
 		{"a run on a shared host can't be read", lock.Wait{Reason: lock.WaitFull, Holders: []lock.Holding{{Slots: []int{0, 1}}}, Slots: 2, Wants: 2}, map[string]any{
 			"message": "Waiting up to 5m0s for a free slot on box, which has all 2 in use: holder unknown",
-			"holders": []any{map[string]any{"host": "box", "slots": []any{0.0, 1.0}}}, "reason": "full", "slots": 2.0,
+			"holders": []any{map[string]any{"host": "box", "held_slots": []any{0.0, 1.0}}}, "reason": "full", "slots": 2.0,
 		}},
 		{"in line for a free host", lock.Wait{Reason: lock.WaitInLine, Wants: 3, HostSlots: 3, Ahead: []lock.QueuedRun{bench}}, map[string]any{
 			"message": "Waiting up to 5m0s for its turn on box, because 'make bench' by lee@far-away (pid 9) is ahead in line and needs the host to itself",

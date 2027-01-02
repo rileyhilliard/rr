@@ -58,7 +58,7 @@ func TestWaitForSeveralHosts_Words(t *testing.T) {
 	holder := func(hostName, user, command string, slots ...any) map[string]any {
 		h := map[string]any{"host": hostName, "user": user, "pid": 7.0, "command": command, "same_machine": false}
 		if len(slots) > 0 {
-			h["slots"] = slots
+			h["held_slots"] = slots
 		}
 		return h
 	}

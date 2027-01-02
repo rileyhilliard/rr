@@ -316,7 +316,7 @@ func TestTryHosts_ExclusiveRunWaitsForSharedHosts(t *testing.T) {
 		var holders [][]any
 		for _, h := range waiting[0].Details["holders"].([]any) {
 			holder := h.(map[string]any)
-			holders = append(holders, []any{holder["host"], holder["command"], holder["slots"]})
+			holders = append(holders, []any{holder["host"], holder["command"], holder["held_slots"]})
 		}
 		assert.Equal(t, [][]any{
 			{"one", "run in /rr/a", []any{0.0}},

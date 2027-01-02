@@ -1189,7 +1189,7 @@ test_slots_body() {
     lh_assert_contains "slots: ps has the capacity" "$out" '"slots": 2'
     lh_assert_contains "slots: ps has no free slot" "$out" '"free_slots": 0'
     lh "$LH_ROOT/c" monitor --once --json > "$out" 2>&1
-    lh_assert_contains "slots: monitor counts both runs" "$out" '"slots_used": 2'
+    lh_assert_contains "slots: monitor counts both runs" "$out" '"used_slots": 2'
     slots_wait "slots: three runs succeed"
     slots_assert_order "slots: two overlap and the third comes after one" "start a,start b,end a,start c,end c,end b"
     lh_assert_line "slots: the first has slot 0 of 2" "$marker" '^start a 0/2$'
