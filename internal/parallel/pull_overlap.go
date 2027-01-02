@@ -1,6 +1,7 @@
 package parallel
 
 import (
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,6 +19,14 @@ import (
 // wildcards start the part of a pull path that the host's shell expands.
 const wildcards = "*?["
 
+// pullSource is a pull's path in the project directory, as sourcesOverlap compares
+// it. Every pull path is in there, also one that begins with / or ~.
+type pullSource struct {
+	anywhere bool   // it leads to a place that can't be compared
+	fixed    string // folded, cleaned, up to the first wildcard; "" for the whole project directory
+	isGlob   bool   // a wildcard follows
+}
+
 // pullsOverlap reports whether a file could belong to both of two tasks' pulls. A
 // path without a wildcard stands for itself and everything inside it. One with a
 // wildcard stands for everything that begins with the text before it.
@@ -32,93 +41,107 @@ func pullsOverlap(a, b []pullSource) bool {
 	return false
 }
 
-// pullSource is a pull's path on the host, as sourcesOverlap compares it.
-type pullSource struct {
-	root   string // where the path starts: "/", a home such as "~", or "" for the project directory
-	fixed  string // folded, cleaned, up to the first wildcard; "" for the whole project directory
-	isGlob bool   // a wildcard follows
-}
-
 // pullSources is where items are pulled from. projectDir is the project on this
-// machine, which has the same symlinks as the synced one.
+// machine, which has the same symlinks as the synced one, or "" for the current
+// directory.
 func pullSources(items []config.PullItem, projectDir string) []pullSource {
+	links := projectLinks{root: projectDir}
+	if projectDir == "" {
+		links.root = "."
+	}
 	sources := make([]pullSource, len(items))
 	for i := range items {
-		sources[i] = parsePullSource(items[i].Src, projectDir)
+		sources[i] = links.source(items[i].Src)
 	}
 	return sources
 }
 
-func parsePullSource(src, projectDir string) pullSource {
-	source := pullSource{}
+// projectLinks finds out where paths in the project at root lead through its symlinks.
+type projectLinks struct{ root string }
+
+func (l projectLinks) source(src string) pullSource {
 	// A wildcard can be in the middle of a name, and only what's before that
 	// name can be cleaned.
-	dir, name := src, ""
-	if i := strings.IndexAny(src, wildcards); i >= 0 {
-		source.isGlob = true
+	dir, name, rest := src, "", ""
+	i := strings.IndexAny(src, wildcards)
+	if i >= 0 {
 		dir, name = path.Split(src[:i])
+		rest = src[i:]
 	}
-	if !strings.HasPrefix(src, "/") && !strings.HasPrefix(src, "~") {
-		dir = followLinks(projectDir, dir)
+	dir, ok := l.follow(dir)
+	source := pullSource{fixed: util.FoldPath(path.Join(dir, name)), isGlob: i >= 0}
+	if source.isGlob && name == "" && dir != "" {
+		source.fixed += "/"
 	}
-	dir, name = util.FoldPath(path.Clean(dir)), util.FoldPath(name)
-	switch {
-	case dir == ".":
-		source.fixed = name
-	case source.isGlob && dir != "/":
-		source.fixed = dir + "/" + name
-	default:
-		source.fixed = dir + name
-	}
-	switch {
-	case strings.HasPrefix(source.fixed, "/"):
-		source.root = "/"
-	case strings.HasPrefix(source.fixed, "~"):
-		source.root, _, _ = strings.Cut(source.fixed, "/")
-	}
+	source.anywhere = !ok || source.isGlob && l.matchLeaves(source.fixed, dir, name+rest)
 	return source
 }
 
-// maxLinks is how many symlinks followLinks goes through, since they can form a
-// circle.
+// matchLeaves reports whether something that the wildcards in pattern match in dir
+// could be a symlink to what doesn't begin with fixed. Every name with a wildcard
+// counts as one with * in the wildcard's place.
+func (l projectLinks) matchLeaves(fixed, dir, pattern string) bool {
+	if strings.Contains(pattern, "**") { // zsh goes any number of directories down
+		_, err := os.Stat(filepath.Join(l.root, dir))
+		return err == nil
+	}
+	for _, name := range strings.Split(pattern, "/") {
+		if name == ".." {
+			return true
+		}
+		if i := strings.IndexAny(name, wildcards); i >= 0 {
+			name = name[:i] + "*"
+		}
+		dir = path.Join(dir, name)
+		matches, err := fs.Glob(os.DirFS(l.root), dir)
+		if err != nil {
+			return true
+		}
+		for _, match := range matches {
+			if target, ok := l.follow(match); !ok || !strings.HasPrefix(util.FoldPath(target), fixed) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// maxLinks is how many symlinks follow goes through, since they can form a circle.
 const maxLinks = 40
 
-// followLinks is the path rel in root with its symlinks replaced by what they point
-// to. That doesn't have to exist, since reports are often only on the host. A link
-// to an absolute path makes the result absolute.
-func followLinks(root, rel string) string {
+// follow is the path rel with its symlinks replaced by what they point to, and ""
+// for the project directory. That doesn't have to exist, since reports are often
+// only on the host. It isn't ok when it leads out of the project, or to an absolute
+// path: where that is depends on the machine.
+func (l projectLinks) follow(rel string) (target string, ok bool) {
 	done, left := "", strings.Split(rel, "/")
 	for links := 0; len(left) > 0; {
 		next := path.Join(done, left[0])
 		left = left[1:]
+		if next == ".." || strings.HasPrefix(next, "../") {
+			return "", false
+		}
 		if next == "" || next == "." { // root itself can be a link, which doesn't matter
+			done = ""
+			continue
+		}
+		link, err := os.Readlink(filepath.Join(l.root, next))
+		if err != nil {
 			done = next
 			continue
 		}
-		target, err := os.Readlink(filepath.Join(root, next))
-		switch {
-		case err != nil || links == maxLinks:
-			done = next
-		case path.IsAbs(target):
-			return path.Join(append([]string{target}, left...)...)
-		default:
-			links++
-			left = append(strings.Split(target, "/"), left...)
+		if links++; links > maxLinks || path.IsAbs(link) {
+			return "", false
 		}
+		left = append(strings.Split(link, "/"), left...)
 	}
-	return done
-}
-
-// leavesProject reports whether the path goes up out of the directory it starts
-// in, so that it could end up anywhere.
-func (p pullSource) leavesProject() bool {
-	return p.fixed == ".." || strings.HasPrefix(p.fixed, "../")
+	return done, true
 }
 
 func sourcesOverlap(a, b pullSource) bool {
 	switch {
-	case a.root != b.root || a.leavesProject() || b.leavesProject():
-		return true // the project directory could be anywhere under the other root
+	case a.anywhere || b.anywhere:
+		return true
 	case a.isGlob && b.isGlob:
 		return strings.HasPrefix(a.fixed, b.fixed) || strings.HasPrefix(b.fixed, a.fixed)
 	case a.isGlob:

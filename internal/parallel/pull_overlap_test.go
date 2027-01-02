@@ -43,14 +43,14 @@ func TestPullsOverlap(t *testing.T) {
 		{"wildcard after ./", "./reports/*.xml", "reports/a.xml", true},
 		{"wildcard at the start", "*.xml", "coverage/a.out", true},
 
-		{"absolute against relative", "/srv/app/report.xml", "report.xml", true},
-		{"home against relative", "~/app/report.xml", "report.xml", true},
-		{"home against absolute", "~/report.xml", "/tmp/out.xml", true},
-		{"two absolute files", "/tmp/a.xml", "/tmp/b.xml", false},
-		{"absolute file in a pulled directory", "/tmp/out/", "/tmp/out/a.xml", true},
-		{"two files in the home directory", "~/a.xml", "~/b.xml", false},
-		{"root with a wildcard", "/*.xml", "/tmp/b.xml", true},
+		// Every path is in the project directory on the host.
+		{"leading slash", "/out/report.xml", "out/report.xml", true},
+		{"leading slash and another file", "/tmp/a.xml", "tmp/b.xml", false},
+		{"two files in a directory named ~", "~/a.xml", "~/b.xml", false},
+		{"leading slash with a wildcard", "/*.xml", "/tmp/b.xml", true},
 		{"out of the project and back", "../app/report.xml", "report.xml", true},
+		{"up after a wildcard", "a/*/../../report.xml", "report.xml", true},
+		{"any number of directories down", "reports/1/**/*.xml", "reports/2/**/*.xml", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,12 +86,17 @@ func TestPullsOverlap_ThroughSymlinks(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "link-to-project")
 	require.NoError(t, os.Symlink(t.TempDir(), project))
 	require.NoError(t, os.MkdirAll(filepath.Join(project, "out", "web"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "out", "1"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, "out", "2"), 0o755))
 	for name, target := range map[string]string{
 		"current":      "reports", // which is only on the host
 		"latest":       "current",
 		"out/web/up":   "../../reports",
 		"report.xml":   "reports/a.xml",
 		"elsewhere":    "/srv/reports",
+		"elsewhere-2":  "/srv/other",
+		"out/1/last":   "run-3",
+		"out/2/shared": "../../reports",
 		"circle":       "circle",
 		"out/Current2": "../current",
 	} {
@@ -112,7 +117,18 @@ func TestPullsOverlap_ThroughSymlinks(t *testing.T) {
 		{"two wildcards", "reports/web-*.xml", "current/api-*.xml", false},
 		{"up from a link", "other/a.xml", "current/../other/a.xml", true},
 		{"link out of the project, which could lead anywhere", "reports/a.xml", "elsewhere/a.xml", true},
-		{"circle", "reports/a.xml", "circle/a.xml", false},
+		{"two links to absolute paths, which could be links themselves", "elsewhere/a.xml", "elsewhere-2/a.xml", true},
+		{"leading slash before a link", "/current/a.xml", "reports/a.xml", true},
+		{"circle", "reports/a.xml", "circle/a.xml", true},
+
+		{"wildcard that matches a link", "cur*/a.xml", "reports/a.xml", true},
+		{"set that matches a link", "[!x]urrent/a.xml", "reports/a.xml", true},
+		{"wildcard that matches a linked file", "repor?.xml", "reports/a.xml", true},
+		{"link below a wildcard", "out/*/up/a.xml", "reports/a.xml", true},
+		{"wildcard that matches links below another", "out/*/sh*/a.xml", "reports/a.xml", true},
+		{"wildcard over a link that stays there", "out/1/*", "out/web/a.xml", false},
+		{"wildcard that matches no link", "out/w*/a.xml", "reports/a.xml", false},
+		{"links any number of directories down", "out/**/a.xml", "reports/a.xml", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

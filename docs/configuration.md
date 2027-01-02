@@ -897,7 +897,7 @@ A command with `{shard}` in it has to say the whole split itself, so this one sp
 
 **Pulled files.** rr won't run two subtasks at once on a host when their `pull:` paths could be the same files, since it could fetch a report that's half written. It warns when that held a subtask back. `{shard}` and `{shards}` work in a `pull:`, in `src` and `dest`, so each shard can have a path of its own. Put `{shard}` before the first wildcard, because rr only compares the paths up to there: `reports/{shard}/*.xml` lets shards overlap, and `reports/*-{shard}.xml` doesn't.
 
-rr follows the symlinks that are in your project, but doesn't look for ones that exist only on the host. It also can't see a file that two subtasks write and neither pulls. Name it after the shard or the slot.
+rr follows the symlinks that are in your project when the run starts. A path that goes through a link to an absolute path, or has a wildcard that matches a link to somewhere else, counts as one that could be any file. rr doesn't look for links that exist only on the host. It also can't see a file that two subtasks write and neither pulls. Name it after the shard or the slot.
 
 `--repeat` runs the same command many times in one directory, so its repeats overlap too. Add `--exclusive` if the command can't run beside itself. A task's `pull:` isn't fetched with `--repeat`. Repeats of a task that has one take turns on a host, so that they don't overwrite each other's files.
 
@@ -1754,8 +1754,7 @@ Fields that accept durations use Go's duration format:
 | "host 'X' needs a 'dir'" | Add `dir:` to the host in global config |
 | "host 'X' can't set both 'local: true' and 'ssh'" | A local host runs on this machine. Remove `ssh:`, or remove `local: true` for a remote host |
 | "host 'X' is local, so it runs in the project directory and can't set 'dir'" | Remove `dir:` from the local host |
-| "'hosts[X]' slots is 2.5, but it needs to be a whole number from 1 to 1000" | Write `slots` as a whole number, such as `2` |
-| "host 'X' has slots: 0, but it needs to be a whole number from 1 to 1000" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
+| "'hosts[X]' slots is 0, but it needs to be a whole number from 1 to 1000" | Set `slots` to how many runs may use the host at once, or remove it for one at a time |
 | "host 'X' has slots: 2 and a '..' in its dir (...)" | Write `dir` without `..`. After a symlink it can mean two different directories, and then two runs could use the same one at once |
 | "task 'X' has exclusive_with_args but isn't exclusive" | Add `exclusive: true`. Without it the task shares its host anyway |
 | "'tasks[X]' exclusive is 2, but it needs to be true or false" | `exclusive` takes the whole host or none of it. To let fewer runs share a host, lower its `slots` |

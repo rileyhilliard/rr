@@ -225,7 +225,7 @@ func (o *Orchestrator) warnKeptApart() {
 		return
 	}
 	o.warnPulls.Do(func() {
-		msg := fmt.Sprintf("%s can't run beside another subtask on its host, because its pull: fetches the same files. "+
+		msg := fmt.Sprintf("%s can't run beside another subtask on its host, because its pull: could fetch the same files. "+
 			"Give each subtask paths of its own to run them together. Shards can have {shard} in the path.", task)
 		o.outputMgr.Warn(msg)
 		if o.config.OnPullsOverlap != nil {

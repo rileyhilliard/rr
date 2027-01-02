@@ -461,7 +461,7 @@ func TestLanes_PullsOfTheSameFilesStayApart(t *testing.T) {
 	f.projectRoot = f.hosts["a"].Dir
 	report := filepath.Join(f.projectRoot, "report.txt")
 	require.NoError(t, os.Symlink(".", filepath.Join(f.projectRoot, "latest")))
-	tasks := []TaskInfo{pulling("one", "report.txt"), pulling("two", "./report.txt"), pulling("three", "latest/report.txt"), {Name: "lint"}}
+	tasks := []TaskInfo{pulling("one", "report.txt"), pulling("two", "./report.txt"), pulling("three", "latest/report.txt"), pulling("four", "lat*/report.txt"), {Name: "lint"}}
 	for i := range tasks {
 		body := "sleep 0.1"
 		if len(tasks[i].Pull) > 0 {
@@ -486,10 +486,10 @@ func TestLanes_PullsOfTheSameFilesStayApart(t *testing.T) {
 		OnPullsOverlap: func(task, msg string) { warnings = append(warnings, task+": "+msg) },
 	}, []string{"a"}, tasks...)
 
-	require.Equal(t, 4, result.Passed)
-	assert.Equal(t, map[string]string{"one": "one", "two": "two", "three": "three"}, pulled)
+	require.Equal(t, 5, result.Passed)
+	assert.Equal(t, map[string]string{"one": "one", "two": "two", "three": "three", "four": "four"}, pulled)
 	assert.NotEmpty(t, log.check().beside["lint"], "a subtask without a pull runs beside them")
-	assert.Equal(t, []string{"two: two can't run beside another subtask on its host, because its pull: fetches the same files. " +
+	assert.Equal(t, []string{"two: two can't run beside another subtask on its host, because its pull: could fetch the same files. " +
 		"Give each subtask paths of its own to run them together. Shards can have {shard} in the path."}, warnings, "said once per run")
 }
 
