@@ -663,7 +663,7 @@ A parallel or sharded run doesn't keep a host for its whole length:
 - A host with nothing left to run is released right away, even if other hosts are still busy.
 - On a host with [`slots`](#running-several-things-on-one-host), a waiting run often just takes a free one. If there's none, this run gives one back after a subtask, and lets go of the whole host only for a run that needs it empty.
 
-When a run lets others in, it emits a `lock` `yielded` event with their details in `holders`. `--pretty` prints a line instead. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host, even if the host has free slots.
+When a run lets others in, it emits a `lock` `yielded` event. Its `holders` are the runs that have the host by then, and the one that goes next if it hasn't started yet. That one comes last and has no `slots`. `--pretty` prints a line instead. Two runs from the same directory share one remote directory, so the second one waits until the first is done with the host, even if the host has free slots.
 
 A single command holds its host, or its slot, until it ends. If a suite takes minutes and blocks others, split it with [`shards`](#sharded-task).
 
@@ -828,7 +828,7 @@ Runs use the same directory when:
 
 To let them overlap, give each its own directory: leave `worktree_isolation` on and use `${PROJECT}` in `dir`. On a [local host](#local-host) every checkout is its own directory already, also when one is inside the other, like a worktree in `.claude/worktrees`.
 
-Runs go in the order they arrived, except that a run that waits for its directory can be passed by runs from other directories. With several hosts, rr prefers one that nobody uses over a free slot on a busy one. `--tag` is the exception: rr takes the first host with that tag that it can connect to, and waits for it if it's busy, even when another one with the tag is free. The message for a waiting run says which of these it waits for, and who has the host.
+Runs go in the order they arrived, except that a run that waits for its directory can be passed by runs from other directories. With several hosts, rr prefers one that nobody uses over a free slot on a busy one. `--tag` is the exception: rr takes the first host with that tag that it can connect to, and waits for it if it's busy, even when another one with the tag is free. The message for a waiting run says which of these it waits for, and who has the host. When another run is ahead in line, it names that run and says if it needs the host to itself. `rr ps --pretty` marks such a run with "needs an empty host".
 
 Slots belong to the lock, so projects with different `lock.dir` values don't count each other's runs. Use the same `lock.dir` everywhere, or the default.
 

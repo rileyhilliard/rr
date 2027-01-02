@@ -49,11 +49,20 @@ func newHolderDetail(hostName string, info *lock.LockInfo, slots []int) lockHold
 	return d
 }
 
+// newWaitingDetail describes a run that waits for hostName. Its age counts from when
+// it joined the line.
+func newWaitingDetail(hostName string, run *lock.QueuedRun) lockHolderDetail {
+	return lockHolderDetail{
+		Host: hostName, User: run.User, Pid: run.PID, Command: run.Command,
+		AgeS: max(time.Since(run.Since).Round(time.Second).Seconds(), 0), SameMachine: run.SameMachine(),
+	}
+}
+
 // holderDetails lists every run that has one of these hosts, in the hosts' order.
 func holderDetails(lockedHosts []hostAttempt) []lockHolderDetail {
 	details := make([]lockHolderDetail, 0, len(lockedHosts))
-	for _, a := range lockedHosts {
-		details = append(details, waitHolders(a.hostName, a.wait)...)
+	for i := range lockedHosts {
+		details = append(details, waitHolders(lockedHosts[i].hostName, lockedHosts[i].wait)...)
 	}
 	return details
 }

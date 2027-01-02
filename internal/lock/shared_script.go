@@ -43,6 +43,10 @@ func onRun(cfg config.LockConfig, runDir string, holder []byte) string {
 		runDir, util.ShellQuote(path.Base(runDir)), util.ShellQuote(strings.TrimRight(string(holder), "\n")))
 }
 
+// lockIsOurs is shell that leaves the lock alone when this login user can't write
+// in it. It's another user's then, and only that user's runs can clear it.
+const lockIsOurs = `[ -w "$lock" ] || exit "$held"`
+
 // silentFor is a shell condition: the run $run gave its last sign of life longer
 // ago than staleAfter, or staleAfter isn't set.
 func silentFor(staleAfter time.Duration) string {
@@ -64,8 +68,7 @@ func silentFor(staleAfter time.Duration) string {
 //
 // must_claim_removal, which needs no mutex, is claim_removal for a command that
 // can't go on without (see removalGuardFunctions). It says on stderr what it waited
-// for: the mutex is the only thing a command can wait for without a word. Older
-// versions don't know the mutex but they do know this guard.
+// for. Older versions don't know the mutex but they do know this guard.
 //
 // being_removed prints something while an older rr may be about to take the lock
 // away because nobody touched it for long. Such an rr makes its guard first and

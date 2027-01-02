@@ -29,9 +29,9 @@ var (
 const mutexAgeTolerance = 5 * time.Second
 
 // withMutex is shell that runs script while holding the host's mutex, and exits
-// with script's exit code, or with exitMutexBusy, or with exitLockFailed when
-// the host can't make a mutex next to rr.lock. It works in dash, bash, zsh and
-// sh, with GNU and BSD tools.
+// with script's exit code, or with exitMutexBusy and who has the mutex on stderr
+// (see mutexHolder), or with exitLockFailed when the host can't make a mutex next
+// to rr.lock. It works in dash, bash, zsh and sh, with GNU and BSD tools.
 //
 // The mutex is a file rr.mutex.<n> next to rr.lock, hard-linked from a file
 // with the shell's pid in it. A guard counts as left behind, and the next number
@@ -84,6 +84,8 @@ exit $?`,
 // It starts at the highest, because that's the order in which they stay true: a
 // holder that deletes them puts a live guard at 1 first.
 //
+// mutex_say_held says on stderr who has the mutex (see mutexHolder).
+//
 // mutex_release frees the mutex. When there were left-behind guards below its
 // own it deletes them first. To keep everyone out meanwhile, it puts a link to
 // its own guard in place of number 1, and removes that last. Only a holder may do
@@ -133,6 +135,11 @@ mutex_check_links() {
 	ln "$mutex_mine" "$mutex_mine.link" || [ ! -e "$mutex_mine" ] || { echo "cannot make hard links in $base" >&2; exit "$mutex_failed"; }
 	rm -f "$mutex_mine.link"
 }
+mutex_say_held() {
+	mutex_owner=$(cat "$mutex_guard" 2>/dev/null); mutex_owner=${mutex_owner%% *}
+	case "$mutex_owner" in (''|*[!0-9]*) mutex_owner=0;; esac
+	printf '` + mutexHeldPrefix + `%s %s\n' "$mutex_owner" "$mutex_guard" >&2
+}
 mutex_lock() {
 	mutex_since=$(date +%s)
 	while :; do
@@ -148,7 +155,7 @@ mutex_lock() {
 			mutex_check_links
 		fi
 		mutex_waited=$(($(date +%s) - mutex_since))
-		if [ "$mutex_waited" -lt 0 ] || [ "$mutex_waited" -ge "$mutex_wait" ]; then exit "$mutex_busy"; fi
+		if [ "$mutex_waited" -lt 0 ] || [ "$mutex_waited" -ge "$mutex_wait" ]; then mutex_say_held; exit "$mutex_busy"; fi
 		sleep 0.05 2>/dev/null || sleep 1
 	done
 }

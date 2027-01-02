@@ -3,75 +3,14 @@ package lock
 // How a run gets a host: one try at it, and the wait that repeats tries.
 
 import (
+	stderrors "errors"
 	"path/filepath"
 	"time"
 
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
-	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/pkg/sshutil"
 )
-
-// bid is a run that wants a host, and how it wants it.
-type bid struct {
-	conn      *host.Connection
-	info      *LockInfo // the run. Started is set when it gets the host
-	slots     int       // it shares a host that has this many; 0 when it needs all of it
-	exclusive bool      // it needs all of it because it asked to, not because the host has one slot
-	idleOnly  bool      // it wants the host only if nobody has it
-	ticket    *Ticket   // its place in line; nil when it hasn't joined
-	warn      func(msg string)
-
-	dir string // what it claims of its directory, as the host resolved that last; "" when it couldn't
-}
-
-// newBid is a bid for conn's host by info's run.
-func newBid(conn *host.Connection, info *LockInfo, options *acquireOptions) *bid {
-	b := &bid{conn: conn, info: info, exclusive: options.whole, idleOnly: options.idleOnly, warn: options.warnFunc}
-	if slots := conn.Host.SlotCount(); slots > 1 && !options.whole {
-		b.slots = slots
-	}
-	return b
-}
-
-// shares reports whether the run is content with a share of the host.
-func (b *bid) shares() bool { return b.slots > 1 }
-
-func (b *bid) request() request {
-	return request{
-		slots: b.slots, dir: b.dir, dirHash: dirHash(b.info.Dir),
-		resuming: b.ticket.resuming(),
-		ticket:   b.ticket.place(), noPlace: b.ticket.refused(),
-		idleOnly: b.idleOnly,
-	}
-}
-
-// judge decides whether the run may take the host as state shows it, and if not,
-// what it waits for.
-func (b *bid) judge(state *hostState) (ok bool, wait Wait) {
-	r := b.request()
-	ok, why := state.admit(r)
-	if ok {
-		return true, Wait{}
-	}
-	if why == WaitExclusive && !b.exclusive {
-		why = WaitSlotsValue // it only needs the whole host because its config says slots: 1
-	}
-	return false, state.waitFor(r, why)
-}
-
-// queuedRun is what the run's ticket says.
-func (b *bid) queuedRun(resuming bool) QueuedRun {
-	run := newQueuedRun(b.info.Command, b.info.Dir, resuming)
-	run.Slots, run.RealDir = b.slots, b.dir
-	if run.RealDir == "" {
-		run.RealDir = claimedDir(b.conn, b.info.Dir)
-	}
-	if run.RealDir == "" {
-		run.RealDir = "~" // the login directory. Without any, the ticket would pass for an older rr's
-	}
-	return run
-}
 
 // grant is what a run got of a host.
 type grant struct {
@@ -85,41 +24,60 @@ type grant struct {
 //
 // It returns an ErrSSH error when a command can't run, an ErrLockFailed error
 // when the host can't read or write the lock, and an ErrInterrupted error when
-// a's context has ended.
+// a's context has ended. A run that's gone from a shared host but can't be
+// cleared away, on a full disk for example, is such an error too: a run that
+// would wait for it would wait forever.
 func (a *asker) tryHost(cfg config.LockConfig, b *bid) (got *grant, wait Wait, err error) {
-	state, err := a.lookForLock(cfg, b)
+	state, cleared, err := a.lookAndClear(cfg, b)
 	if err != nil {
 		return nil, Wait{}, err
 	}
-	if a.clearAbandoned(cfg, state, b.warn) && a.noAnswer == nil {
-		if state, err = a.lookForLock(cfg, b); err != nil {
-			return nil, Wait{}, err
-		}
-	}
-	if a.noAnswer == nil {
-		a.askAgainForPlace(cfg, b.ticket, b.dir)
-	}
-	if a.noAnswer != nil {
-		return nil, Wait{}, a.noAnswer
-	}
-	if err := a.ctx.Err(); err != nil {
-		return nil, Wait{}, InterruptedError(a.conn.Name, err)
-	}
-
 	if ok, wait := b.judge(state); !ok {
+		wait, err = b.waitDespite(cleared.failureIn(state), state, wait)
 		debugf("%s isn't ours to take yet: %s", a.conn.Name, wait.Reason)
-		return nil, wait, nil
+		return nil, wait, err
 	}
 	if b.shares() {
 		got, err = a.takeShare(cfg, b)
 	} else {
 		got, err = a.takeWhole(cfg, b)
 	}
+	if held, ok := stderrors.AsType[*mutexHeldError](err); ok {
+		return nil, b.waitForMutex(state, held), nil
+	}
 	if got != nil || err != nil {
 		return got, Wait{}, err
 	}
 	wait, err = a.whyLost(cfg, b)
 	return nil, wait, err
+}
+
+// lookAndClear reads the host for a try of b, without the runs that are gone. The
+// state is from after they were cleared away. Errors are those of tryHost.
+func (a *asker) lookAndClear(cfg config.LockConfig, b *bid) (*hostState, clearance, error) {
+	state, err := a.lookForLock(cfg, b)
+	if err != nil {
+		return nil, clearance{}, err
+	}
+	cleared := a.clearAbandoned(cfg, state, b.warn)
+	// Where runs share the host, one that was faster to clear a place may have left
+	// a slot for this one.
+	isOutdated := cleared.cleared || cleared.tried && (b.shares() || state.kind == lockShared)
+	if isOutdated && a.noAnswer == nil {
+		if state, err = a.lookForLock(cfg, b); err != nil {
+			return nil, clearance{}, err
+		}
+	}
+	if a.noAnswer == nil {
+		a.askAgainForPlace(cfg, b.ticket, b.dir)
+	}
+	if a.noAnswer != nil {
+		return nil, clearance{}, a.noAnswer
+	}
+	if err := a.ctx.Err(); err != nil {
+		return nil, clearance{}, InterruptedError(a.conn.Name, err)
+	}
+	return state, cleared, nil
 }
 
 // look reads the host for b, refreshes its ticket, and notes its directory. A
@@ -165,8 +123,8 @@ func (a *asker) takeWhole(cfg config.LockConfig, b *bid) (*grant, error) {
 }
 
 // takeShare takes one slot of the host for b, as takeFreeLock takes all of it.
-// It returns nil when the host changed since b was judged, or is too busy with
-// its lock: that means another turn.
+// It returns nil when the host changed since b was judged: that means another turn.
+// Errors are those of joinShared.
 func (a *asker) takeShare(cfg config.LockConfig, b *bid) (*grant, error) {
 	recorder, records := a.conn.Client.(sshutil.JobRecorder)
 	key, createKey := sshutil.NewJobKey(), ""
@@ -194,7 +152,7 @@ func (a *asker) whyLost(cfg config.LockConfig, b *bid) (Wait, error) {
 	if ok, wait := b.judge(state); !ok {
 		return wait, nil
 	}
-	return state.waitFor(b.request(), WaitHeld), nil // it changed again, or its lock is stuck
+	return b.waitFor(state, WaitHeld), nil // it changed again, or its lock is stuck
 }
 
 // waitForHost gets the host for b, waiting its turn for up to limit. It's the
@@ -278,6 +236,9 @@ const holderInfoPoll = 50 * time.Millisecond
 // A host with one slot that's still free then counts as held. Waiting there always
 // meant that one run has the host, and nothing about it has to do with slots.
 func (a *asker) nameHolder(cfg config.LockConfig, b *bid, wait Wait) Wait {
+	if wait.Reason == WaitLockBusy {
+		return wait
+	}
 	deadline := time.Now().Add(holderInfoGrace)
 	for len(wait.Holders) == 0 && time.Now().Before(deadline) {
 		if a.pause(holderInfoPoll) != nil {

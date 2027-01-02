@@ -265,7 +265,7 @@ func TestShare_KilledRunLosesItsPlace(t *testing.T) {
 	slot, _ := next.Slot()
 	assert.Zero(t, slot, "the killed run's")
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "Warning: removing slot on dev held by dead local process ('run in /srv/rr/repo'")
+	assert.Contains(t, warnings[0], "Warning: removing slot 0 on dev held by dead local process ('run in /srv/rr/repo'")
 	assert.False(t, other.Lost())
 }
 
@@ -285,7 +285,7 @@ func TestShare_StaleRunIsTakenOverAlone(t *testing.T) {
 	next := hold(t, cfg, slotsIn(repoDir, 2), WithWarnFunc(func(msg string) { warnings = append(warnings, msg) }))
 
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "Warning: stealing stale slot on dev and stopping its command, no sign of life for over 10m0s")
+	assert.Contains(t, warnings[0], "Warning: stealing stale slot 0 on dev and stopping its command, no sign of life for over 10m0s")
 	assert.Eventually(t, func() bool { return !processAlive(command) }, 5*time.Second, 5*time.Millisecond)
 	assert.True(t, processAlive(otherCommand), "nobody touches the other run's")
 	both := map[string][]int{repoDir: {0}, otherDir: {1}}

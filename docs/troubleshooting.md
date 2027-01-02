@@ -427,6 +427,7 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 4. **A stopped run is still shutting down** - After Ctrl+C, a command can take a while to clean up. The holder then says `stopped but still shutting down`. The next run waits up to 90 seconds for it, then stops it
 5. **What a run left running can't be stopped** - It runs as another user, for example, or hangs in the kernel. The lock stays until you deal with the process and run `rr unlock <host>`
 6. **The host has free slots, but not for this run** - See the next section
+7. **A process on the host is stuck while it changes the lock** - On a host with `slots`, rr changes the lock with short shell commands, one at a time. The message is `process 812 on m4-mini has been changing the lock for too long` and names a file, `<lock.dir>/rr.mutex.<n>`. Look at that process on the host. If it's a shell that rr started, stop it. If it has nothing to do with rr, delete the file. `rr unlock` doesn't help with this one
 
 ### Runs on a host with slots
 
@@ -436,7 +437,7 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 | ... another run is using its directory | The two runs share a directory on the host, and a sync would change files under the other's tests. Run from separate git worktrees, leave `sync.worktree_isolation` on, and use `${PROJECT}` in the host's `dir` |
 | ... the host is shared at another `slots` number | Set the same `slots` in `~/.rr/config.yaml` on every machine that uses the host |
 | ... it needs the whole host | The task has `exclusive: true`, or you passed `--exclusive`. `--exclusive=false` lets this run share |
-| ... another run is ahead in line | Usually that run needs the whole host: it's exclusive, has another `slots` number, or comes from an rr that doesn't know slots. Wait for it, and update rr on every machine that uses the host |
+| ... another run is ahead in line | The message names that run and says if it needs the host to itself: it's exclusive, has another `slots` number, or comes from an rr that doesn't know slots. Wait for it, and update rr on every machine that uses the host |
 | `RR_SLOT` is always 0, and `rr doctor` warns about `host_slots` | `lock.enabled: false` turns slots off, and any number of runs start at once. Set it to `true` |
 | "Address already in use", or tests find another run's data | Runs on one host share its ports and databases. Put `RR_SLOT` in the port, the database name or the temp directory |
 | "Database app_test_2 does not exist" | `setup` runs once per host, in one slot. Create a database for each slot from 0 to `RR_SLOTS - 1` |
@@ -460,6 +461,8 @@ The error names the holder: user, hostname, pid, command, and how long it has he
 **Symptom:** The command fails at once with `LOCK_FAILED` and `Couldn't create the lock directory /tmp/rr-locks/rr.lock on m4-mini: mkdir: ...: Permission denied` (or `No space left on device`). When the directory can be made but not written to, as on a full disk, the message starts with `Couldn't write the lock info file`. A disk that fills up later gives `The command didn't start: m4-mini can't write to ...`, because rr puts each command on record there before it runs.
 
 No other run holds the lock, so waiting or `rr unlock` won't help. The host refused to create or write it, and the message ends with its own reason. Make `lock.dir` writable for the user rr connects as, free some disk space, or set `lock.dir` to another directory. Everyone who shares the host needs the same `lock.dir`, or their runs won't see each other's locks.
+
+On a host with `slots`, `Couldn't take over the run in ...` has the same causes and the same fix. A run is gone, but the host can't remove what it left in the lock.
 
 With several hosts, rr skips a host like this with a `connect` `warn` event and uses the others, in parallel tasks too. It fails with this error only when no other host is left, and doesn't fall back to running locally.
 

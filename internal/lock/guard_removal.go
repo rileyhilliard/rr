@@ -32,8 +32,9 @@ func (l *Lock) GuardRemoval(target, script string, inUse int) string {
 		debugf("removing nothing on a shared host: %v", err)
 		return refuse
 	}
-	// The mutex functions exit with $mutex_busy when they don't get it in time.
-	return withMutexAfter(l.cfg, fmt.Sprintf("mutex_busy=%d", inUse), onRun(l.cfg, dir, holder)+
+	// The mutex functions exit with $mutex_busy when they don't get it in time. Who
+	// has it doesn't matter here: the directory stays for a later cleanup.
+	return withMutexAfter(l.cfg, fmt.Sprintf("mutex_busy=%d; mutex_say_held() { :; }", inUse), onRun(l.cfg, dir, holder)+
 		guardFunctions+fmt.Sprintf(`
 is_active && target=$(real_dir %[1]s) && is_unused "$target" || %[2]s
 (

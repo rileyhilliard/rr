@@ -29,7 +29,7 @@ func writePsText(w io.Writer, answers []PsHost) error {
 			}
 		}
 		for j := range answer.Waiting {
-			text.WriteString("    " + psWaitingLine(&answer.Waiting[j]) + "\n")
+			text.WriteString("    " + psWaitingLine(&answer.Waiting[j], answer.hasSlots() || answer.configured > 1) + "\n")
 		}
 		if answer.cause != nil && answer.Status != psUnreachable {
 			text.WriteString("    can't tell who is waiting: " + shortCause(answer.cause) + "\n")
@@ -60,8 +60,11 @@ func psHostLine(answer *PsHost) string {
 // isShared reports whether the host's slots are given out one by one, and not
 // all to one run.
 func (h *PsHost) isShared() bool {
-	return len(h.Holders) > 0 && h.Slots != nil && *h.Slots > 1
+	return len(h.Holders) > 0 && h.hasSlots()
 }
+
+// hasSlots reports whether several runs can use the host at once as it is now.
+func (h *PsHost) hasSlots() bool { return h.Slots != nil && *h.Slots > 1 }
 
 func (h *PsHost) slotsUsed() int {
 	used := 0
@@ -94,13 +97,18 @@ func joinNumbers(numbers []int) string {
 	return strings.Join(texts, ", ")
 }
 
-// psWaitingLine is a waiting run's line in --pretty.
-func psWaitingLine(run *PsWaitingRun) string {
+// psWaitingLine is a waiting run's line in --pretty. On a host with slots it says
+// when the run needs all of them free, because that keeps others off a free one.
+func psWaitingLine(run *PsWaitingRun, hasSlots bool) string {
 	verb := "waiting"
 	if run.Resuming {
 		verb = "waiting to resume"
 	}
-	return fmt.Sprintf("%s%s: %s", verb, psAge(&run.PsRun), describePsRun(&run.PsRun))
+	needs := ""
+	if hasSlots && run.Exclusive {
+		needs = ", needs an empty host"
+	}
+	return fmt.Sprintf("%s%s%s: %s", verb, psAge(&run.PsRun), needs, describePsRun(&run.PsRun))
 }
 
 // psAge is a run's age like " for 3m12s", or "" when it's unknown.

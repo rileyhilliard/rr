@@ -82,21 +82,31 @@ func (s *hostState) heldBack(t ticketState) bool {
 	})
 }
 
-// behindSameDir reports whether a run ahead of t is waiting for a directory that
-// overlaps t's. Passing it could go on forever: a run in /a can't start as long
+// behindSameDir reports whether t's run has to let another one of its directory
+// go first.
+func (s *hostState) behindSameDir(t ticketState) bool { return len(s.sameDirAhead(t)) > 0 }
+
+// sameDirAhead returns the tickets ahead of t whose runs wait for a directory that
+// overlaps t's. Passing them could go on forever: a run in /a can't start as long
 // as new ones in /a/b and /a/c keep taking turns.
 //
 // Two kinds don't stop t. One counts on another host, so it can be passed. The
 // other is held back for an older rr, which can't tell that t is waiting: it
 // would wait for t, and t for it.
-func (s *hostState) behindSameDir(t ticketState) bool {
+func (s *hostState) sameDirAhead(t ticketState) []ticketState {
 	resuming := s.resumingHashes()
-	return slices.ContainsFunc(ticketsAhead(s.tickets, t), func(ahead ticketState) bool {
-		return ahead.resuming == t.resuming &&
+	var sameDir []ticketState
+	tickets := ticketsAhead(s.tickets, t)
+	for i := range tickets {
+		ahead := &tickets[i]
+		if ahead.resuming == t.resuming &&
 			dirsOverlap(ahead.run.RealDir, t.run.RealDir) &&
 			!ahead.run.Elsewhere &&
-			(ahead.resuming || !resuming[ahead.dirHash])
-	})
+			(ahead.resuming || !resuming[ahead.dirHash]) {
+			sameDir = append(sameDir, *ahead)
+		}
+	}
+	return sameDir
 }
 
 // ignores reports whether t's run only takes the host if it happens to get

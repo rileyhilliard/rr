@@ -805,9 +805,16 @@ func TestWritePsText(t *testing.T) {
 				{PsRun: PsRun{User: "sam", Hostname: "desk", Command: "rr test", Dir: "/srv/a", PID: 41, AgeS: seconds(192)}, Slots: []int{0, 2}},
 				{Slots: []int{1}},
 			},
-			Waiting: []PsWaitingRun{{PsRun: PsRun{Command: "rr bench", PID: 12, AgeS: seconds(4)}, Exclusive: true}}},
+			Waiting: []PsWaitingRun{
+				{PsRun: PsRun{Command: "rr bench", PID: 12, AgeS: seconds(4)}, Exclusive: true},
+				{PsRun: PsRun{Command: "rr lint", PID: 13, AgeS: seconds(2)}},
+			}},
 		{Name: "whole", Status: "busy", Slots: number(1), Holder: &PsRun{Command: "rr bench", PID: 7},
-			Holders: []PsHolder{{PsRun: PsRun{Command: "rr bench", PID: 7}, Slots: []int{0}}}},
+			Holders: []PsHolder{{PsRun: PsRun{Command: "rr bench", PID: 7}, Slots: []int{0}}},
+			Waiting: []PsWaitingRun{{PsRun: PsRun{Command: "rr lint", PID: 13}, Exclusive: true}}}, // as on every host without slots
+		{Name: "emptied", Status: "busy", Slots: number(1), configured: 4, Holder: &PsRun{Command: "rr bench", PID: 7},
+			Holders: []PsHolder{{PsRun: PsRun{Command: "rr bench", PID: 7}, Slots: []int{0}}},
+			Waiting: []PsWaitingRun{{PsRun: PsRun{Command: "rr bench", PID: 14}, Exclusive: true}}},
 		{Name: "bare", Status: "unreachable", cause: errors.New(errors.ErrConfig, "Host 'bare' needs an address", "Add one.")},
 	}
 
@@ -823,8 +830,12 @@ func TestWritePsText(t *testing.T) {
 ◆ shared: busy, 3 of 4 slots used
     slots 0, 2 for 3m12s: 'rr test' by sam@desk (pid 41) in /srv/a
     slot 1: a run that doesn't say whose it is
-    waiting for 4s: 'rr bench' (pid 12)
+    waiting for 4s, needs an empty host: 'rr bench' (pid 12)
+    waiting for 2s: 'rr lint' (pid 13)
 ◆ whole: busy: 'rr bench' (pid 7)
+    waiting: 'rr lint' (pid 13)
+◆ emptied: busy: 'rr bench' (pid 7)
+    waiting, needs an empty host: 'rr bench' (pid 14)
 ◌ bare: unreachable: Host 'bare' needs an address
 `, out.String())
 }

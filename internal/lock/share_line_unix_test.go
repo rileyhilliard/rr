@@ -119,7 +119,9 @@ func TestShareLine_RunForTheWholeHostGetsItsTurn(t *testing.T) {
 
 	for _, l := range []*Lock{one, two} {
 		assert.Equal(t, WaitExclusive, refused(t, cfg, benchmark, WithExclusive(true), WithTicket(first)).Reason)
-		assert.Equal(t, WaitInLine, refused(t, cfg, later, WithTicket(second)).Reason)
+		wait := refused(t, cfg, later, WithTicket(second))
+		assert.Equal(t, WaitInLine, wait.Reason)
+		assert.Regexp(t, `because 'run in `+thirdDir+`' by \S+ \(pid \d+, this machine\) is ahead in line and needs the host to itself, and the host is in use: '`, wait.Describe("dev"))
 		require.NoError(t, l.Release())
 	}
 	assert.Equal(t, WaitInLine, refused(t, cfg, later, WithTicket(second)).Reason)
@@ -362,6 +364,10 @@ func TestShareLine_YieldKeepsItsDirectory(t *testing.T) {
 
 	yielded, err := l.Yield(t.Context(), cfg, WithWaitFunc(func(wait Wait) {
 		assert.Equal(t, WaitInLine, wait.Reason)
+		if assert.Len(t, wait.Ahead, 1, "the run it lets in is named before that one has the host") {
+			assert.Equal(t, "run in "+thirdDir, wait.Ahead[0].Command)
+		}
+		assert.Equal(t, 2, wait.HostSlots)
 		assert.NotContains(t, onHost(t, cfg), repoDir)
 		for _, dir := range []string{repoDir, repoDir + "/sub", "/srv/rr"} {
 			assert.Equal(t, WaitSameDir, refused(t, cfg, slotsIn(dir, 2)).Reason, dir)
@@ -398,15 +404,15 @@ func TestShareLine_WaitEndsWithoutTheHost(t *testing.T) {
 		{WaitHeld, []func(*testing.T, config.LockConfig){share(otherDir, 1)}, slotsIn(repoDir, 2), false,
 			"the lock on dev: ", "run 'rr unlock dev' if it's stuck"},
 		{WaitFull, []func(*testing.T, config.LockConfig){share(otherDir, 2), share(thirdDir, 2)}, slotsIn(repoDir, 2), false,
-			"a free slot on dev, which has all 2 in use: ", "'rr unlock dev --slot N' releases that one. Without --slot it releases all of them"},
+			"no slot came free on dev, which has all 2 in use: ", "'rr unlock dev --slot N' releases that one. Without --slot it releases all of them"},
 		{WaitSameDir, []func(*testing.T, config.LockConfig){share(repoDir, 2)}, slotsIn(repoDir, 2), false,
-			"its directory on dev, because another run is using " + repoDir, "Runs in the same directory take turns"},
+			"another run on dev is still using " + repoDir, "Runs in the same directory take turns"},
 		{WaitSlotsValue, []func(*testing.T, config.LockConfig){share(otherDir, 4)}, slotsIn(repoDir, 2), false,
-			"it's shared at slots: 4 and this run has slots: 2", "Set the same slots for dev in ~/.rr/config.yaml on every machine"},
+			"dev never got empty. It's shared at slots: 4 and this run has slots: 2", "Set the same slots for dev in ~/.rr/config.yaml on every machine"},
 		{WaitExclusive, []func(*testing.T, config.LockConfig){share(otherDir, 2)}, slotsIn(repoDir, 2), true,
-			"this run needs all of it and others share its 2 slots", "leave out --exclusive"},
+			"dev never got empty. This run needs all of it and others share its 2 slots", "leave out --exclusive"},
 		{WaitInLine, []func(*testing.T, config.LockConfig){func(t *testing.T, cfg config.LockConfig) { olderTicket(t, cfg, thirdDir) }}, slotsIn(repoDir, 2), false,
-			"its turn on dev", "Wait for its turn"},
+			"it's still not this run's turn on dev, because 'older' by sam@box (pid 7) is ahead in line and needs the host to itself", "Wait for its turn"},
 	}
 	for _, tt := range tests {
 		for _, stopped := range []bool{true, false} {
@@ -444,8 +450,7 @@ func TestShareLine_WaitEndsWithoutTheHost(t *testing.T) {
 					return
 				}
 				assert.True(t, errors.IsCode(err, errors.ErrLock), "got %v", err)
-				assert.ErrorContains(t, err, "Lock timeout after 50ms: ")
-				assert.ErrorContains(t, err, tt.says)
+				assert.ErrorContains(t, err, "Lock timeout after 50ms: "+tt.says)
 				assert.ErrorContains(t, err, tt.advice)
 				if tt.reason != WaitHeld && tt.reason != WaitFull {
 					assert.NotContains(t, err.Error(), "rr unlock")

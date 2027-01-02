@@ -47,6 +47,7 @@ type PsHost struct {
 	Slots     *int `json:"slots,omitempty"`      // how many the host has now; this machine's setting for it when it's free
 	FreeSlots *int `json:"free_slots,omitempty"` // how many a new run from this machine and directory could take now
 
+	configured int // this machine's slots for it. Slots is 1 while one run has all of it
 	// cause is the error behind Error. --pretty shortens it to one line.
 	cause error
 }
@@ -337,6 +338,8 @@ func describeHost(conn *host.Connection, usage *lock.Usage, now time.Time) PsHos
 		Name: conn.Name, Status: psFree, Slots: &slots, FreeSlots: &free,
 		Holders: make([]PsHolder, 0, len(usage.Holders)),
 		Waiting: make([]PsWaitingRun, 0, len(usage.Waiting)),
+
+		configured: conn.Host.SlotCount(),
 	}
 	if usage.Held {
 		answer.Status = psBusy
@@ -370,11 +373,9 @@ func describeHolder(info *lock.LockInfo, now time.Time) PsRun {
 
 // describeWaiting is a run in line.
 func describeWaiting(run *lock.QueuedRun, now time.Time) PsRun {
-	// A ticket has no machine token, so this compares user and hostname.
-	owner := lock.LockInfo{User: run.User, Hostname: run.Hostname}
 	return PsRun{
 		User: run.User, Hostname: run.Hostname, Command: run.Command, Dir: run.Dir,
-		PID: run.PID, AgeS: secondsSince(run.Since, now), SameMachine: owner.SameMachine(),
+		PID: run.PID, AgeS: secondsSince(run.Since, now), SameMachine: run.SameMachine(),
 	}
 }
 
