@@ -44,10 +44,20 @@ func exclusiveHelp(tasks map[string]config.TaskConfig, name string) string {
 
 // sharesWithArgs reports whether the named task needs the host to itself only
 // without args, for what rr says about it. A task whose args never get to its
-// command, or don't pick tests, always needs it.
+// command, or don't pick tests, always needs it. So does a parallel one when that
+// goes for all its subtasks.
 func sharesWithArgs(tasks map[string]config.TaskConfig, name string) bool {
 	task := tasks[name]
-	return task.SharesWithArgs() && !task.ShardWithArgs && config.TakesArgs(name, tasks)
+	if !task.SharesWithArgs() || !config.TakesArgs(name, tasks) {
+		return false
+	}
+	if !config.IsParallelTask(&task) {
+		return !task.ShardWithArgs
+	}
+	subtasks, err := config.FlattenSubtasks(name, tasks)
+	return err == nil && slices.ContainsFunc(subtasks, func(s config.Subtask) bool {
+		return !s.ExclusiveWithArgs && !tasks[s.Name].ShardWithArgs
+	})
 }
 
 // exclusiveFor is --exclusive for a run of task with args, which flag wasn't

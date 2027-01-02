@@ -57,6 +57,7 @@ tasks:
   stepped: {steps: [{run: "true"}], exclusive: true, exclusive_with_args: false}
   all: {parallel: [suite, always, browsers, split, after-suite], forward_args: true}
   group: {parallel: [plain, always], forward_args: true, exclusive: true, exclusive_with_args: false}
+  never-shares: {parallel: [always, browsers], forward_args: true, exclusive: true, exclusive_with_args: false}
   outer: {parallel: [closed], forward_args: true}
   closed: {parallel: [plain], exclusive: true, exclusive_with_args: false}
 `
@@ -186,7 +187,7 @@ func TestExclusiveWithArgs_InTheTaskList(t *testing.T) {
 	cfg, err := config.Load(".rr.yaml")
 	require.NoError(t, err)
 	assert.Contains(t, exclusiveHelp(cfg.Tasks, "suite"), "Exclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host.")
-	for _, name := range []string{"always", "after", "stepped", "browsers", "closed"} {
+	for _, name := range []string{"always", "after", "stepped", "browsers", "closed", "never-shares"} {
 		assert.NotContains(t, exclusiveHelp(cfg.Tasks, name), "shares", name)
 	}
 }
