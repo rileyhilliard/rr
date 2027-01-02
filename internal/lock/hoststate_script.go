@@ -34,15 +34,11 @@ const exitUnknownDir = 81
 
 // readStateCommand is the command readHostState runs.
 func readStateCommand(cfg config.LockConfig, dir string, own *Ticket, readOnly bool) string {
-	resolve := realDir(dir)
-	if !readOnly {
-		resolve = makeIfAmbiguous(dir) + resolve
-	}
 	cmd := onLock(cfg) + realDirFunction + "\n" + readStateFunctions + fmt.Sprintf(`
 resolved=$(%s) || exit %d
 printf 'dir %%s\n' "$(printf '%%s' "$resolved" | to_hex)"
 q=%q
-`, resolve, exitUnknownDir, queueDir(cfg))
+`, realDir(dir), exitUnknownDir, queueDir(cfg))
 	if own != nil && own.name != "" {
 		cmd += ticketWriting(cfg, own.content) + fmt.Sprintf("own=%q\n%s\n", own.name, refreshTicket)
 	}

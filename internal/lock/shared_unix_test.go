@@ -154,7 +154,9 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 			s.write(filepath.Join(s.join("/srv/rr/b", 2).dir, "retired"), "x\n")
 		}, joinFull, full},
 		{"run whose directory can't be read", func(s sharing) {
-			require.NoError(s.t, os.Remove(filepath.Join(s.join(otherDir, 2).dir, "dir")))
+			run := s.join(otherDir, 2)
+			require.NoError(s.t, os.Remove(filepath.Join(run.dir, "dir")))
+			require.NoError(s.t, os.Remove(filepath.Join(run.dir, "folded")))
 		}, joinSameDir, map[string][]int{"": {0}}},
 		{"run whose info can't be read", func(s sharing) {
 			require.NoError(s.t, os.Remove(filepath.Join(s.join(otherDir, 2).dir, "info.json")))

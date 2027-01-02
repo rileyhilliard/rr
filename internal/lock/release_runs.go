@@ -12,6 +12,7 @@ import (
 	"github.com/rileyhilliard/rr/internal/config"
 	"github.com/rileyhilliard/rr/internal/errors"
 	"github.com/rileyhilliard/rr/internal/host"
+	"github.com/rileyhilliard/rr/internal/util"
 )
 
 // releaseAttempts is how often ReleaseRuns looks for the run with a slot. A live
@@ -47,7 +48,7 @@ func ReleaseRuns(conn *host.Connection, cfg config.LockConfig, slot *int) (relea
 	}
 	a := background(conn)
 	if slot == nil {
-		return a.releaseLock(cfg, "true")
+		return a.releaseLock(cfg, "")
 	}
 	for range releaseAttempts {
 		state, err := a.readHostState(cfg, anyDir, nil, true)
@@ -74,7 +75,10 @@ func (a *asker) releaseSlot(cfg config.LockConfig, state *hostState, slot int) (
 		if slot != 0 {
 			return nil, &SlotNotHeldError{Slot: slot, InUse: []int{0}}
 		}
-		return a.releaseLock(cfg, `[ ! -e "$lock/shared" ]`)
+		return a.releaseLock(cfg, fmt.Sprintf(`holder=%s
+must_claim_removal "$lock" %d
+if [ -e "$lock/shared" ] || [ "$(head -c "$limit" "$lock/info.json" 2>/dev/null)" != "$holder" ]; then let_go "$lock"; exit "$held"; fi`,
+			util.ShellQuote(strings.TrimRight(string(state.holder), "\n")), removalWaitSeconds))
 	}
 	i := slices.IndexFunc(state.runs, func(run sharedRun) bool { return slices.Contains(run.slots, slot) })
 	if i < 0 {
@@ -90,24 +94,26 @@ func (a *asker) releaseSlot(cfg config.LockConfig, state *hostState, slot int) (
 	return []Holding{{Info: run.info, Slots: run.slots}}, nil
 }
 
-// releaseLock removes the whole lock, if the shell condition holds, and returns
-// the runs that were in it.
+// releaseLock removes the whole lock and returns the runs that were in it. check
+// is shell that can keep it from that, with the exit code $held.
 //
 // One rename takes it away, so a run that's just joining is either in it or
 // finds no lock. That's why it can do without the mutex, which a stuck host may
 // not give. What it prints is read after the rename, so it's exactly what was
 // removed. A lock that can't be deleted is put back: its files would only be in
 // the way under another name.
-func (a *asker) releaseLock(cfg config.LockConfig, condition string) ([]Holding, error) {
+func (a *asker) releaseLock(cfg config.LockConfig, check string) ([]Holding, error) {
 	cmd := onLock(cfg) + readStateFunctions + fmt.Sprintf(`
-gone="${lock%%/*}/rr.scratch.%s"
-[ -d "$lock" ] && %s || exit "$held"
-mv "$lock" "$gone" || exit "$failed"
+gone="${lock%%/*}/rr.scratch.%s"; guard=
+let_go() { [ -z "$guard" ] || rm -f "$1/${guard##*/}"; }
+[ -d "$lock" ] || exit "$held"
+%s
+mv "$lock" "$gone" || { let_go "$lock"; exit "$failed"; }
 taken=$lock; lock=$gone
 ( print_lock )
 rm -rf "$gone" && exit
-[ -e "$taken" ] || mv "$gone" "$taken"
-exit "$failed"`, rand.Text(), condition)
+[ -e "$taken" ] || { let_go "$gone"; mv "$gone" "$taken"; }
+exit "$failed"`, rand.Text(), check)
 	answer, err := a.askWithin(answerLimit+removalExtra, cmd)
 	debugf("releasing %s: exitCode=%d, stderr=%q, err=%v", LockDir(cfg), answer.ExitCode, string(answer.Stderr), err)
 	if err != nil {

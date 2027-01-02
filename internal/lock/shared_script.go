@@ -62,9 +62,9 @@ func silentFor(staleAfter time.Duration) string {
 // taking it over.
 //
 // overlaps says whether directories $1 and $2 are the same, or one is inside the
-// other. Both have to be folded. fold_case does that to its input, as foldCase
-// does. It reads a run's dir file itself, in place of a cat, so that it takes no
-// extra process per run.
+// other. Both have to be folded the same way. A run's file folded has its directory
+// as foldName folds it. fold_case is for directories that exist, where the host says
+// how they're spelled, and only the case can differ.
 //
 // free_slot sets slot to the lowest one below $1 that no run has.
 //

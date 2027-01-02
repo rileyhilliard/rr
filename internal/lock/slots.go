@@ -118,9 +118,9 @@ func (l *Lock) DropSlot(ctx context.Context, slot int) error {
 	err = a.dropSlot(l.cfg, l.Dir, holder, slot)
 	if wasKilled(err) { // the second time does no harm, and mostly tells
 		err = a.dropSlot(l.cfg, l.Dir, holder, slot)
-	}
-	if wasKilled(err) {
-		err = unknownSlotError(l.conn.Name, err)
+		if errors.IsCode(err, errors.ErrLockFailed) { // it says nothing about the first time
+			err = unknownSlotError(l.conn.Name, err)
+		}
 	}
 	if !errors.IsCode(err, errors.ErrLockFailed) {
 		l.placeMu.Lock()

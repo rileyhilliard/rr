@@ -341,6 +341,20 @@ func TestSlots_HostKillsTheCommand(t *testing.T) {
 		assert.True(t, errors.IsCode(err, errors.ErrSSH), "the caller keeps the slot after an ErrLockFailed error: %v", err)
 		assert.Equal(t, 1, lowest(l))
 	})
+	t.Run("once it has, and the next try finds others changing the lock", func(t *testing.T) {
+		_, l, client := setup(t)
+		tries := 0
+		client.killed = func(cmd string) bool { return gives(cmd) && tries == 1 }
+		client.before = func(cmd string) {
+			if gives(cmd) {
+				tries++
+			}
+		}
+		client.refuse = func(cmd string) bool { return gives(cmd) && tries == 2 }
+		err := l.DropSlot(t.Context(), 0)
+		assert.True(t, errors.IsCode(err, errors.ErrSSH), "got %v", err)
+		assert.Equal(t, 1, lowest(l))
+	})
 	t.Run("rm itself, once it's done", func(t *testing.T) {
 		_, l, client := setup(t)
 		l.conn.Client = prefixingClient{client, "rm() { command rm \"$@\"; case \"$*\" in (*/slot.0) return 137;; esac; }\n"}

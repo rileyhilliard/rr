@@ -62,10 +62,10 @@ func (j joining) command(cfg config.LockConfig) string {
 	}
 	prepare := onLock(cfg) + fmt.Sprintf(`key=%s; dir=%s; folded=%s; slots=%d; same_dir=%d; group=%s; info=%s; run="$scratch/run"
 %s
-mkdir "$scratch" "$run" && printf '%%s\n' "$info" > "$run/info.json" && printf '%%s\n' "$dir" > "$run/dir" && ( cd "$run" && {
+mkdir "$scratch" "$run" && printf '%%s\n' "$info" > "$run/info.json" && printf '%%s\n' "$dir" > "$run/dir" && printf '%%s\n' "$folded" > "$run/folded" && ( cd "$run" && {
 %s
 } ) || { echo "cannot write a run in $base" >&2; exit "$failed"; }`,
-		dirKey(j.dir), util.ShellQuote(j.dir), util.ShellQuote(foldCase(j.dir)), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
+		dirKey(j.dir), util.ShellQuote(j.dir), util.ShellQuote(foldName(j.dir)), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
 		util.ShellQuote(string(j.infoJSON)), joinPreparation, keyCommand)
 	return withMutexAfter(cfg, prepare, joinFunctions+fmt.Sprintf(`
 if [ -f "$lock/shared" ] && has_no_runs; then close_lock ''; fi
@@ -120,7 +120,7 @@ check_lock() {
 }
 runs_in_the_way() {
 	ls "$lock/runs" | while IFS= read -r name; do
-		if other=$(fold_case 2>/dev/null < "$lock/runs/$name/dir") && ! overlaps "$folded" "$other"; then continue; fi
+		if other=$(cat "$lock/runs/$name/folded" 2>/dev/null) && ! overlaps "$folded" "$other"; then continue; fi
 		echo "$name"
 	done
 }

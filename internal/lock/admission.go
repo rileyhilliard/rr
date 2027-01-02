@@ -144,13 +144,13 @@ func (s *hostState) inUse(dir string) bool {
 }
 
 // dirsOverlap reports whether two directories are the same, or one is inside
-// the other, whatever their case (see foldCase). Both are absolute and resolved.
+// the other, however they are spelled (see foldName). Both are absolute and resolved.
 // An empty one is unknown, and overlaps nothing.
 func dirsOverlap(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
 	// The slash at the end keeps /a/bc out of /a/b.
-	a, b = strings.TrimSuffix(foldCase(a), "/")+"/", strings.TrimSuffix(foldCase(b), "/")+"/"
+	a, b = strings.TrimSuffix(foldName(a), "/")+"/", strings.TrimSuffix(foldName(b), "/")+"/"
 	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }

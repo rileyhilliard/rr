@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
-	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/rileyhilliard/rr/internal/host"
 	"github.com/rileyhilliard/rr/internal/util"
@@ -30,26 +32,22 @@ func claimedDir(conn *host.Connection, dir string) string {
 	return strings.TrimSuffix(dir, "/") + "/."
 }
 
-// foldCase is dir for comparing it with another one, without regard to ASCII
-// case. On a disk that ignores case, App and app are one directory, and as long
-// as it doesn't exist, the host has only the spelling in the config to go by. On
-// a disk that tells them apart, two runs in such directories take turns without
-// need, which does no harm.
-func foldCase(dir string) string {
-	folded := []byte(dir)
-	for i, c := range folded {
-		if 'A' <= c && c <= 'Z' {
-			folded[i] = c - 'A' + 'a'
-		}
-	}
-	return string(folded)
+// foldName is dir for comparing it with another one. Two names that some disk
+// takes for the same are the same here: App and app, or é as one character and as
+// an e with an accent. As long as the directory doesn't exist, the host has only
+// the spelling in the config to go by. On a disk that tells them apart, two runs
+// in such directories take turns without need, which does no harm.
+func foldName(dir string) string {
+	// Upper case first, because Fold leaves small Cherokee letters alone.
+	folded := cases.Fold().String(strings.ToUpper(norm.NFKD.String(dir)))
+	return norm.NFKD.String(folded)
 }
 
 // dirKey is the name of a run's directory in rr.lock/runs/: a hash of the
-// directory it claims (see claimedDir), whatever its case. So no two runs of one
+// directory it claims (see claimedDir), however it is spelled (see foldName). So no two runs of one
 // directory fit in there.
 func dirKey(dir string) string {
-	sum := sha256.Sum256([]byte(foldCase(dir)))
+	sum := sha256.Sum256([]byte(foldName(dir)))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -61,24 +59,12 @@ func realDir(dir string) string {
 	return "asked=" + util.ShellQuotePreserveTilde(dir) + `; real_dir "$asked"`
 }
 
-// makeIfAmbiguous is shell that creates dir if its name isn't plain ASCII, and
-// nothing for other names. macOS takes é as one character and as an e with an
-// accent for the same name, and once the directory exists the host says how it's
-// spelled there. Until then two runs could claim one directory under two names. A
-// host that can't create it can't sync to it either, and the sync says why.
-func makeIfAmbiguous(dir string) string {
-	isASCII := !strings.ContainsFunc(dir, func(r rune) bool { return r > unicode.MaxASCII })
-	if isASCII {
-		return ""
-	}
-	return "mkdir -p " + util.ShellQuotePreserveTilde(dir) + " 2>/dev/null; "
-}
-
 // realDirFunction goes through the path one part at a time. It enters each
 // directory for as long as it can, and from there on, for a part that doesn't
 // exist or can't be entered, goes by the text in $tail. So .. leads out of a
 // symlink's target, as it does for the kernel, and not back to where the symlink
-// is.
+// is. A symlink to something that doesn't exist yet counts as what it points at,
+// because that's where the directory will be.
 //
 // The shell's own pwd -P can keep the case a name was typed in, where the disk
 // ignores it, and zsh's prints a directory that was deleted. The command does
@@ -88,13 +74,20 @@ const realDirFunction = `real_dir() (
 	(/*) cd -P / ;;
 	(*) cd -P . ;;
 	esac || exit 1
-	rest=$1/; tail=
+	rest=$1/; tail=; links=0
 	while [ "$rest" ]; do
 		part=${rest%%/*}; rest=${rest#*/}
 		case "$part" in
 		(''|.) ;;
 		(..) if [ "$tail" ]; then tail=${tail%/*}; else cd -P .. || exit 1; fi;;
-		(*) [ -z "$tail" ] && cd -P "./$part" 2>/dev/null || tail="$tail/$part";;
+		(*)
+			if [ "$tail" ]; then tail="$tail/$part"; continue; fi
+			cd -P "./$part" 2>/dev/null && continue
+			if [ ! -L "./$part" ]; then tail=/$part; continue; fi
+			links=$((links + 1)); [ "$links" -le 40 ] || exit 1
+			target=$(readlink "./$part") || exit 1
+			case "$target" in (/*) cd -P / || exit 1;; esac
+			rest=$target/$rest;;
 		esac
 	done
 	here=$(env pwd -P) || exit 1
