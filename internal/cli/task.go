@@ -836,6 +836,9 @@ func outputTasksText(cfg *config.Config) error {
 			exclusive := "exclusive: takes the whole host"
 			if sharesWithArgs(cfg.Tasks, name) {
 				exclusive += ", or shares it with args"
+				if config.IsParallelTask(&task) {
+					exclusive = "exclusive: takes the whole host; with args, some or all subtasks share it"
+				}
 			}
 			fmt.Printf("    %s\n", mutedStyle.Render(exclusive))
 		}

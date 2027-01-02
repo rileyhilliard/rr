@@ -199,12 +199,15 @@ func TestExclusiveWithArgs_InTheTaskList(t *testing.T) {
 
 	withPrettyOutput(t)
 	stdout = captureStdout(t, func() { require.NoError(t, ListTasks()) })
-	assert.Equal(t, len(share), strings.Count(stdout, "exclusive: takes the whole host, or shares it with args\n"), stdout)
+	assert.Equal(t, 2, strings.Count(stdout, "exclusive: takes the whole host, or shares it with args\n"), stdout)
+	assert.Equal(t, 3, strings.Count(stdout, "exclusive: takes the whole host; with args, some or all subtasks share it\n"), stdout)
 
 	cfg, err := config.Load(".rr.yaml")
 	require.NoError(t, err)
 	assert.Contains(t, exclusiveHelp(cfg.Tasks, "suite"), "Exclusive without arguments: waits for a host nobody uses and keeps other runs off it. With arguments it shares the host.")
-	assert.Contains(t, exclusiveHelp(cfg.Tasks, "all"), "Exclusive without arguments, because every subtask is: each waits for a host nobody uses and keeps other runs off it. With arguments they can share a host.")
+	for _, name := range []string{"all", "group", "outer"} {
+		assert.Contains(t, exclusiveHelp(cfg.Tasks, name), "Exclusive without arguments: each subtask waits for a host nobody uses and keeps other runs off it. With arguments, some or all of them share a host.", name)
+	}
 	for _, name := range []string{"always", "after", "stepped", "browsers", "closed", "never-shares", "never-shares-each", "no-args"} {
 		assert.Contains(t, exclusiveHelp(cfg.Tasks, name), "Exclusive", name)
 		assert.NotContains(t, exclusiveHelp(cfg.Tasks, name), "share", name)
