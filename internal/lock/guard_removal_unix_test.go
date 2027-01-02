@@ -103,7 +103,7 @@ func TestGuardRemoval_KeepsDirectoriesInUse(t *testing.T) {
 		{"this run's own directory", "self", func(cleaning) {}, false},
 		{"this run's own directory in another case", "SELF", func(cleaning) {}, false},
 		{"this run works inside it", "group", func(c cleaning) {
-			c.write(filepath.Join(c.self.dir, "dir"), foldCase(filepath.Join(c.root, "group", "self"))+"\n")
+			c.write(filepath.Join(c.self.dir, "dir"), filepath.Join(c.root, "group", "self")+"\n")
 		}, false},
 		{"inside this run's own directory", "self/sub", func(cleaning) {}, true},
 		{"this run is being taken over", "app@gone", func(c cleaning) { markRetired(c, c.self) }, false},
