@@ -204,6 +204,19 @@ func TestJoinShared_WhoGetsIn(t *testing.T) {
 	}
 }
 
+// The case of its own directory doesn't matter either.
+func TestJoinShared_IgnoresTheCaseOfItsDirectory(t *testing.T) {
+	inEachShell(t, func(t *testing.T, shell string) {
+		s := newSharing(t, shell)
+		s.join(repoDir, 2)
+
+		_, result, err := s.try("/srv/rr/Repo/Sub", 2)
+
+		require.NoError(t, err)
+		assert.Equal(t, joinSameDir, result)
+	})
+}
+
 // One run has the whole host, or an older rr is between its mkdir and its claim.
 func TestJoinShared_LeavesAWholeLockAlone(t *testing.T) {
 	inEachShell(t, func(t *testing.T, shell string) {
