@@ -60,13 +60,13 @@ func (j joining) command(cfg config.LockConfig) string {
 		isOurs := fmt.Sprintf(`case "$n" in (*-r%s) printf '%%s\n' "$n";; esac`, dirHash(j.configDir))
 		comingBack = fmt.Sprintf("q=%q\n[ -z \"$(%s)\" ] || exit %d", queueDir(cfg), eachTicket(isOurs, ":"), exitSameDir)
 	}
-	prepare := onLock(cfg) + fmt.Sprintf(`key=%s; dir=%s; folded=%s; slots=%d; same_dir=%d; group=%s; run="$scratch/run"
+	prepare := onLock(cfg) + fmt.Sprintf(`key=%s; dir=%s; folded=%s; slots=%d; same_dir=%d; group=%s; info=%s; run="$scratch/run"
 %s
-mkdir "$scratch" "$run" && printf '%%s\n' %s > "$run/info.json" && printf '%%s\n' "$dir" > "$run/dir" && ( cd "$run" && {
+mkdir "$scratch" "$run" && printf '%%s\n' "$info" > "$run/info.json" && printf '%%s\n' "$dir" > "$run/dir" && ( cd "$run" && {
 %s
 } ) || { echo "cannot write a run in $base" >&2; exit "$failed"; }`,
 		dirKey(j.dir), util.ShellQuote(j.dir), util.ShellQuote(foldCase(j.dir)), j.slots, exitSameDir, util.ShellQuote(string(j.groupJSON)),
-		joinPreparation, util.ShellQuote(string(j.infoJSON)), keyCommand)
+		util.ShellQuote(string(j.infoJSON)), joinPreparation, keyCommand)
 	return withMutexAfter(cfg, prepare, joinFunctions+fmt.Sprintf(`
 if [ -f "$lock/shared" ] && has_no_runs; then close_lock ''; fi
 is_free=; slot=0
