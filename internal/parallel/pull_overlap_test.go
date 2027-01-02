@@ -26,7 +26,7 @@ func TestPullsOverlap(t *testing.T) {
 		{"two files of one directory", "reports/a.xml", "reports/b.xml", false},
 		{"leading ./", "./report.xml", "report.xml", true},
 		{"trailing slash", "reports/", "reports", true},
-		{"unclean path", "out//x/../report.xml", "out/report.xml", true},
+		{"unclean path", "out//./report.xml", "out/report.xml", true},
 		{"the whole project", ".", "report.xml", true},
 
 		{"wildcard over the file", "reports/*.xml", "reports/a.xml", true},
@@ -49,6 +49,7 @@ func TestPullsOverlap(t *testing.T) {
 		{"two files in a directory named ~", "~/a.xml", "~/b.xml", false},
 		{"leading slash with a wildcard", "/*.xml", "/tmp/b.xml", true},
 		{"out of the project and back", "../app/report.xml", "report.xml", true},
+		{"up again, which a link could make another place", "a/../b.xml", "report.xml", true},
 		{"up after a wildcard", "a/*/../../report.xml", "report.xml", true},
 		{"any number of directories down", "reports/1/**/*.xml", "reports/2/**/*.xml", false},
 	}
@@ -115,7 +116,8 @@ func TestPullsOverlap_ThroughSymlinks(t *testing.T) {
 		{"the whole directory", "reports/", "current", true},
 		{"wildcard behind a link", "reports/a.xml", "latest/*.xml", true},
 		{"two wildcards", "reports/web-*.xml", "current/api-*.xml", false},
-		{"up from a link", "other/a.xml", "current/../other/a.xml", true},
+		{"up from a link, on a host", "other/a.xml", "out/web/up/../other/a.xml", true},
+		{"up from a link, on this machine", "out/web/a.xml", "out/web/up/../a.xml", true},
 		{"link out of the project, which could lead anywhere", "reports/a.xml", "elsewhere/a.xml", true},
 		{"two links to absolute paths, which could be links themselves", "elsewhere/a.xml", "elsewhere-2/a.xml", true},
 		{"leading slash before a link", "/current/a.xml", "reports/a.xml", true},

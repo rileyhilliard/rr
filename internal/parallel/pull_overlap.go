@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/rileyhilliard/rr/internal/config"
@@ -60,6 +61,11 @@ func pullSources(items []config.PullItem, projectDir string) []pullSource {
 type projectLinks struct{ root string }
 
 func (l projectLinks) source(src string) pullSource {
+	// What .. after a link leads to depends on who reads the path: a shell goes up
+	// from where the link points, and a local pull takes both out of the text.
+	if slices.Contains(strings.Split(src, "/"), "..") {
+		return pullSource{anywhere: true}
+	}
 	// A wildcard can be in the middle of a name, and only what's before that
 	// name can be cleaned.
 	dir, name, rest := src, "", ""
@@ -86,9 +92,6 @@ func (l projectLinks) matchLeaves(fixed, dir, pattern string) bool {
 		return err == nil
 	}
 	for _, name := range strings.Split(pattern, "/") {
-		if name == ".." {
-			return true
-		}
 		if i := strings.IndexAny(name, wildcards); i >= 0 {
 			name = name[:i] + "*"
 		}
